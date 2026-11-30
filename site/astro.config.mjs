@@ -80,8 +80,11 @@ function repositoryDocs() {
 	};
 }
 
+const site = 'https://blockwatch.sh';
+const ogImage = new URL('/social-preview.png', site).href;
+
 export default defineConfig({
-	site: 'https://blockwatch.sh',
+	site,
 	integrations: [
 		repositoryDocs(),
 		starlight({
@@ -89,7 +92,12 @@ export default defineConfig({
 			description: 'A linter that keeps code, docs and configs that must change together in sync.',
 			logo: { src: './src/assets/logo.svg', replacesTitle: false },
 			favicon: '/favicon.svg',
-			head: [{ tag: 'script', attrs: umamiScript }],
+			head: [
+				{ tag: 'script', attrs: umamiScript },
+				{ tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
+				{ tag: 'meta', attrs: { property: 'og:image:width', content: '1280' } },
+				{ tag: 'meta', attrs: { property: 'og:image:height', content: '640' } },
+			],
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/mennanov/blockwatch' }],
 			customCss: [
 				'@fontsource-variable/geist',
