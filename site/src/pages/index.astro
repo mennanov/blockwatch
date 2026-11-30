@@ -30,7 +30,7 @@ const agentPrompts = [
 	},
 	{ label: 'Set it up', prompt: agentPrompt, event: 'copy-agent-prompt', icon: setUpIcon },
 ];
-const description = `Write a rule in a comment next to the code. When a change breaks it, your pre-commit hook or CI fails. ${languages.length} languages, free and open source.`;
+const description = `Write a rule in a comment next to the code. When a change breaks it, pre-commit or CI fails. ${languages.length} languages, open source.`;
 
 // One short example per validator, shown on its card. The names must be the ones in the README's validator table; a
 // validator without an example here gets a card with its description only.
@@ -143,13 +143,14 @@ const faq = [
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>{title}</title>
 		<meta name="description" content={description} />
+		<meta property="og:site_name" content="blockwatch" />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content={Astro.site} />
 		<meta property="og:image" content={new URL('/social-preview.png', Astro.site)} />
-		<meta property="og:image:width" content="1280" />
-		<meta property="og:image:height" content="640" />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
 		<meta name="twitter:card" content="summary_large_image" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<script is:inline {...umamiScript}></script>

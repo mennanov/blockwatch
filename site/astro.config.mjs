@@ -95,8 +95,8 @@ export default defineConfig({
 			head: [
 				{ tag: 'script', attrs: umamiScript },
 				{ tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
-				{ tag: 'meta', attrs: { property: 'og:image:width', content: '1280' } },
-				{ tag: 'meta', attrs: { property: 'og:image:height', content: '640' } },
+				{ tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+				{ tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
 			],
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/mennanov/blockwatch' }],
 			customCss: [
