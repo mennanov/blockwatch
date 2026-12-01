@@ -12,6 +12,14 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Changed
+
+- A block tag in a Makefile `define` body is found only on a line that starts with `#`, after any white space. A `#`
+  later in a body line starts no comment, as in make. So in a body line `X = 1 # tag`, the tag is now part of the
+  value and is not found. See [Makefile](docs/symbols.md#makefile).
+- A Makefile rule now ends at its last recipe line. A comment line after it is no longer part of the rule's symbol,
+  such as `#/test`, so editing that comment no longer counts as a change to the rule.
+
 ## [0.22.0] - 2026-11-26
 
 ### Added
