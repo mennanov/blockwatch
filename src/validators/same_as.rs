@@ -658,18 +658,34 @@ fn sequence_disagreement(source: &[Record], target: &[Record]) -> Option<String>
 
 /// Returns `None` when both sides hold the same records, in any order and with any repeats.
 ///
-/// The reason lists each record once, at its first position. A repeat doesn't change the result,
-/// and in a long block it makes a long message.
+/// When they differ, lists the records in `target` that `source` lacks as `missing`, and the
+/// records in `source` that `target` lacks as `missing from target`, omitting an empty side. Each
+/// list keeps first-seen order without repeats: repeats don't change the result, and listing
+/// shared records hides what disagrees in a long block.
 fn set_disagreement(source: &[Record], target: &[Record]) -> Option<String> {
     let source_set: HashSet<&Record> = source.iter().collect();
     let target_set: HashSet<&Record> = target.iter().collect();
-    (source_set != target_set).then(|| {
-        format!(
-            "{} != {}",
-            records_display(unique(source)),
-            records_display(unique(target))
-        )
-    })
+    let missing: Vec<&Record> = unique(target)
+        .into_iter()
+        .filter(|record| !source_set.contains(record))
+        .collect();
+    let missing_from_target: Vec<&Record> = unique(source)
+        .into_iter()
+        .filter(|record| !target_set.contains(record))
+        .collect();
+    match (missing.is_empty(), missing_from_target.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("missing: {}", records_display(missing))),
+        (true, false) => Some(format!(
+            "missing from target: {}",
+            records_display(missing_from_target)
+        )),
+        (false, false) => Some(format!(
+            "missing: {}; missing from target: {}",
+            records_display(missing),
+            records_display(missing_from_target)
+        )),
+    }
 }
 
 /// Returns `None` when every record of `source` is also in `target`.
@@ -1237,7 +1253,7 @@ blue: 1
         assert_eq!(file.len(), 1);
         assert!(
             file[0].message.ends_with(
-                r#"[{name: "red", value: "1"}, {name: "blue", value: "2"}] != [{name: "red", value: "2"}, {name: "blue", value: "1"}]"#
+                r#": missing: [{name: "red", value: "2"}, {name: "blue", value: "1"}]; missing from target: [{name: "red", value: "1"}, {name: "blue", value: "2"}]"#
             ),
             "unexpected message: {}",
             file[0].message
@@ -1377,9 +1393,31 @@ ids = 1, 2
 
     #[test]
     fn set_mode_with_repeated_values_lists_each_once_in_first_seen_order() -> anyhow::Result<()> {
+        // A set mismatch lists each side's unique values once in first-seen order and skips shared values.
         let context = validation_context(
             "a.rs",
-            "// <block same-as=\":b\" same-as-pattern=\"(?P<value>[a-z]+)\">\ngamma\nbeta\ngamma\nbeta\n// </block>\n// <block name=\"b\" same-as-pattern=\"(?P<value>[a-z]+)\">\ndelta\nalpha\ndelta\n// </block>",
+            "// <block same-as=\":b\" same-as-pattern=\"(?P<value>[a-z]+)\">\ngamma\nshared\nbeta\ngamma\nbeta\n// </block>\n// <block name=\"b\" same-as-pattern=\"(?P<value>[a-z]+)\">\ndelta\nshared\nalpha\ndelta\n// </block>",
+        );
+        let violations = validator(&[]).validate(&context)?.violations;
+        let file = violations.get(&RepoPath::from_reference("a.rs")?).unwrap();
+        assert_eq!(file.len(), 1);
+        assert!(
+            file[0].message.ends_with(
+                r#": missing: ["delta", "alpha"]; missing from target: ["gamma", "beta"]"#
+            ),
+            "unexpected message: {}",
+            file[0].message
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn set_mode_with_values_missing_from_target_only_lists_missing_from_target()
+    -> anyhow::Result<()> {
+        // When the block has values missing from the target only, the message lists only `missing from target`.
+        let context = validation_context(
+            "a.rs",
+            "// <block same-as=\":b\" same-as-mode=\"set\">\nshared\nextra2\nextra1\nextra2\n// </block>\n// <block name=\"b\">\nshared\n// </block>",
         );
         let violations = validator(&[]).validate(&context)?.violations;
         let file = violations.get(&RepoPath::from_reference("a.rs")?).unwrap();
@@ -1387,7 +1425,27 @@ ids = 1, 2
         assert!(
             file[0]
                 .message
-                .ends_with(r#"["gamma", "beta"] != ["delta", "alpha"]"#),
+                .ends_with(r#": missing from target: ["extra2", "extra1"]"#),
+            "unexpected message: {}",
+            file[0].message
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn set_mode_with_missing_values_only_lists_missing() -> anyhow::Result<()> {
+        // When the target has values missing from the block, the message lists only `missing`.
+        let context = validation_context(
+            "a.rs",
+            "// <block same-as=\":b\" same-as-mode=\"set\">\nshared\n// </block>\n// <block name=\"b\">\nshared\nmissing2\nmissing1\nmissing2\n// </block>",
+        );
+        let violations = validator(&[]).validate(&context)?.violations;
+        let file = violations.get(&RepoPath::from_reference("a.rs")?).unwrap();
+        assert_eq!(file.len(), 1);
+        assert!(
+            file[0]
+                .message
+                .ends_with(r#": missing: ["missing2", "missing1"]"#),
             "unexpected message: {}",
             file[0].message
         );
@@ -1877,9 +1935,9 @@ red: 1.0
         let file = violations.get(&RepoPath::from_reference("a.py")?).unwrap();
         assert_eq!(file.len(), 1);
         assert!(
-            file[0]
-                .message
-                .ends_with(r#"[{name: "Red", value: "1"}] != [{name: "red", value: "1"}]"#),
+            file[0].message.ends_with(
+                r#": missing: [{name: "red", value: "1"}]; missing from target: [{name: "Red", value: "1"}]"#
+            ),
             "unexpected message: {}",
             file[0].message
         );
@@ -2181,9 +2239,9 @@ red-color: 1.0
         let file = &violations[&RepoPath::from_reference("README.md")?];
         assert_eq!(file.len(), 1);
         assert!(
-            file[0].message.ends_with(
-                r#"disagrees with paths matching services/*/: ["billing"] != ["auth", "billing"]"#
-            ),
+            file[0]
+                .message
+                .ends_with(r#"disagrees with paths matching services/*/: missing: ["auth"]"#),
             "unexpected message: {}",
             file[0].message
         );
@@ -2238,7 +2296,9 @@ crates/b/AGENTS.md
 
         let message = &violations[&RepoPath::from_reference("README.md")?][0].message;
         assert!(
-            message.ends_with(r#"["crates/b/AGENTS.md"] != ["crates/a/AGENTS.md"]"#),
+            message.ends_with(
+                r#": missing: ["crates/a/AGENTS.md"]; missing from target: ["crates/b/AGENTS.md"]"#
+            ),
             "unexpected message: {message}"
         );
         Ok(())
@@ -2259,7 +2319,9 @@ docs/other.md
 
         let message = &violations[&RepoPath::from_reference("README.md")?][0].message;
         assert!(
-            message.ends_with(r#"["docs/other.md"] != ["docs/INDEX.md"]"#),
+            message.ends_with(
+                r#": missing: ["docs/INDEX.md"]; missing from target: ["docs/other.md"]"#
+            ),
             "unexpected message: {message}"
         );
         Ok(())
@@ -2280,7 +2342,7 @@ services/auth/
 
         let message = &violations[&RepoPath::from_reference("README.md")?][0].message;
         assert!(
-            message.ends_with(r#"["services/auth/"] != ["services/auth/", "workers/mail/"]"#),
+            message.ends_with(r#": missing: ["workers/mail/"]"#),
             "unexpected message: {message}"
         );
         Ok(())
@@ -2593,7 +2655,7 @@ blue
                         { "groups": { "value": "auth" }, "match": "services/auth" },
                         { "groups": { "value": "billing" }, "match": "services/billing" }
                     ],
-                    "reason": "[\"auth\"] != [\"auth\", \"billing\"]"
+                    "reason": "missing: [\"billing\"]"
                 },
                 "records": [
                     { "groups": { "value": "auth" }, "line": 2, "match": "services/auth" }

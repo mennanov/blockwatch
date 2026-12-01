@@ -100,7 +100,7 @@ index 1111111..2222222 100644
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "disagrees with tests/testdata/same_as/whole_file_target.json",
+            r#"disagrees with tests/testdata/same_as/whole_file_target.json: missing: [\"8080\"]; missing from target: [\"9000\"]"#,
         ));
 }
 

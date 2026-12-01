@@ -14,6 +14,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ### Changed
 
+- `same-as-mode="set"` mismatches now report only the values that differ (`missing: [...]` and
+  `missing from target: [...]`) instead of printing both full sets (`[...] != [...]`).
 - In a Makefile, a `#` that make keeps in a value no longer starts a comment, so a block tag after it is not found:
   - later in a `define` body line, as in `X = 1 # tag`. A body line that starts with `#`, after any white space,
     still holds a comment.

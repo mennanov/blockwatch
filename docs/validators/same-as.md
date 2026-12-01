@@ -103,7 +103,7 @@ records are compared whole. So a message that moves to another code fails, even 
 The run reports:
 
 ```text
-[{code: "404", message: "not found"}, {code: "409", message: "already exists"}] != [{code: "404", message: "already exists"}, {code: "409", message: "not found"}]
+missing: [{code: "404", message: "already exists"}, {code: "409", message: "not found"}]; missing from target: [{code: "404", message: "not found"}, {code: "409", message: "already exists"}]
 ```
 
 - **Groups match by name**, not by their place in the pattern. So one side can write the message before the code.
@@ -227,6 +227,9 @@ Without `same-as-mode`, the mode depends on the block's own `same-as-pattern`. A
 So adding a pattern stops order from mattering. To keep the order, add `same-as-mode="sequence"` too. And a block
 without a pattern fails when its target's pattern finds a value twice: `["1.2.3"] != ["1.2.3", "1.2.3"]`. To allow
 repeats, add `same-as-mode="set"` or `same-as-mode="subset"`.
+
+When a `set` comparison fails, the message lists only the values that differ: `missing` for values in the target that
+this block lacks, and `missing from target` for values in this block that the target lacks.
 
 `subset` checks one direction only. Use it when one side should hold part of the other, like a test that uses only
 some of the environment variables:
