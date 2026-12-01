@@ -701,6 +701,31 @@ X = 1
     }
 
     #[test]
+    fn comment_after_last_recipe_line_parse_symbols_ends_the_rule_before_it() -> anyhow::Result<()>
+    {
+        // A comment between two recipe lines stays in the rule, as in make.
+        let source = "test:
+\tgo test
+# One.
+\tgo vet
+# Two.
+lint:
+\tgolangci-lint run
+
+# Three.
+";
+
+        assert_eq!(
+            symbols(&makefile(source)?, source),
+            vec![
+                symbol("/test", "test:\n\tgo test\n# One.\n\tgo vet", None),
+                symbol("/lint", "lint:\n\tgolangci-lint run", None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn target_kinds_parse_symbols_returns_each_named_target() -> anyhow::Result<()> {
         let source = "a.o b.o: %.o: %.c
 $(addprefix bin/,a b): x
@@ -940,15 +965,17 @@ check: $(foreach dir,a b,$(dir);) # one
     }
 
     #[test]
-    fn define_body_with_hash_has_comment() {
+    fn define_body_line_starting_with_hash_has_comment() {
         // Make keeps a `#` in a `define` body as part of the value. Makefile-lossless finds a
-        // comment there, and blockwatch follows it.
+        // comment on a body line that starts with `#`, after any white space, and blockwatch
+        // follows it. A `#` later in a body line is not a comment, as in make.
         let comments = comments_in(
             "define A # zero
 # one
-endef\t# two
+  # two
+endef\t# three
 export define B :=
-X = 1 # three
+X = 1 # value
 endef
 # four
 ",
