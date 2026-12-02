@@ -14,11 +14,16 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ### Changed
 
-- A block tag in a Makefile `define` body is found only on a line that starts with `#`, after any white space. A `#`
-  later in a body line starts no comment, as in make. So in a body line `X = 1 # tag`, the tag is now part of the
-  value and is not found. See [Makefile](docs/symbols.md#makefile).
+- In a Makefile, a `#` that make keeps in a value no longer starts a comment, so a block tag after it is not found:
+  - later in a `define` body line, as in `X = 1 # tag`. A body line that starts with `#`, after any white space,
+    still holds a comment.
+  - in `$#`, as in `D = a$# b`. `#/D` now gives `a$# b`, not `a$#`.
+  - after a `;` in a target-specific variable, as in `lint: N = x;y # tag`.
+
+  See [Makefile](docs/symbols.md#makefile).
 - A Makefile rule now ends at its last recipe line. A comment line after it is no longer part of the rule's symbol,
   such as `#/test`, so editing that comment no longer counts as a change to the rule.
+- A Makefile line that make stops on, such as `a b = 6` or `= 7`, no longer gives targets such as `#/a` or `#/7`.
 
 ## [0.22.0] - 2026-11-26
 

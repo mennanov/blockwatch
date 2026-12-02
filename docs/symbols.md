@@ -1385,14 +1385,9 @@ bin/app: $(SRC)
 - **Known limits.** blockwatch reads Makefiles with the `makefile-lossless` crate, and keeps what it finds:
   - In a `define` body, a line that starts with a tab keeps a `\` at its end, and the line end after it. Make joins
     the two lines with one space.
-  - A line that make stops on can give targets. `a b = 6` gives `#/a` and `#/b`, and `= 7` gives `#/7`. Make stops
-    on them with "missing separator" and "empty variable name".
   - A comment is found on a recipe line whose first character after the tab is `#`, and on a `define` body line that
     starts with `#`, after any white space. So a block tag there is found. Make passes these lines on as they are,
     without reading a comment. A `#` later in a `define` body line starts no comment, as in make.
-  - In `lint: N = x;y # value`, `# value` is read as a comment. Make keeps it in the value that `N` has for `lint`.
-  - In `D = a$# b`, the `#` and the text after it are read as comments, and `#/D` gives `a$#`. Make reads `$#` as a
-    variable reference, so the line has no comment, and the value is `a$# b`.
 
 <!-- </block> -->
 

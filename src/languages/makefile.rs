@@ -417,6 +417,22 @@ A = 1
         Ok(())
     }
 
+    #[test]
+    fn malformed_line_parse_symbols_returns_no_target() -> anyhow::Result<()> {
+        // Make stops on `a b = 6` with "missing separator", and on `= 7` with "empty variable
+        // name".
+        let source = "a b = 6
+= 7
+X = 1
+";
+
+        assert_eq!(
+            symbols(&makefile(source)?, source),
+            vec![symbol("/X", "X = 1", Some("1"))]
+        );
+        Ok(())
+    }
+
     // <block affects="docs/symbols.md:makefile-nesting">
     #[test]
     fn nesting_past_the_crate_limit_parse_symbols_fails_with_its_line() {
@@ -461,6 +477,7 @@ COMMENT := v2.10.1   # keep in sync
 TRAILING = x  \x20
 ONLY_COMMENT = # nothing
 ESCAPED_HASH = y\\#z
+DOLLAR_HASH = a$# b
 CONTINUED = linux \\
           darwin
 UNICODE = héllo # c
@@ -497,6 +514,8 @@ endef
                 value("/TRAILING", "x", "x"),
                 value("/ONLY_COMMENT", "", ""),
                 value("/ESCAPED_HASH", "y#z", r"y\#z"),
+                // `$#` refers to the variable `#`, so no comment starts there.
+                value("/DOLLAR_HASH", "a$# b", "a$# b"),
                 value("/CONTINUED", "linux darwin", "linux \\\n          darwin"),
                 value("/UNICODE", "héllo", "héllo"),
                 value("/BODY", "one\ntwo", "one\ntwo"),
@@ -917,11 +936,24 @@ C = a\\\#b # three
             "A = $(shell echo #) # one
 B = $(subst $(A),#,y) # two
 C = ${A} # three
-E = a$$# four
+D = a$# b # four
+E = a$$# five
 ",
         );
 
-        assert_eq!(comments, ["# one", "# two", "# three", "# four"]);
+        assert_eq!(comments, ["# one", "# two", "# three", "# four", "# five"]);
+    }
+
+    #[test]
+    fn hash_after_semicolon_in_target_specific_variable_is_not_a_comment() {
+        // Make keeps `;y # value` in the value that `N` has for `lint`.
+        let comments = comments_in(
+            "lint: N = x;y # value
+lint: M = x # one
+",
+        );
+
+        assert_eq!(comments, ["# one"]);
     }
 
     #[test]
