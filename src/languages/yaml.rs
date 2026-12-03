@@ -152,9 +152,11 @@ impl<'s, 'tree> Walk<'s, 'tree> {
         };
         walk.push_members(root_content);
         walk.drain()?;
-        let mut symbols = Symbols::from(walk.symbols);
-        symbols.root_is_sequence = root_is_sequence;
-        Ok(symbols)
+        if root_is_sequence {
+            Ok(Symbols::with_sequence_root(walk.symbols))
+        } else {
+            Ok(Symbols::from(walk.symbols))
+        }
     }
 
     /// The symbols of `documents`, the values of a multi-document file in `source`, indexed from
@@ -235,7 +237,7 @@ impl<'s, 'tree> Walk<'s, 'tree> {
                     // `[a: 1]` holds a mapping with one pair.
                     "flow_pair" => {
                         let range = self.written_range(item);
-                        self.add_symbol(range, None, false);
+                        self.add_symbol(range, None);
                         self.add_pair_symbol(item)
                     }
                     other => bail!("unexpected {other} in a YAML list"),
@@ -287,49 +289,49 @@ impl<'s, 'tree> Walk<'s, 'tree> {
             Some(value) => Content::of(value)?,
             None => Content::Empty,
         };
-        let (scalar_value, is_sequence) = match &content {
-            Content::Scalar(scalar, style) => (
-                Some(ScalarValue {
+        let range = self.written_range(written);
+        match &content {
+            Content::Scalar(scalar, style) => {
+                let value = ScalarValue {
                     text: self.decoded(*scalar, *style)?,
                     byte_range: scalar.byte_range(),
-                }),
-                false,
-            ),
-            Content::Mapping(_) => (None, false),
-            Content::Sequence(_) => (None, true),
+                };
+                self.add_symbol(range, Some(value));
+            }
+            Content::Mapping(_) => self.add_symbol(range, None),
+            Content::Sequence(_) => self.add_sequence_symbol(range),
             Content::Empty => {
                 // A value that is left out has no text to point at, so its range is the point
                 // where `written` ends. That is before the line break that `written_range` can add.
                 let end = written.end_byte();
-                (
-                    Some(ScalarValue {
-                        text: String::new(),
-                        byte_range: end..end,
-                    }),
-                    false,
-                )
+                let value = ScalarValue {
+                    text: String::new(),
+                    byte_range: end..end,
+                };
+                self.add_symbol(range, Some(value));
             }
             // An alias only points at content elsewhere, so it gets no symbol.
             Content::Alias => return Ok(()),
-        };
-        let range = self.written_range(written);
-        self.add_symbol(range, scalar_value, is_sequence);
+        }
         self.push_members(content);
         Ok(())
     }
 
-    fn add_symbol(
-        &mut self,
-        def_byte_range: Range<usize>,
-        value: Option<ScalarValue>,
-        is_sequence: bool,
-    ) {
+    fn add_symbol(&mut self, def_byte_range: Range<usize>, value: Option<ScalarValue>) {
         self.symbols.push(Symbol {
             path: SymbolPath::from_segments(self.path.clone()),
             def_byte_ranges: vec![def_byte_range],
             value,
-            is_sequence,
+            is_sequence: false,
         });
+    }
+
+    fn add_sequence_symbol(&mut self, def_byte_range: Range<usize>) {
+        self.add_symbol(def_byte_range, None);
+        self.symbols
+            .last_mut()
+            .expect("add_symbol pushes a symbol")
+            .is_sequence = true;
     }
 
     /// Where `node` is written. A node on several lines also covers its last line break.
@@ -729,6 +731,7 @@ fn folded_block_lines(lines: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::symbols::{LeafPathsError, SymbolRoot};
     use crate::{languages::Comment, position::Position};
 
     #[test]
@@ -1402,7 +1405,10 @@ map: {k: 1}
 empty_map: {}
 ",
         )?;
-        assert!(!mapping_symbols.root_is_sequence);
+        assert!(
+            mapping_symbols.leaf_paths(SymbolRoot::File).is_ok(),
+            "root mapping has leaf paths"
+        );
         let sequence_paths: Vec<String> = mapping_symbols
             .symbols
             .iter()
@@ -1414,11 +1420,22 @@ empty_map: {}
             ["/arr", "/empty_arr", "/block_arr", "/block_arr/1"]
         );
 
-        assert!(parser().parse_symbols("- a\n- b\n")?.root_is_sequence);
-        assert!(parser().parse_symbols("[]\n")?.root_is_sequence);
+        assert_eq!(
+            parser()
+                .parse_symbols("- a\n- b\n")?
+                .leaf_paths(SymbolRoot::File),
+            Err(LeafPathsError::RootIsSequence)
+        );
+        assert_eq!(
+            parser().parse_symbols("[]\n")?.leaf_paths(SymbolRoot::File),
+            Err(LeafPathsError::RootIsSequence)
+        );
 
         let multi_doc = parser().parse_symbols("---\na: 1\n---\n- x\n- y\n")?;
-        assert!(!multi_doc.root_is_sequence);
+        assert!(
+            multi_doc.leaf_paths(SymbolRoot::File).is_ok(),
+            "multi-document YAML has indexed document paths"
+        );
         let doc_flags: Vec<(String, bool)> = multi_doc
             .symbols
             .iter()

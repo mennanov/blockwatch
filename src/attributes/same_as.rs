@@ -150,9 +150,9 @@ impl fmt::Display for Formats {
 #[strum(ascii_case_insensitive, serialize_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Mode {
-    /// Order- and duplicate-insensitive set equality (the default with a `same-as-pattern`).
+    /// Compares unique items regardless of order.
     Set,
-    /// Order-sensitive list equality (the default without a `same-as-pattern`).
+    /// Compares every item in order (the default).
     Sequence,
     /// Exactly one value per side, compared directly.
     Single,

@@ -2,11 +2,11 @@ use crate::attributes::{
     Format, Formats, Mode, ResolvedTarget, SameAsSymbols, TargetKind, TargetPaths, TargetReference,
     WHOLE_GROUP, parse_number,
 };
-use crate::blocks::{Block, Content, FileBlocks, SymbolRoot};
+use crate::blocks::{Block, Content, FileBlocks};
 use crate::fs::FileSystem;
 use crate::position::LineIndex;
 use crate::repo_path::RepoPath;
-use crate::symbols::SymbolPath;
+use crate::symbols::{SymbolPath, SymbolRoot};
 use crate::validators::{
     self, SyncValidator, TargetFiles, TargetResult, ValidationReport, Validator, Violation,
 };
@@ -78,10 +78,10 @@ impl<Fs: FileSystem + 'static> SyncValidator for SameAsValidator<Fs> {
 struct Comparison<'a> {
     mode: Mode,
     formats: &'a Formats,
-    /// `Err` carries the reason the block's own records could not be canonicalized. It is reported
-    /// against every reference the block makes rather than aborting the run, since content that does
-    /// not meet the asserted shape is a violation like any other.
-    source_records: Result<Vec<Record>, String>,
+    /// `Err` carries why the block's records failed to load or format (such as an invalid symbol
+    /// root or a value that does not match `same-as-format`). It is reported against every
+    /// reference the block makes rather than aborting the run.
+    source_records: TargetResult<Vec<Record>>,
     /// The block's `same-as-pattern`. It also reads a whole-file, symbol or paths target, because
     /// such a target has no block of its own to carry one.
     pattern: Option<&'a Regex>,
@@ -89,12 +89,7 @@ struct Comparison<'a> {
 }
 
 impl<'a> Comparison<'a> {
-    fn new<Fs: FileSystem>(
-        targets: &mut TargetRecords<'_, Fs>,
-        file_path: &RepoPath,
-        file_content: &str,
-        block: &'a Block,
-    ) -> anyhow::Result<Self> {
+    fn new(block: &'a Block, raw_records: TargetResult<Vec<Record>>) -> Self {
         let pattern = block.attributes.same_as_pattern();
         let symbols = block.attributes.same_as_symbols();
         let mode = block.attributes.same_as_mode().unwrap_or_else(|| {
@@ -108,27 +103,13 @@ impl<'a> Comparison<'a> {
             .attributes
             .same_as_format()
             .unwrap_or(&Formats::VERBATIM);
-        let raw_records = match symbols {
-            Some(SameAsSymbols::Paths) => {
-                let root = match block.symbol_root() {
-                    Some(SymbolRoot::File) => None,
-                    Some(SymbolRoot::Symbol(path)) => Some(path),
-                    None => bail!(
-                        "block {} uses `same-as-symbols` without a file or symbol root",
-                        block.label(file_path)
-                    ),
-                };
-                targets.symbol_path_records(file_path, root)?
-            }
-            None => Ok(extract_records(block, file_content)),
-        };
-        Ok(Self {
+        Self {
             mode,
             source_records: raw_records.and_then(|records| canonicalize(records, formats)),
             pattern,
             symbols,
             formats,
-        })
+        }
     }
 
     /// Why the target disagrees with the block, or `None` when the two agree.
@@ -162,7 +143,8 @@ fn block_violations<Fs: FileSystem>(
     block: &Block,
     traced: bool,
 ) -> anyhow::Result<(Vec<Violation>, Option<SameAsTrace>)> {
-    let comparison = Comparison::new(targets, file_path, file_content, block)?;
+    let raw_records = source_records(&mut targets.files, file_path, file_content, block)?;
+    let comparison = Comparison::new(block, raw_records);
     let mut trace = traced.then(|| SameAsTrace {
         mode: comparison.mode,
         paths: None,
@@ -308,22 +290,64 @@ fn resolve_target<Fs: FileSystem>(
 ) -> anyhow::Result<TargetResult<Vec<Record>>> {
     match (comparison.symbols, &target.kind) {
         (Some(SameAsSymbols::Paths), TargetKind::WholeFile) => {
-            targets.symbol_path_records(&target.file, None)
+            symbol_path_records(&mut targets.files, &target.file, SymbolRoot::File)
         }
         (Some(SameAsSymbols::Paths), TargetKind::Symbol(path)) => {
-            targets.symbol_path_records(&target.file, Some(path))
+            symbol_path_records(&mut targets.files, &target.file, SymbolRoot::Symbol(path))
         }
         (Some(SameAsSymbols::Paths), TargetKind::Block(_)) => {
             bail!("`same-as-symbols` cannot target a named block (`{target}`)")
         }
         (None, TargetKind::Block(name)) => targets.named_block_records(&target.file, name),
-        (None, TargetKind::WholeFile) => Ok(Ok(
-            targets.whole_file_records(&target.file, comparison.pattern)?
-        )),
+        (None, TargetKind::WholeFile) => {
+            targets.whole_file_records(&target.file, comparison.pattern)
+        }
         (None, TargetKind::Symbol(path)) => {
             targets.symbol_records(&target.file, path, comparison.pattern)
         }
     }
+}
+
+/// Extracts the block's own records: leaf symbol paths under its root when `same-as-symbols` is
+/// set, or regex/line records from its content otherwise.
+fn source_records<Fs: FileSystem>(
+    files: &mut TargetFiles<'_, Fs>,
+    file_path: &RepoPath,
+    file_content: &str,
+    block: &Block,
+) -> anyhow::Result<TargetResult<Vec<Record>>> {
+    match block.attributes.same_as_symbols() {
+        Some(SameAsSymbols::Paths) => {
+            let root = block.symbol_root.as_ref().ok_or_else(|| {
+                anyhow!(
+                    "block {} uses `same-as-symbols` without a file or symbol root",
+                    block.label(file_path)
+                )
+            })?;
+            symbol_path_records(files, file_path, root.as_ref())
+        }
+        None => Ok(Ok(extract_records(block, file_content))),
+    }
+}
+
+/// Extracts leaf symbol-path records from `file`, relative to `root`. Each record carries the
+/// 1-based line where the leaf symbol starts.
+fn symbol_path_records<Fs: FileSystem>(
+    files: &mut TargetFiles<'_, Fs>,
+    file: &RepoPath,
+    root: SymbolRoot<&SymbolPath>,
+) -> anyhow::Result<TargetResult<Vec<Record>>> {
+    let (content, leaves) = files.leaf_paths(file, root)?;
+    Ok(leaves.map(|leaves| {
+        let lines = LineIndex::new(content);
+        leaves
+            .into_iter()
+            .map(|leaf| {
+                let line = lines.position(leaf.start_byte).line;
+                Record::whole(leaf.path.to_string(), Some(line))
+            })
+            .collect()
+    }))
 }
 
 /// One match of a `same-as-pattern`: the text of each of its named groups.
@@ -551,14 +575,14 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
         &mut self,
         target_file: &RepoPath,
         pattern: Option<&Regex>,
-    ) -> anyhow::Result<Vec<Record>> {
+    ) -> anyhow::Result<TargetResult<Vec<Record>>> {
         let content = self
             .files
             .content(target_file)
             .with_context(|| format!("failed to read same-as target file: {target_file}"))?;
-        Ok(extract_records_from(content, pattern, |index| {
+        Ok(Ok(extract_records_from(content, pattern, |index| {
             Some(index + 1)
-        }))
+        })))
     }
 
     /// Resolves a symbol target's records from the symbol's value, or from the text of
@@ -584,26 +608,6 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
             }
             Err(reason) => Ok(Err(reason)),
         }
-    }
-
-    /// Extracts leaf symbol-path records from `file`, relative to `root` (or the whole file when
-    /// `root` is `None`). Each record carries the 1-based line where the leaf symbol starts.
-    fn symbol_path_records(
-        &mut self,
-        file: &RepoPath,
-        root: Option<&SymbolPath>,
-    ) -> anyhow::Result<TargetResult<Vec<Record>>> {
-        let (content, leaves) = self.files.leaf_paths(file, root)?;
-        Ok(leaves.map(|leaves| {
-            let lines = LineIndex::new(content);
-            leaves
-                .into_iter()
-                .map(|leaf| {
-                    let line = lines.position(leaf.start_byte).line;
-                    Record::whole(leaf.path.to_string(), Some(line))
-                })
-                .collect()
-        }))
     }
 }
 
@@ -729,14 +733,8 @@ fn sequence_disagreement(source: &[Record], target: &[Record]) -> Option<String>
 fn set_disagreement(source: &[Record], target: &[Record]) -> Option<String> {
     let source_set: HashSet<&Record> = source.iter().collect();
     let target_set: HashSet<&Record> = target.iter().collect();
-    let missing: Vec<&Record> = unique(target)
-        .into_iter()
-        .filter(|record| !source_set.contains(record))
-        .collect();
-    let missing_from_target: Vec<&Record> = unique(source)
-        .into_iter()
-        .filter(|record| !target_set.contains(record))
-        .collect();
+    let missing = missing_from(target, &source_set);
+    let missing_from_target = missing_from(source, &target_set);
     match (missing.is_empty(), missing_from_target.is_empty()) {
         (true, true) => None,
         (false, true) => Some(format!("missing: {}", records_display(missing))),
@@ -758,10 +756,7 @@ fn set_disagreement(source: &[Record], target: &[Record]) -> Option<String> {
 /// change the result, and in a long block it makes a long message.
 fn subset_disagreement(source: &[Record], target: &[Record]) -> Option<String> {
     let target_set: HashSet<&Record> = target.iter().collect();
-    let missing: Vec<&Record> = unique(source)
-        .into_iter()
-        .filter(|record| !target_set.contains(record))
-        .collect();
+    let missing = missing_from(source, &target_set);
     (!missing.is_empty()).then(|| {
         format!(
             "not a subset; missing from target: {}",
@@ -770,10 +765,13 @@ fn subset_disagreement(source: &[Record], target: &[Record]) -> Option<String> {
     })
 }
 
-/// Returns `values` without repeats, each value at the position where it first appears.
-fn unique<T: Eq + Hash>(values: &[T]) -> Vec<&T> {
+/// Elements of `candidates` that are absent from `present`, without repeats, in first-seen order.
+fn missing_from<'a>(candidates: &'a [Record], present: &HashSet<&Record>) -> Vec<&'a Record> {
     let mut seen = HashSet::new();
-    values.iter().filter(|value| seen.insert(*value)).collect()
+    candidates
+        .iter()
+        .filter(|record| !present.contains(record) && seen.insert(*record))
+        .collect()
 }
 
 /// How a message shows a list of records, such as `["red", "blue"]`.
@@ -831,7 +829,7 @@ struct SameAsTrace {
     /// What `same-as-paths` saw. `None` for a block without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     paths: Option<PathsTrace>,
-    /// The block's records after `same-as-format`. `None` when a value fails the format.
+    /// The block's records after `same-as-format`. `None` when extracting or formatting them fails.
     records: Option<Vec<Record>>,
     /// One entry for each reference in `same-as`, in the order the attribute lists them.
     targets: Vec<TargetTrace>,
@@ -842,8 +840,8 @@ struct SameAsTrace {
 struct TargetTrace {
     /// The reason the violation shows, or `None` when the two sides agree.
     reason: Option<String>,
-    /// The target's records after the block's `same-as-format`. `None` when the target can't be
-    /// found, or when a value fails the format.
+    /// The target's records after the block's `same-as-format`. `None` when extracting or
+    /// formatting them fails.
     records: Option<Vec<Record>>,
     /// The target, as the violation shows it.
     target: String,

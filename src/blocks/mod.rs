@@ -13,7 +13,7 @@ use crate::attributes::Attributes;
 use crate::diff::{self, LineChange, LineChangeKind, LineChanges};
 use crate::position::{LineIndex, Position};
 use crate::repo_path::RepoPath;
-use crate::symbols::{Symbol, SymbolPath};
+use crate::symbols::{Symbol, SymbolRoot};
 use anyhow::anyhow;
 use std::collections::HashMap;
 use std::fmt;
@@ -40,15 +40,9 @@ pub(crate) struct Block {
     pub(crate) content: Content,
     /// Where the block's attributes are written.
     pub(crate) declaration: Declaration,
-}
-
-/// The file or symbol that a block wraps, for validators that inspect its symbol tree.
-#[derive(Debug, PartialEq, Eq, Clone)]
-pub(crate) enum SymbolRoot {
-    /// The whole file.
-    File,
-    /// The symbol at this path in the file.
-    Symbol(SymbolPath),
+    /// The whole file or symbol this block wraps, or `None` for a comment-tag or `target-pattern`
+    /// block.
+    pub(crate) symbol_root: Option<SymbolRoot>,
 }
 
 /// The content of a [`Block`]: its text, and where the block's file writes it.
@@ -80,11 +74,7 @@ pub(crate) enum Declaration {
     /// In the block's start tag, at its `start_tag_position_range`.
     Tags,
     /// In a `[[block]]` entry of the config file.
-    ConfigEntry {
-        entry: ConfigEntry,
-        /// The whole file or symbol the entry wraps, or `None` for a `target-pattern` entry.
-        symbol_root: Option<SymbolRoot>,
-    },
+    ConfigEntry(ConfigEntry),
 }
 
 impl Declaration {
@@ -92,7 +82,7 @@ impl Declaration {
     pub(crate) fn config_line(&self) -> Option<usize> {
         match self {
             Self::Tags => None,
-            Self::ConfigEntry { entry, .. } => Some(entry.line),
+            Self::ConfigEntry(entry) => Some(entry.line),
         }
     }
 }
@@ -321,6 +311,7 @@ impl Block {
             start_tag_position_range,
             content,
             declaration: Declaration::Tags,
+            symbol_root: None,
         })
     }
 
@@ -346,7 +337,7 @@ impl Block {
         match &self.declaration {
             // A message shows the block's file before this, so the line is enough.
             Declaration::Tags => format!("line {}", self.start_tag_position_range.start.line),
-            Declaration::ConfigEntry { entry, .. } => entry.to_string(),
+            Declaration::ConfigEntry(entry) => entry.to_string(),
         }
     }
 
@@ -361,15 +352,6 @@ impl Block {
         BlockKey {
             start: self.start_tag_position_range.start,
             config_line: self.declaration.config_line(),
-        }
-    }
-
-    /// The whole file or symbol this block wraps, or `None` for a comment-tag or `target-pattern`
-    /// block.
-    pub(crate) fn symbol_root(&self) -> Option<&SymbolRoot> {
-        match &self.declaration {
-            Declaration::Tags => None,
-            Declaration::ConfigEntry { symbol_root, .. } => symbol_root.as_ref(),
         }
     }
 }
@@ -453,6 +435,7 @@ mod block_address_tests {
             start_tag_position_range: Position::new(0, 0)..Position::new(0, 0),
             content: Content::source(0..0, Position::new(0, 0)..Position::new(0, 0)),
             declaration: Declaration::Tags,
+            symbol_root: None,
         }
     }
 

@@ -16,20 +16,20 @@ use std::fmt;
 /// - RFC 6901 escape sequences in each segment are unescaped: `~1` becomes `/` and `~0` becomes `~`.
 ///
 /// It adds one thing to RFC 6901: a segment such as `~[name=blue]` is a [`Segment::Filter`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct SymbolPath {
     segments: Vec<Segment>,
 }
 
 /// One `[key_path=value]` condition of a [`Segment::Filter`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct FilterCondition {
     pub(super) key_path: Vec<String>,
     pub(super) value: String,
 }
 
 /// One segment of a [`SymbolPath`], with its escapes decoded.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Segment {
     /// A key, or a position in a list, such as `0`.
     Key(String),

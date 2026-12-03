@@ -96,9 +96,11 @@ impl<'s, 'tree> Walk<'s, 'tree> {
             walk.path.truncate(depth);
             walk.add_member_symbol(member)?;
         }
-        let mut symbols = Symbols::from(walk.symbols);
-        symbols.root_is_sequence = root_is_sequence;
-        Ok(symbols)
+        if root_is_sequence {
+            Ok(Symbols::with_sequence_root(walk.symbols))
+        } else {
+            Ok(Symbols::from(walk.symbols))
+        }
     }
 
     /// Puts the members of `value`, the value at the current path, on `pending`. A scalar has
@@ -183,6 +185,7 @@ mod tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::values_as_written;
     use crate::position::Position;
+    use crate::symbols::{LeafPathsError, SymbolRoot};
     use std::collections::HashMap;
     use std::ops::Range;
 
@@ -468,7 +471,10 @@ mod tests {
                 "scalar": "v"
             }"#,
         )?;
-        assert!(!object_symbols.root_is_sequence);
+        assert!(
+            object_symbols.leaf_paths(SymbolRoot::File).is_ok(),
+            "root object has leaf paths"
+        );
         let sequence_paths: Vec<String> = object_symbols
             .symbols
             .iter()
@@ -485,8 +491,16 @@ mod tests {
             assert!(!symbol.is_sequence, "{non_sequence}");
         }
 
-        assert!(parser().parse_symbols("[1, 2]")?.root_is_sequence);
-        assert!(parser().parse_symbols("[]")?.root_is_sequence);
+        assert_eq!(
+            parser()
+                .parse_symbols("[1, 2]")?
+                .leaf_paths(SymbolRoot::File),
+            Err(LeafPathsError::RootIsSequence)
+        );
+        assert_eq!(
+            parser().parse_symbols("[]")?.leaf_paths(SymbolRoot::File),
+            Err(LeafPathsError::RootIsSequence)
+        );
         Ok(())
     }
 }

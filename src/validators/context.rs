@@ -383,7 +383,7 @@ pub(crate) mod test_utils {
     }
 
     /// Creates a [`ValidationContext`] by scanning `files` with `virtual_blocks` in [`ScanMode::All`].
-    pub(crate) fn virtual_block_context(
+    pub(in crate::validators) fn virtual_block_context(
         files: &[(&str, &str)],
         virtual_blocks: Vec<VirtualBlock>,
     ) -> anyhow::Result<Arc<ValidationContext>> {

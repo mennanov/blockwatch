@@ -245,6 +245,7 @@ mod tests {
             start_tag_position_range: Position::new(0, 0)..Position::new(0, 0),
             content: Content::source(0..0, Position::new(0, 0)..Position::new(0, 0)),
             declaration: Declaration::Tags,
+            symbol_root: None,
         }
     }
 

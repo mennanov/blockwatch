@@ -229,12 +229,7 @@ fn build_symbols(
                 .or_insert_with(|| Problem::SyntaxError(*error).reason(name, source));
         }
     }
-    Symbols {
-        symbols,
-        unreadable,
-        skipped,
-        root_is_sequence: false,
-    }
+    Symbols::new(symbols, unreadable, skipped)
 }
 
 /// The path segment of `name`, a name as the file writes it, without any of `quotes` around it.

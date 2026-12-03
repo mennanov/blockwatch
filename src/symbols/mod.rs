@@ -1,7 +1,9 @@
 //! Derives the symbols of a file: the elements a symbol reference can address.
 
+mod leaf_paths;
 mod path;
 
+pub(crate) use leaf_paths::{LeafPath, LeafPathsError, SymbolRoot};
 pub(crate) use path::SymbolPath;
 
 use crate::position::{LineIndex, Position};
@@ -106,7 +108,7 @@ pub(crate) struct Symbols {
     pub(crate) skipped: HashMap<String, String>,
     /// Whether the file root itself is a list/array, such as a top-level JSON array or
     /// single-document YAML sequence.
-    pub(crate) root_is_sequence: bool,
+    root_is_sequence: bool,
 }
 
 impl From<Vec<Symbol>> for Symbols {
@@ -121,6 +123,32 @@ impl From<Vec<Symbol>> for Symbols {
 }
 
 impl Symbols {
+    /// The `symbols` of a file, in document order, together with any `unreadable` paths and
+    /// `skipped` words from parser recovery.
+    pub(crate) fn new(
+        symbols: Vec<Symbol>,
+        unreadable: HashMap<SymbolPath, String>,
+        skipped: HashMap<String, String>,
+    ) -> Self {
+        Self {
+            symbols,
+            unreadable,
+            skipped,
+            root_is_sequence: false,
+        }
+    }
+
+    /// The `symbols` of a file whose top-level value is a list or array, such as a root JSON
+    /// array or single-document YAML sequence.
+    pub(crate) fn with_sequence_root(symbols: Vec<Symbol>) -> Self {
+        Self {
+            symbols,
+            unreadable: HashMap::new(),
+            skipped: HashMap::new(),
+            root_is_sequence: true,
+        }
+    }
+
     /// The `symbols` of a file, in document order, and its `unreadable` paths, each with the
     /// reason to report.
     pub(crate) fn with_unreadable(
@@ -222,248 +250,6 @@ impl Symbols {
             })
             .map(|reason| Unreadable { reason })
     }
-
-    /// Extracts leaf symbol paths in document order relative to `root` (or the whole file when
-    /// `root` is `None`), stopping at list/array symbols and keeping empty containers as leaves.
-    ///
-    /// # Errors
-    /// Returns [`LeafPathsError::Unreadable`] when the file or subtree holds an unreadable path
-    /// or skipped syntax error. Returns [`LeafPathsError::InvalidRoot`] when `root` does not
-    /// resolve, points at a list or scalar, or when the whole-file root is a list.
-    pub(crate) fn leaf_paths(
-        &self,
-        root: Option<&SymbolPath>,
-        source: &str,
-    ) -> Result<Vec<LeafPath>, LeafPathsError<'_>> {
-        let (candidates, root_depth) = match root {
-            None => (self.whole_file_candidates()?, 0),
-            Some(root_path) => self.subtree_candidates(root_path, source)?,
-        };
-        Ok(extract_leaves(&candidates, root_depth))
-    }
-
-    /// Every symbol of the file when the whole file can be compared as a container.
-    fn whole_file_candidates(&self) -> Result<Vec<&Symbol>, LeafPathsError<'_>> {
-        if let Some(unreadable) = self.first_unreadable_in_file() {
-            return Err(LeafPathsError::Unreadable(unreadable));
-        }
-        if self.root_is_sequence {
-            return Err(LeafPathsError::InvalidRoot(
-                "file root is a list and has no nested paths".to_string(),
-            ));
-        }
-        Ok(self.symbols.iter().collect())
-    }
-
-    /// The symbols strictly under `root_path` and the segment depth of `root_path`.
-    fn subtree_candidates(
-        &self,
-        root_path: &SymbolPath,
-        source: &str,
-    ) -> Result<(Vec<&Symbol>, usize), LeafPathsError<'_>> {
-        let root = self.resolve_container_root(root_path, source)?;
-        let root_depth = root.path.segments().len();
-        let candidates = self.descendants_of(root);
-        if let Some(unreadable) = self.first_skipped_in(&candidates, root_depth) {
-            return Err(LeafPathsError::Unreadable(unreadable));
-        }
-        if candidates.is_empty() && root.value.is_some() {
-            return Err(LeafPathsError::InvalidRoot(
-                "symbol is a scalar and has no nested paths".to_string(),
-            ));
-        }
-        Ok((candidates, root_depth))
-    }
-
-    /// Resolves `root_path` to a non-list symbol whose subtree has no unreadable paths.
-    fn resolve_container_root(
-        &self,
-        root_path: &SymbolPath,
-        source: &str,
-    ) -> Result<&Symbol, LeafPathsError<'_>> {
-        let symbol = match self.resolve(root_path) {
-            Ok(symbol) => symbol,
-            Err(ResolveError::Unreadable(unreadable)) => {
-                return Err(LeafPathsError::Unreadable(unreadable));
-            }
-            Err(
-                error @ (ResolveError::NotFound { .. }
-                | ResolveError::AmbiguousSymbol { .. }
-                | ResolveError::MissingParent { .. }
-                | ResolveError::UnmatchedFilter { .. }
-                | ResolveError::AmbiguousFilter { .. }),
-            ) => return Err(LeafPathsError::InvalidRoot(error.reason(source))),
-        };
-        if let Some(unreadable) = self.first_unreadable_under(&symbol.path) {
-            return Err(LeafPathsError::Unreadable(unreadable));
-        }
-        if symbol.is_sequence {
-            return Err(LeafPathsError::InvalidRoot(
-                "symbol is a list and has no nested paths".to_string(),
-            ));
-        }
-        Ok(symbol)
-    }
-
-    /// Symbols strictly under `root`, scoped inside `root` when siblings share its path.
-    fn descendants_of(&self, root: &Symbol) -> Vec<&Symbol> {
-        let root_segments = root.path.segments();
-        let shared_path = self.symbols.iter().filter(|s| s.path == root.path).count() > 1;
-        self.symbols
-            .iter()
-            .filter(|symbol| {
-                let segments = symbol.path.segments();
-                segments.len() > root_segments.len()
-                    && segments.starts_with(root_segments)
-                    && (!shared_path || is_inside(symbol, root))
-            })
-            .collect()
-    }
-
-    /// The first unreadable entry or skipped word in the file, ordered deterministically by name.
-    fn first_unreadable_in_file(&self) -> Option<Unreadable<'_>> {
-        self.unreadable
-            .iter()
-            .min_by_key(|(path, _)| path.to_string())
-            .map(|(_, reason)| Unreadable { reason })
-            .or_else(|| {
-                self.skipped
-                    .iter()
-                    .min_by_key(|(name, _)| *name)
-                    .map(|(_, reason)| Unreadable { reason })
-            })
-    }
-
-    /// The first unreadable entry at or under `root`, ordered deterministically by path.
-    fn first_unreadable_under(&self, root: &SymbolPath) -> Option<Unreadable<'_>> {
-        self.unreadable
-            .iter()
-            .filter(|(path, _)| path.segments().starts_with(root.segments()))
-            .min_by_key(|(path, _)| path.to_string())
-            .map(|(_, reason)| Unreadable { reason })
-    }
-
-    /// The first skipped word in any candidate symbol's segments after `root_depth`, in document
-    /// order.
-    fn first_skipped_in(
-        &self,
-        candidates: &[&Symbol],
-        root_depth: usize,
-    ) -> Option<Unreadable<'_>> {
-        if self.skipped.is_empty() {
-            return None;
-        }
-        candidates.iter().find_map(|symbol| {
-            symbol.path.segments()[root_depth..]
-                .iter()
-                .find_map(|segment| match segment {
-                    Segment::Key(name) => self.skipped.get(name),
-                    Segment::Filter(_) => None,
-                })
-                .map(|reason| Unreadable { reason })
-        })
-    }
-}
-
-/// Extracts leaf paths from `candidates` relative to `root_depth`, stopping at list/array symbols
-/// and keeping empty containers as leaves.
-fn extract_leaves(candidates: &[&Symbol], root_depth: usize) -> Vec<LeafPath> {
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let kept = prune_under_sequences(candidates, root_depth);
-    let has_child = container_has_child(&kept, root_depth);
-    kept.iter()
-        .enumerate()
-        .filter(|(index, _)| !has_child[*index])
-        .map(|(_, symbol)| LeafPath {
-            path: symbol.path.suffix(root_depth),
-            start_byte: symbol.def_byte_ranges[0].start,
-        })
-        .collect()
-}
-
-/// Drops symbols nested under any list/array ancestor while keeping the list symbol itself.
-fn prune_under_sequences<'a>(candidates: &[&'a Symbol], root_depth: usize) -> Vec<&'a Symbol> {
-    let mut path_counts: HashMap<&[Segment], usize> = HashMap::new();
-    let mut sequences_by_path: HashMap<&[Segment], Vec<&Symbol>> = HashMap::new();
-    for &symbol in candidates {
-        let segments = symbol.path.segments();
-        *path_counts.entry(segments).or_insert(0) += 1;
-        if symbol.is_sequence {
-            sequences_by_path.entry(segments).or_default().push(symbol);
-        }
-    }
-
-    candidates
-        .iter()
-        .copied()
-        .filter(|symbol| {
-            let segments = symbol.path.segments();
-            !((root_depth + 1)..segments.len()).any(|len| {
-                let prefix = &segments[..len];
-                sequences_by_path.get(prefix).is_some_and(|seqs| {
-                    path_counts[prefix] == 1 || seqs.iter().any(|seq| is_inside(symbol, seq))
-                })
-            })
-        })
-        .collect()
-}
-
-/// Marks each symbol in `symbols` that has at least one descendant in `symbols`.
-fn container_has_child(symbols: &[&Symbol], root_depth: usize) -> Vec<bool> {
-    let mut by_path: HashMap<&[Segment], Vec<(usize, &Symbol)>> = HashMap::new();
-    for (index, &symbol) in symbols.iter().enumerate() {
-        by_path
-            .entry(symbol.path.segments())
-            .or_default()
-            .push((index, symbol));
-    }
-
-    let mut has_child = vec![false; symbols.len()];
-    for &symbol in symbols {
-        mark_ancestors(symbol, root_depth, &by_path, &mut has_child);
-    }
-    has_child
-}
-
-/// Marks each ancestor of `symbol` above `root_depth` in `by_path` as having a child.
-fn mark_ancestors(
-    symbol: &Symbol,
-    root_depth: usize,
-    by_path: &HashMap<&[Segment], Vec<(usize, &Symbol)>>,
-    has_child: &mut [bool],
-) {
-    let segments = symbol.path.segments();
-    for len in (root_depth + 1)..segments.len() {
-        let Some(ancestors) = by_path.get(&segments[..len]) else {
-            continue;
-        };
-        let is_unique = ancestors.len() == 1;
-        for &(anc_index, anc) in ancestors {
-            if is_unique || is_inside(symbol, anc) {
-                has_child[anc_index] = true;
-            }
-        }
-    }
-}
-
-/// One leaf symbol path extracted relative to a file or symbol root.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LeafPath {
-    /// The path relative to the root, starting with `/`.
-    pub(crate) path: SymbolPath,
-    /// The byte offset where the symbol starts in its file.
-    pub(crate) start_byte: usize,
-}
-
-/// Why leaf symbol paths could not be extracted from a file or symbol root.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum LeafPathsError<'a> {
-    /// The root or its subtree contains an unreadable or skipped syntax error.
-    Unreadable(Unreadable<'a>),
-    /// The root did not resolve to a container with nested paths.
-    InvalidRoot(String),
 }
 
 /// The value of a [`Symbol`]: a scalar, or the body of a Markdown section.
@@ -816,7 +602,7 @@ fn narrow_to_child<'a>(
 }
 
 /// Whether `symbol` is written inside `item`: whether it starts where `item` is written.
-fn is_inside(symbol: &Symbol, item: &Symbol) -> bool {
+pub(super) fn is_inside(symbol: &Symbol, item: &Symbol) -> bool {
     // A file's symbols nest without overlapping, so a symbol that starts inside the item ends
     // inside it too.
     let start = symbol.def_byte_ranges[0].start;
@@ -2505,334 +2291,6 @@ mod symbol_tests {
                 Position::new(1, 1)..Position::new(2, 1),
                 Position::new(3, 1)..Position::new(4, 1),
             ]
-        );
-    }
-}
-
-#[cfg(test)]
-mod leaf_paths_tests {
-    use super::*;
-
-    fn path(path_text: &str) -> SymbolPath {
-        SymbolPath::parse(path_text).expect("the path is valid")
-    }
-
-    fn container(path: SymbolPath, start: usize) -> Symbol {
-        let range = start..start + 1;
-        Symbol {
-            path,
-            def_byte_ranges: vec![range],
-            value: None,
-            is_sequence: false,
-        }
-    }
-
-    fn element(path_text: &str, range: Range<usize>) -> Symbol {
-        Symbol {
-            path: path(path_text),
-            def_byte_ranges: vec![range],
-            value: None,
-            is_sequence: false,
-        }
-    }
-
-    fn sequence(path_text: &str, start: usize) -> Symbol {
-        let range = start..start + 1;
-        Symbol {
-            path: path(path_text),
-            def_byte_ranges: vec![range],
-            value: None,
-            is_sequence: true,
-        }
-    }
-
-    fn scalar(path_text: &str, start: usize, value: &str) -> Symbol {
-        let range = start..start + 1;
-        Symbol {
-            path: path(path_text),
-            def_byte_ranges: vec![range.clone()],
-            value: Some(ScalarValue {
-                text: value.to_string(),
-                byte_range: range,
-            }),
-            is_sequence: false,
-        }
-    }
-
-    fn leaf_strings(leaves: Vec<LeafPath>) -> Vec<String> {
-        leaves
-            .into_iter()
-            .map(|leaf| leaf.path.to_string())
-            .collect()
-    }
-
-    #[test]
-    fn whole_file_nested_mapping_leaf_paths_returns_only_leaves_in_document_order() {
-        // Whole-file extraction returns leaf paths in document order, omitting intermediate containers.
-        let escaped_key = SymbolPath::from_segments(vec!["a/b~c".to_string()]);
-        let escaped_range = 40..41;
-        let symbols = Symbols::from(vec![
-            container(path("/auth"), 0),
-            container(path("/auth/signIn"), 5),
-            scalar("/auth/signIn/title", 10, "Sign in"),
-            scalar("/auth/signIn/desc", 20, "Enter details"),
-            container(path("/auth/signUp"), 30),
-            Symbol {
-                path: escaped_key,
-                def_byte_ranges: vec![escaped_range.clone()],
-                value: Some(ScalarValue {
-                    text: "v".to_string(),
-                    byte_range: escaped_range,
-                }),
-                is_sequence: false,
-            },
-        ]);
-
-        let leaves = symbols
-            .leaf_paths(None, "")
-            .expect("whole file should extract");
-        let actual: Vec<(String, usize)> = leaves
-            .into_iter()
-            .map(|leaf| (leaf.path.to_string(), leaf.start_byte))
-            .collect();
-        assert_eq!(
-            actual,
-            vec![
-                ("/auth/signIn/title".to_string(), 10),
-                ("/auth/signIn/desc".to_string(), 20),
-                ("/auth/signUp".to_string(), 30),
-                ("/a~1b~0c".to_string(), 40),
-            ]
-        );
-    }
-
-    #[test]
-    fn sequence_inside_mapping_leaf_paths_stops_at_sequence() {
-        // Descent stops at a list symbol, yielding the list's own path instead of its elements.
-        let symbols = Symbols::from(vec![
-            sequence("/allowed_ips", 0),
-            scalar("/allowed_ips/0", 1, "10.0.0.1"),
-            scalar("/allowed_ips/1", 2, "10.0.0.2"),
-            sequence("/services", 10),
-            container(path("/services/0"), 11),
-            scalar("/services/0/name", 12, "web"),
-            scalar("/port", 20, "8080"),
-        ]);
-
-        let leaves = symbols.leaf_paths(None, "").expect("lists should stop");
-        assert_eq!(
-            leaf_strings(leaves),
-            vec!["/allowed_ips", "/services", "/port"]
-        );
-    }
-
-    #[test]
-    fn empty_root_mapping_leaf_paths_returns_empty_list() {
-        // An empty root mapping yields no paths so the caller can report an empty side.
-        let symbols = Symbols::default();
-        assert_eq!(symbols.leaf_paths(None, "{}"), Ok(Vec::new()));
-    }
-
-    #[test]
-    fn root_sequence_leaf_paths_returns_invalid_root() {
-        // A whole-file root list has no nested paths.
-        let empty_list = Symbols {
-            root_is_sequence: true,
-            ..Symbols::default()
-        };
-        assert_eq!(
-            empty_list.leaf_paths(None, "[]"),
-            Err(LeafPathsError::InvalidRoot(
-                "file root is a list and has no nested paths".to_string()
-            ))
-        );
-
-        let mut non_empty_list = Symbols::from(vec![scalar("/0", 1, "a")]);
-        non_empty_list.root_is_sequence = true;
-        assert_eq!(
-            non_empty_list.leaf_paths(None, "[\"a\"]"),
-            Err(LeafPathsError::InvalidRoot(
-                "file root is a list and has no nested paths".to_string()
-            ))
-        );
-    }
-
-    #[test]
-    fn symbol_subtree_leaf_paths_returns_relative_paths() {
-        // Targeting a container symbol returns leaf paths relative to that symbol.
-        let symbols = Symbols::from(vec![
-            container(path("/data"), 0),
-            container(path("/data/db"), 1),
-            scalar("/data/db/host", 2, "localhost"),
-            sequence("/data/tags", 3),
-            scalar("/data/tags/0", 4, "prod"),
-            scalar("/other/k", 10, "v"),
-            sequence("/services", 20),
-            container(path("/services/0"), 21),
-            scalar("/services/0/name", 22, "web"),
-            scalar("/services/0/port", 23, "80"),
-            container(path("/empty"), 30),
-        ]);
-
-        assert_eq!(
-            leaf_strings(symbols.leaf_paths(Some(&path("/data")), "").unwrap()),
-            vec!["/db/host", "/tags"]
-        );
-        assert_eq!(
-            leaf_strings(symbols.leaf_paths(Some(&path("/services/0")), "").unwrap()),
-            vec!["/name", "/port"]
-        );
-        assert_eq!(
-            leaf_strings(
-                symbols
-                    .leaf_paths(Some(&path("/services/~[name=web]")), "")
-                    .unwrap()
-            ),
-            vec!["/name", "/port"]
-        );
-        assert_eq!(
-            symbols.leaf_paths(Some(&path("/empty")), ""),
-            Ok(Vec::new())
-        );
-    }
-
-    #[test]
-    fn container_with_value_and_children_leaf_paths_descends_into_children() {
-        // A container symbol that also holds a value (such as a Markdown section or JS object) still descends into its children.
-        let symbols = Symbols::from(vec![
-            scalar("/messages", 0, "{ title: 'Hi' }"),
-            scalar("/messages/title", 5, "Hi"),
-        ]);
-
-        assert_eq!(
-            leaf_strings(symbols.leaf_paths(Some(&path("/messages")), "").unwrap()),
-            vec!["/title"]
-        );
-    }
-
-    #[test]
-    fn list_or_scalar_target_leaf_paths_returns_invalid_root() {
-        // Targeting a list or a scalar symbol directly reports that it has no nested paths.
-        let symbols = Symbols::from(vec![
-            sequence("/allowed_ips", 0),
-            scalar("/allowed_ips/0", 1, "10.0.0.1"),
-            sequence("/empty_list", 5),
-            scalar("/title", 10, "Sign in"),
-        ]);
-
-        assert_eq!(
-            symbols.leaf_paths(Some(&path("/allowed_ips")), ""),
-            Err(LeafPathsError::InvalidRoot(
-                "symbol is a list and has no nested paths".to_string()
-            ))
-        );
-        assert_eq!(
-            symbols.leaf_paths(Some(&path("/empty_list")), ""),
-            Err(LeafPathsError::InvalidRoot(
-                "symbol is a list and has no nested paths".to_string()
-            ))
-        );
-        assert_eq!(
-            symbols.leaf_paths(Some(&path("/title")), ""),
-            Err(LeafPathsError::InvalidRoot(
-                "symbol is a scalar and has no nested paths".to_string()
-            ))
-        );
-        let missing = symbols.leaf_paths(Some(&path("/nope")), "").unwrap_err();
-        assert!(
-            matches!(&missing, LeafPathsError::InvalidRoot(msg) if msg.contains("symbol not found")),
-            "unexpected error: {missing:?}"
-        );
-    }
-
-    #[test]
-    fn repeated_sibling_paths_leaf_paths_keeps_repeats_and_scopes_filtered_root() {
-        // Repeated sibling paths are kept in document order, and a filtered target extracts only the matched sibling's children.
-        let symbols = Symbols::from(vec![
-            element("/ingress", 0..30),
-            scalar("/ingress/name", 10, "http"),
-            scalar("/ingress/port", 21, "80"),
-            element("/ingress", 31..70),
-            scalar("/ingress/name", 40, "https"),
-            scalar("/ingress/port", 51, "443"),
-            scalar("/ingress/tls", 60, "true"),
-            element("/ingress", 71..80),
-        ]);
-
-        assert_eq!(
-            leaf_strings(symbols.leaf_paths(None, "").unwrap()),
-            vec![
-                "/ingress/name",
-                "/ingress/port",
-                "/ingress/name",
-                "/ingress/port",
-                "/ingress/tls",
-                "/ingress",
-            ]
-        );
-        assert_eq!(
-            leaf_strings(
-                symbols
-                    .leaf_paths(Some(&path("/~[name=http]")), "")
-                    .unwrap()
-            ),
-            vec!["/name", "/port"]
-        );
-    }
-
-    #[test]
-    fn unreadable_or_skipped_syntax_error_leaf_paths_returns_unreadable() {
-        // An unreadable symbol or skipped syntax error in the compared tree stops extraction with an unreadable error.
-        let with_unreadable = Symbols::with_unreadable(
-            vec![
-                container(path("/a"), 0),
-                scalar("/a/ok", 5, "1"),
-                container(path("/b"), 20),
-                scalar("/b/ok", 25, "2"),
-            ],
-            HashMap::from([(path("/a/bad"), "syntax error in a/bad".to_string())]),
-        );
-        assert_eq!(
-            with_unreadable.leaf_paths(None, ""),
-            Err(LeafPathsError::Unreadable(Unreadable {
-                reason: "syntax error in a/bad"
-            }))
-        );
-        assert_eq!(
-            with_unreadable.leaf_paths(Some(&path("/a")), ""),
-            Err(LeafPathsError::Unreadable(Unreadable {
-                reason: "syntax error in a/bad"
-            }))
-        );
-        assert_eq!(
-            leaf_strings(with_unreadable.leaf_paths(Some(&path("/b")), "").unwrap()),
-            vec!["/ok"]
-        );
-
-        let with_skipped = Symbols::with_skipped(
-            vec![
-                container(path("/a"), 0),
-                scalar("/a/child", 5, "1"),
-                container(path("/b"), 20),
-                scalar("/b/ok", 25, "2"),
-            ],
-            HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
-        );
-        assert_eq!(
-            with_skipped.leaf_paths(None, ""),
-            Err(LeafPathsError::Unreadable(Unreadable {
-                reason: "syntax error near child"
-            }))
-        );
-        assert_eq!(
-            with_skipped.leaf_paths(Some(&path("/a")), ""),
-            Err(LeafPathsError::Unreadable(Unreadable {
-                reason: "syntax error near child"
-            }))
-        );
-        assert_eq!(
-            leaf_strings(with_skipped.leaf_paths(Some(&path("/b")), "").unwrap()),
-            vec!["/ok"]
         );
     }
 }

@@ -1,12 +1,11 @@
 //! Blocks that the config file declares around a symbol, instead of tags in a comment.
 
 use crate::attributes::Attributes;
-use crate::blocks::{Block, BlockWithContext, ConfigEntry, Content, Declaration, SymbolRoot};
+use crate::blocks::{Block, BlockWithContext, ConfigEntry, Content, Declaration};
 use crate::diff::LineChanges;
 use crate::position::{LineIndex, Position};
 use crate::repo_path::RepoPath;
-use crate::symbols::SymbolPath;
-use crate::symbols::Symbols;
+use crate::symbols::{SymbolPath, SymbolRoot, Symbols};
 use anyhow::{anyhow, bail};
 use regex::{Captures, Regex, RegexBuilder};
 use std::hash::{Hash, Hasher};
@@ -52,10 +51,10 @@ pub(crate) enum Locator {
 
 impl Locator {
     /// The file or symbol this locator wraps, or `None` for a `target-pattern`.
-    fn symbol_root(&self) -> Option<SymbolRoot> {
+    pub(crate) fn symbol_root(&self) -> Option<SymbolRoot<&SymbolPath>> {
         match self {
             Self::File => Some(SymbolRoot::File),
-            Self::Symbol(path) => Some(SymbolRoot::Symbol(path.clone())),
+            Self::Symbol(path) => Some(SymbolRoot::Symbol(path)),
             Self::Pattern(_) => None,
         }
     }
@@ -205,10 +204,8 @@ impl VirtualBlock {
             attributes: self.attributes.clone(),
             start_tag_position_range: first_line_positions(source, &definition, &lines),
             content,
-            declaration: Declaration::ConfigEntry {
-                entry: self.entry.clone(),
-                symbol_root: self.locator.symbol_root(),
-            },
+            declaration: Declaration::ConfigEntry(self.entry.clone()),
+            symbol_root: self.locator.symbol_root().map(SymbolRoot::to_owned),
         };
         Ok(Some(BlockWithContext {
             block,
@@ -1116,12 +1113,12 @@ items:
         let symbol_block = resolved("a.json", "/a", "{\"a\": 1}\n", &[])?.block;
         let pattern_block = resolved_in_text(pattern("a"), "a = 1\n", &[])?.block;
 
-        assert_eq!(file_block.symbol_root(), Some(&SymbolRoot::File));
+        assert_eq!(file_block.symbol_root, Some(SymbolRoot::File));
         assert_eq!(
-            symbol_block.symbol_root(),
-            Some(&SymbolRoot::Symbol(SymbolPath::parse("/a")?))
+            symbol_block.symbol_root,
+            Some(SymbolRoot::Symbol(SymbolPath::parse("/a")?))
         );
-        assert_eq!(pattern_block.symbol_root(), None);
+        assert_eq!(pattern_block.symbol_root, None);
         Ok(())
     }
 }

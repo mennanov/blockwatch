@@ -117,15 +117,21 @@ impl<'s> Walk<'s> {
         &mut self,
         def_byte_ranges: Vec<Range<usize>>,
         value: Option<ScalarValue>,
-        is_sequence: bool,
     ) -> usize {
         self.symbols.push(Symbol {
             path: SymbolPath::from_segments(self.path.clone()),
             def_byte_ranges,
             value,
-            is_sequence,
+            is_sequence: false,
         });
         self.symbols.len() - 1
+    }
+
+    /// Adds a list symbol at the current path and returns its index in `self.symbols`.
+    fn add_sequence_symbol(&mut self, def_byte_ranges: Vec<Range<usize>>) -> usize {
+        let at = self.add_symbol(def_byte_ranges, None);
+        self.symbols[at].is_sequence = true;
+        at
     }
 
     /// Adds a symbol for every key in `table`, and returns where its contents are written.
@@ -149,7 +155,7 @@ impl<'s> Walk<'s> {
                     placement.sections.extend(inner.sections);
                 }
                 Item::ArrayOfTables(array) => {
-                    let at = self.add_symbol(Vec::new(), None, true);
+                    let at = self.add_sequence_symbol(Vec::new());
                     let mut ranges = Vec::new();
                     for (index, entry) in array.iter().enumerate() {
                         self.path.push(index.to_string());
@@ -168,7 +174,7 @@ impl<'s> Walk<'s> {
     /// Adds a symbol for `table` at the current path, and one for every key in it. Returns where
     /// the table is written.
     fn add_table_symbol(&mut self, table: &Table) -> anyhow::Result<Placement> {
-        let at = self.add_symbol(Vec::new(), None, false);
+        let at = self.add_symbol(Vec::new(), None);
         let contents = self.add_key_symbols(table)?;
         // A table made only by a dotted key, or only by a longer header, has no section of its
         // own. Its pairs are written in the section of the header above it.
@@ -222,7 +228,7 @@ impl<'s> Walk<'s> {
             }
             Value::Array(array) => {
                 let range = start..require_span(value.span())?.end;
-                self.add_symbol(vec![range.clone()], None, true);
+                self.add_sequence_symbol(vec![range.clone()]);
                 for (index, member) in array.iter().enumerate() {
                     self.path.push(index.to_string());
                     self.add_value_symbol(require_span(member.span())?.start, member)?;
@@ -231,7 +237,7 @@ impl<'s> Walk<'s> {
                 Ok(vec![range])
             }
             Value::InlineTable(table) => {
-                let at = self.add_symbol(Vec::new(), None, false);
+                let at = self.add_symbol(Vec::new(), None);
                 let members = self.add_inline_key_symbols(table)?;
                 // A dotted key inside an inline table, such as `y` in `{ y.z = 1 }`, is a table
                 // written only where its members are.
@@ -260,7 +266,7 @@ impl<'s> Walk<'s> {
             text,
             byte_range: written,
         };
-        self.add_symbol(vec![range.clone()], Some(value), false);
+        self.add_symbol(vec![range.clone()], Some(value));
         vec![range]
     }
 
@@ -303,6 +309,7 @@ fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
 mod tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::values_as_written;
+    use crate::symbols::SymbolRoot;
     use crate::{languages::Comment, position::Position};
 
     #[test]
@@ -696,7 +703,10 @@ host = "a"
 name = "web"
 "#,
         )?;
-        assert!(!symbols.root_is_sequence);
+        assert!(
+            symbols.leaf_paths(SymbolRoot::File).is_ok(),
+            "TOML root table has leaf paths"
+        );
         let sequence_paths: Vec<String> = symbols
             .symbols
             .iter()

@@ -304,12 +304,7 @@ fn entry_blocks(
     let target_file = TargetFile::new(file, file_system);
     let target_if = parse_target_if(block_entry.target_if, &target_file)?;
     let attributes = attribute_values(block_entry.attributes)?;
-    if attributes.same_as_symbols().is_some()
-        && match &locator {
-            Locator::Pattern(_) => true,
-            Locator::File | Locator::Symbol(_) => false,
-        }
-    {
+    if attributes.same_as_symbols().is_some() && locator.symbol_root().is_none() {
         bail!("`same-as-symbols` cannot be used with `target-pattern`");
     }
     let files = target_file.files(file_system)?;

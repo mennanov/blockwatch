@@ -102,6 +102,7 @@ mod tests {
                 start_tag_position_range: Position::new(2, 4)..Position::new(2, 30),
                 content: Content::source(0..0, Position::new(3, 1)..Position::new(3, 1)),
                 declaration,
+                symbol_root: None,
             },
             is_start_tag_modified: false,
             is_content_modified: true,
@@ -121,14 +122,11 @@ mod tests {
         ])?;
         let block = block_with_context(
             attributes,
-            Declaration::ConfigEntry {
-                entry: ConfigEntry {
-                    file: PathBuf::from("blockwatch.toml"),
-                    line: 7,
-                    index: 0,
-                },
-                symbol_root: None,
-            },
+            Declaration::ConfigEntry(ConfigEntry {
+                file: PathBuf::from("blockwatch.toml"),
+                line: 7,
+                index: 0,
+            }),
         );
         let mut listing = BlockListing::from(&block);
         listing.checks = Some(BTreeSet::from([Validator::KeepSorted]));

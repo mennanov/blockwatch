@@ -171,7 +171,7 @@ impl<'a, F: FileSystem> Scan<'a, F> {
             .flat_map(|file_blocks| &file_blocks.blocks_with_context)
             .filter_map(
                 |block_with_context| match &block_with_context.block.declaration {
-                    Declaration::ConfigEntry { entry, .. } => Some(entry),
+                    Declaration::ConfigEntry(entry) => Some(entry),
                     Declaration::Tags => None,
                 },
             )
