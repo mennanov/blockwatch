@@ -55,7 +55,9 @@ pub(crate) mod test_utils {
     pub(crate) use super::context::test_utils::{
         merge_validation_contexts, validation_context, validation_context_with_changes,
     };
-    pub(super) use super::context::test_utils::{with_traces, with_virtual_blocks};
+    pub(super) use super::context::test_utils::{
+        virtual_block_context, with_traces, with_virtual_blocks,
+    };
     use crate::validators::ValidationReport;
 
     /// The start line of every block a validator reported checking, in the order it checked them.

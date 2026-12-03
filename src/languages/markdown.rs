@@ -104,6 +104,7 @@ impl OpenSection {
                 text,
                 byte_range: body,
             }),
+            is_sequence: false,
         }
     }
 }

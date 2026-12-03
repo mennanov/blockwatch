@@ -13,7 +13,7 @@ use crate::attributes::Attributes;
 use crate::diff::{self, LineChange, LineChangeKind, LineChanges};
 use crate::position::{LineIndex, Position};
 use crate::repo_path::RepoPath;
-use crate::symbols::Symbol;
+use crate::symbols::{Symbol, SymbolPath};
 use anyhow::anyhow;
 use std::collections::HashMap;
 use std::fmt;
@@ -40,6 +40,15 @@ pub(crate) struct Block {
     pub(crate) content: Content,
     /// Where the block's attributes are written.
     pub(crate) declaration: Declaration,
+}
+
+/// The file or symbol that a block wraps, for validators that inspect its symbol tree.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub(crate) enum SymbolRoot {
+    /// The whole file.
+    File,
+    /// The symbol at this path in the file.
+    Symbol(SymbolPath),
 }
 
 /// The content of a [`Block`]: its text, and where the block's file writes it.
@@ -71,7 +80,11 @@ pub(crate) enum Declaration {
     /// In the block's start tag, at its `start_tag_position_range`.
     Tags,
     /// In a `[[block]]` entry of the config file.
-    ConfigEntry(ConfigEntry),
+    ConfigEntry {
+        entry: ConfigEntry,
+        /// The whole file or symbol the entry wraps, or `None` for a `target-pattern` entry.
+        symbol_root: Option<SymbolRoot>,
+    },
 }
 
 impl Declaration {
@@ -79,7 +92,7 @@ impl Declaration {
     pub(crate) fn config_line(&self) -> Option<usize> {
         match self {
             Self::Tags => None,
-            Self::ConfigEntry(entry) => Some(entry.line),
+            Self::ConfigEntry { entry, .. } => Some(entry.line),
         }
     }
 }
@@ -296,6 +309,13 @@ impl Block {
                 start_tag_position_range.start.line
             )
         })?;
+        if attributes.same_as_symbols().is_some() {
+            return Err(anyhow!(
+                "block {name} at line {} contains `same-as-symbols`, which only works on a \
+                 `[[block]]` wrapping a file or symbol",
+                start_tag_position_range.start.line
+            ));
+        }
         Ok(Self {
             attributes,
             start_tag_position_range,
@@ -326,7 +346,7 @@ impl Block {
         match &self.declaration {
             // A message shows the block's file before this, so the line is enough.
             Declaration::Tags => format!("line {}", self.start_tag_position_range.start.line),
-            Declaration::ConfigEntry(entry) => entry.to_string(),
+            Declaration::ConfigEntry { entry, .. } => entry.to_string(),
         }
     }
 
@@ -341,6 +361,15 @@ impl Block {
         BlockKey {
             start: self.start_tag_position_range.start,
             config_line: self.declaration.config_line(),
+        }
+    }
+
+    /// The whole file or symbol this block wraps, or `None` for a comment-tag or `target-pattern`
+    /// block.
+    pub(crate) fn symbol_root(&self) -> Option<&SymbolRoot> {
+        match &self.declaration {
+            Declaration::Tags => None,
+            Declaration::ConfigEntry { symbol_root, .. } => symbol_root.as_ref(),
         }
     }
 }
@@ -396,6 +425,7 @@ mod content_tests {
             path: SymbolPath::parse("/a").expect("the path is valid"),
             def_byte_ranges: vec![0..6, 16..23],
             value: None,
+            is_sequence: false,
         };
 
         let content = Content::of_symbol(&symbol, source, &LineIndex::new(source));
@@ -479,6 +509,16 @@ mod from_tags_tests {
             from_tags_error(&[("severity", "invalid")]),
             "block (unnamed) at line 3 contains invalid `severity`: \"invalid\" (expected error, \
              warning, info or hint)"
+        );
+    }
+
+    #[test]
+    fn comment_tag_block_with_same_as_symbols_from_tags_returns_error() {
+        // Comment-tag blocks cannot use same-as-symbols.
+        assert_eq!(
+            from_tags_error(&[("same-as", "a.json"), ("same-as-symbols", "paths")]),
+            "block (unnamed) at line 3 contains `same-as-symbols`, which only works on a \
+             `[[block]]` wrapping a file or symbol"
         );
     }
 }

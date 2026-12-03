@@ -1,0 +1,10 @@
+{
+  "auth": {
+    "signUp": {
+      "description": "Konto erstellen"
+    },
+    "signIn": {
+      "title": "Anmelden"
+    }
+  }
+}

@@ -121,11 +121,14 @@ mod tests {
         ])?;
         let block = block_with_context(
             attributes,
-            Declaration::ConfigEntry(ConfigEntry {
-                file: PathBuf::from("blockwatch.toml"),
-                line: 7,
-                index: 0,
-            }),
+            Declaration::ConfigEntry {
+                entry: ConfigEntry {
+                    file: PathBuf::from("blockwatch.toml"),
+                    line: 7,
+                    index: 0,
+                },
+                symbol_root: None,
+            },
         );
         let mut listing = BlockListing::from(&block);
         listing.checks = Some(BTreeSet::from([Validator::KeepSorted]));

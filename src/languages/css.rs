@@ -144,6 +144,7 @@ impl Walk<'_> {
             // Set once the block has been read, when its end is known.
             def_byte_ranges: Vec::new(),
             value: None,
+            is_sequence: false,
         });
         let skipped: Vec<&str> = RuleBodyParser::new(block, self)
             .filter_map(|item| item.err().map(|(_, text, _)| text))
@@ -339,6 +340,7 @@ impl<'i> DeclarationParser<'i> for Walk<'_> {
             path: SymbolPath::from_segments([self.path.as_slice(), &[name.to_string()]].concat()),
             def_byte_ranges: vec![definition],
             value: Some(ScalarValue { text, byte_range }),
+            is_sequence: false,
         });
         Ok(())
     }

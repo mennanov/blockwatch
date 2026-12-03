@@ -308,7 +308,7 @@ pub(crate) mod test_utils {
     use crate::blocks::FileBlocks;
     use crate::blocks::VirtualBlock;
     use crate::diff::test_utils::diff_changes;
-    use crate::diff::{LineChange, LineChangeKind};
+    use crate::diff::{DiffChanges, LineChange, LineChangeKind};
     use crate::fs::test_utils::{FakeFileSystem, path_filter_all};
     use crate::languages::LanguageParsers;
     use crate::repo_path::RepoPath;
@@ -380,6 +380,29 @@ pub(crate) mod test_utils {
             context.line_changes,
             virtual_blocks,
         ))
+    }
+
+    /// Creates a [`ValidationContext`] by scanning `files` with `virtual_blocks` in [`ScanMode::All`].
+    pub(crate) fn virtual_block_context(
+        files: &[(&str, &str)],
+        virtual_blocks: Vec<VirtualBlock>,
+    ) -> anyhow::Result<Arc<ValidationContext>> {
+        let map = files
+            .iter()
+            .map(|(path, content)| ((*path).to_string(), (*content).to_string()))
+            .collect();
+        let file_system = FakeFileSystem::new(map);
+        let parsers = LanguageParsers::new();
+        let diff = DiffChanges::default();
+        let blocks = Scan::new(&file_system, &path_filter_all(), &parsers, &virtual_blocks)
+            .parse_blocks(&diff, ScanMode::All)?
+            .blocks;
+        Ok(Arc::new(ValidationContext::new(
+            blocks,
+            parsers,
+            diff,
+            virtual_blocks,
+        )))
     }
 
     /// Combines several single-file contexts into one, so a test can exercise a validator that

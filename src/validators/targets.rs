@@ -4,7 +4,7 @@ use super::ValidationContext;
 use crate::fs::FileSystem;
 use crate::repo_path::RepoPath;
 use crate::symbols::SymbolPath;
-use crate::symbols::{ResolveError, Symbol, Symbols};
+use crate::symbols::{LeafPath, LeafPathsError, ResolveError, Symbol, Symbols};
 use anyhow::{Context, anyhow};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -75,6 +75,34 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
             ) => Err(error.reason(content)),
         };
         Ok((content, resolution))
+    }
+
+    /// Extracts leaf symbol paths from `file`, relative to `root` (or the whole file when `root`
+    /// is `None`). Returns the text of `file`, together with the leaf paths or the reason why the
+    /// root has no nested paths.
+    ///
+    /// # Errors
+    /// Returns an error showing `file` (and `root`, when given) if `file` cannot be read, has no
+    /// grammar, is in a language without symbols, does not parse, or holds an unreadable or skipped
+    /// syntax error in the compared subtree.
+    pub(super) fn leaf_paths(
+        &mut self,
+        file: &RepoPath,
+        root: Option<&SymbolPath>,
+    ) -> anyhow::Result<(&str, TargetResult<Vec<LeafPath>>)> {
+        let context = || match root {
+            None => format!("failed to read symbol paths from {file}"),
+            Some(path) => format!("failed to read symbol paths from {file}#{path}"),
+        };
+        let (content, symbols) = self.content_and_symbols(file).with_context(context)?;
+        let result = match symbols.leaf_paths(root, content) {
+            Ok(leaves) => Ok(leaves),
+            Err(LeafPathsError::Unreadable(unreadable)) => {
+                return Err(anyhow!("{unreadable}").context(context()));
+            }
+            Err(LeafPathsError::InvalidRoot(reason)) => Err(reason),
+        };
+        Ok((content, result))
     }
 
     /// The text of `file` and the symbols derived from it.

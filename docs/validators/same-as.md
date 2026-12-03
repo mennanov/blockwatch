@@ -13,12 +13,14 @@ It runs on every scan, with or without a diff.
 | `same-as`         | One or more [targets](#targets), comma-separated                                     | —                                        |
 | `same-as-paths`   | A [glob](#paths-as-targets) of paths to compare                                      | —                                        |
 | `same-as-pattern` | A regex that picks the values to compare                                             | each line                                |
+| `same-as-symbols` | `paths` (see [Compare symbol paths](#compare-symbol-paths))                          | —                                        |
 | `same-as-mode`    | `set`, `sequence`, `single` or `subset`                                              | [`sequence` or `set`](#comparison-modes) |
 | `same-as-format`  | `numeric`, `identifier` or `flat`, or [one for each group](#a-format-for-each-group) | text                                     |
 
 `same-as-mode` and `same-as-format` work only next to `same-as` or `same-as-paths`. `same-as-pattern` also works next
-to `name`, because a block with a name can be a target. On any other block, they stop the run, because they would do
-nothing there.
+to `name`, because a block with a name can be a target. `same-as-symbols` works only next to `same-as` on a `[[block]]`
+entry that wraps a file or symbol, and can't be combined with `same-as-paths` or a named block target (`file:name`). On
+any other block, they stop the run, because they would do nothing there.
 
 ## Targets
 
@@ -178,6 +180,52 @@ What a symbol compares as:
 
 The referencing block's pattern reads the symbol, as it does a whole file.
 
+## Compare symbol paths
+
+`same-as-symbols="paths"` compares the nested leaf symbol paths of files and `#/path` subtrees while ignoring values.
+Both sides use `[[block]]` file or symbol targets (no comment tags, `target-pattern`, or `file:name` blocks).
+
+Check every locale file against the canonical catalog in `blockwatch.toml`:
+
+```toml
+[[block]]
+target = 'locales/*.json'
+same-as = 'locales/en.json'
+same-as-symbols = 'paths'
+```
+
+Given `locales/en.json` with `/auth/signIn/title` and `/auth/signUp/description`, and `locales/fr.json` missing
+`signUp.description`:
+
+```text
+Block locales/fr.json:(unnamed) at line 1 of "blockwatch.toml" disagrees with locales/en.json: missing: ["/auth/signUp/description"]
+```
+
+You can also compare nested subtrees across different paths or allow missing keys in `subset` mode:
+
+```toml
+[[block]]
+target = 'deploy/staging.yaml#/data'
+same-as = 'deploy/prod.yaml#/data'
+same-as-symbols = 'paths'
+same-as-mode = 'subset'
+```
+
+- **Relative leaf paths:** Paths start with `/` and use RFC 6901 escaping (`~1` for `/`, `~0` for `~`), relative to
+  each side's file root or `#/path` symbol.
+- **Lists stop descent:** JSON arrays, YAML sequences, TOML arrays, and TOML `[[array_of_tables]]` yield only their
+  own path, such as `/allowed_ips`. Pointing a root at a specific list item, such as `#/services/0` or
+  `#/services/~[name=web]`, descends into that item's keys. A whole-file list or list target reports a violation.
+- **Empty containers stay leaves:** `{ "a": {} }` yields `/a`, and fails `subset` against `{ "a": { "b": "x" } }`. An
+  empty root object (`{}`) yields no paths and fails the run with a violation.
+- **Default mode and ordering:** Defaults `same-as-mode` to `set` (order and repeated paths ignored). Add
+  `same-as-mode = 'sequence'` to check document order, or `'subset'` when one side can hold fewer keys.
+- **Multi-document YAML:** Document roots index each non-empty document (`/0/...`, `/1/...`). Filter by document field,
+  such as `#/~[kind=ConfigMap]/data`, when document order can differ. YAML aliases (`*base`) and merge keys
+  (`<<: *base`) are not expanded (see [YAML](../symbols.md#yaml)).
+- **Repeated paths:** Repeated sibling paths in XML, HCL, or YAML are kept in document order and ignored as repeats in
+  `set` mode. TOML still rejects duplicate keys when parsing.
+
 ## Paths as targets
 
 `same-as-paths` compares the block with the paths in the repository that match a glob. Use it for a list that must
@@ -218,11 +266,11 @@ A block can have both `same-as` and `same-as-paths`. Each target is compared wit
 | `single`       | each side holds exactly one value, and the two are equal        |
 | `subset`       | every value in this block also appears in the target            |
 
-Without `same-as-mode`, the mode depends on the block's own `same-as-pattern`. A target's pattern doesn't change it.
+Without `same-as-mode`, the mode depends on the block's own attributes. A target's pattern doesn't change it.
 
-- **The block has no pattern:** `sequence`. Each line that isn't blank is a value, so the two sides must hold the same
-  lines in the same order, as in the [example](#example).
-- **The block has a pattern:** `set`.
+- **The block has no `same-as-pattern` or `same-as-symbols`:** `sequence`. Each line that isn't blank is a value, so
+  the two sides must hold the same lines in the same order, as in the [example](#example).
+- **The block has `same-as-pattern` or `same-as-symbols`:** `set`.
 
 So adding a pattern stops order from mattering. To keep the order, add `same-as-mode="sequence"` too. And a block
 without a pattern fails when its target's pattern finds a value twice: `["1.2.3"] != ["1.2.3", "1.2.3"]`. To allow
@@ -380,13 +428,15 @@ const TIMEOUT_SECS: f64 = 2.0;
   so the referencing block's pattern reads it too. Only a block with a name can be a target, so `same-as-pattern` on a
   block without `same-as`, `same-as-paths` or `name` stops the run.
 - **Violations:** a missing block, a missing or repeated key, a value that is not a number under `numeric`, a `single`
-  side without exactly one value, a side with no values (such as an empty block, or a pattern that matches nothing),
-  two patterns with different groups, and a `same-as-paths` glob that matches no path. Two empty sides do not count as
+  side without exactly one value, a side with no values (such as an empty block, an empty root mapping, or a pattern
+  that matches nothing), two patterns with different groups, a `same-as-paths` glob that matches no path, and a
+  `same-as-symbols` side pointing at a root list, a list symbol, or a scalar symbol. Two empty sides do not count as
   equal.
-- **Errors that stop the run:** an unknown `same-as-mode` or `same-as-format`, either of them on a block without
-  `same-as` or `same-as-paths`, `same-as-pattern` on a block without `same-as`, `same-as-paths` or `name`, a
-  `same-as-format` entry for a group that the pattern doesn't have, an invalid regex or glob, a missing target file,
-  and a symbol in a file with a syntax error or without symbols.
+- **Errors that stop the run:** an unknown `same-as-mode`, `same-as-format`, or `same-as-symbols`, any of them without
+  `same-as` (or `same-as-paths` for mode/format), `same-as-pattern` on a block without `same-as`, `same-as-paths` or
+  `name`, `same-as-symbols` with `same-as-paths`, in comment tags, with `target-pattern`, or with a named block target,
+  a `same-as-format` entry for a group that the pattern doesn't have, an invalid regex or glob, a missing target file,
+  and a symbol or `same-as-symbols` file without a grammar, without symbols, or with a syntax error.
 - **Run it on the whole tree now and then.** `same-as` needs no diff, so a plain `blockwatch` run catches drift that
   `--only-changed` misses. See [CI integration](../ci.md).
 - **A rename alone goes unnoticed in a diff.** Renaming a target file without changing it (a plain `git mv`) gives

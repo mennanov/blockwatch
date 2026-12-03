@@ -12,6 +12,13 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- `same-as-symbols="paths"` on `[[block]]` entries to compare the nested leaf symbol paths of structured files and
+  symbol subtrees (JSON, YAML, TOML, and every other language with symbols) while ignoring values. Stops at arrays and
+  lists, keeps empty mappings as leaves, defaults `same-as-mode` to `set`, and works with `blockwatch explain`. See
+  [Compare symbol paths](docs/validators/same-as.md#compare-symbol-paths).
+
 ### Changed
 
 - `same-as-mode="set"` mismatches now report only the values that differ (`missing: [...]` and

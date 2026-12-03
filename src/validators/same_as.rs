@@ -1,7 +1,8 @@
 use crate::attributes::{
-    Format, Formats, Mode, TargetKind, TargetPaths, TargetReference, WHOLE_GROUP, parse_number,
+    Format, Formats, Mode, ResolvedTarget, SameAsSymbols, TargetKind, TargetPaths, TargetReference,
+    WHOLE_GROUP, parse_number,
 };
-use crate::blocks::{Block, Content, FileBlocks};
+use crate::blocks::{Block, Content, FileBlocks, SymbolRoot};
 use crate::fs::FileSystem;
 use crate::position::LineIndex;
 use crate::repo_path::RepoPath;
@@ -9,7 +10,7 @@ use crate::symbols::SymbolPath;
 use crate::validators::{
     self, SyncValidator, TargetFiles, TargetResult, ValidationReport, Validator, Violation,
 };
-use anyhow::{Context, anyhow};
+use anyhow::{Context, anyhow, bail};
 use heck::ToSnakeCase;
 use regex::Regex;
 use serde::Serialize;
@@ -84,13 +85,20 @@ struct Comparison<'a> {
     /// The block's `same-as-pattern`. It also reads a whole-file, symbol or paths target, because
     /// such a target has no block of its own to carry one.
     pattern: Option<&'a Regex>,
+    symbols: Option<SameAsSymbols>,
 }
 
 impl<'a> Comparison<'a> {
-    fn new(block: &'a Block, file_content: &str) -> Self {
+    fn new<Fs: FileSystem>(
+        targets: &mut TargetRecords<'_, Fs>,
+        file_path: &RepoPath,
+        file_content: &str,
+        block: &'a Block,
+    ) -> anyhow::Result<Self> {
         let pattern = block.attributes.same_as_pattern();
+        let symbols = block.attributes.same_as_symbols();
         let mode = block.attributes.same_as_mode().unwrap_or_else(|| {
-            if pattern.is_some() {
+            if pattern.is_some() || symbols.is_some() {
                 Mode::Set
             } else {
                 Mode::Sequence
@@ -100,12 +108,27 @@ impl<'a> Comparison<'a> {
             .attributes
             .same_as_format()
             .unwrap_or(&Formats::VERBATIM);
-        Self {
+        let raw_records = match symbols {
+            Some(SameAsSymbols::Paths) => {
+                let root = match block.symbol_root() {
+                    Some(SymbolRoot::File) => None,
+                    Some(SymbolRoot::Symbol(path)) => Some(path),
+                    None => bail!(
+                        "block {} uses `same-as-symbols` without a file or symbol root",
+                        block.label(file_path)
+                    ),
+                };
+                targets.symbol_path_records(file_path, root)?
+            }
+            None => Ok(extract_records(block, file_content)),
+        };
+        Ok(Self {
             mode,
-            source_records: canonicalize(extract_records(block, file_content), formats),
+            source_records: raw_records.and_then(|records| canonicalize(records, formats)),
             pattern,
+            symbols,
             formats,
-        }
+        })
     }
 
     /// Why the target disagrees with the block, or `None` when the two agree.
@@ -139,7 +162,7 @@ fn block_violations<Fs: FileSystem>(
     block: &Block,
     traced: bool,
 ) -> anyhow::Result<(Vec<Violation>, Option<SameAsTrace>)> {
-    let comparison = Comparison::new(block, file_content);
+    let comparison = Comparison::new(targets, file_path, file_content, block)?;
     let mut trace = traced.then(|| SameAsTrace {
         mode: comparison.mode,
         paths: None,
@@ -237,13 +260,7 @@ fn reference_violation<Fs: FileSystem>(
     trace: Option<&mut Vec<TargetTrace>>,
 ) -> anyhow::Result<Option<Violation>> {
     let target = reference.resolve(file_path);
-    let resolution = match &target.kind {
-        TargetKind::Block(name) => targets.named_block_records(&target.file, name)?,
-        TargetKind::WholeFile => Ok(targets.whole_file_records(&target.file, comparison.pattern)?),
-        TargetKind::Symbol(path) => {
-            targets.symbol_records(&target.file, path, comparison.pattern)?
-        }
-    };
+    let resolution = resolve_target(targets, comparison, &target)?;
     let formatted = trace
         .is_some()
         .then(|| {
@@ -280,6 +297,33 @@ fn reference_violation<Fs: FileSystem>(
             )
         })
         .transpose()
+}
+
+/// Resolves the records of one `same-as` target, using symbol paths when `comparison.symbols`
+/// is set and text records otherwise.
+fn resolve_target<Fs: FileSystem>(
+    targets: &mut TargetRecords<'_, Fs>,
+    comparison: &Comparison<'_>,
+    target: &ResolvedTarget,
+) -> anyhow::Result<TargetResult<Vec<Record>>> {
+    match (comparison.symbols, &target.kind) {
+        (Some(SameAsSymbols::Paths), TargetKind::WholeFile) => {
+            targets.symbol_path_records(&target.file, None)
+        }
+        (Some(SameAsSymbols::Paths), TargetKind::Symbol(path)) => {
+            targets.symbol_path_records(&target.file, Some(path))
+        }
+        (Some(SameAsSymbols::Paths), TargetKind::Block(_)) => {
+            bail!("`same-as-symbols` cannot target a named block (`{target}`)")
+        }
+        (None, TargetKind::Block(name)) => targets.named_block_records(&target.file, name),
+        (None, TargetKind::WholeFile) => Ok(Ok(
+            targets.whole_file_records(&target.file, comparison.pattern)?
+        )),
+        (None, TargetKind::Symbol(path)) => {
+            targets.symbol_records(&target.file, path, comparison.pattern)
+        }
+    }
 }
 
 /// One match of a `same-as-pattern`: the text of each of its named groups.
@@ -540,6 +584,26 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
             }
             Err(reason) => Ok(Err(reason)),
         }
+    }
+
+    /// Extracts leaf symbol-path records from `file`, relative to `root` (or the whole file when
+    /// `root` is `None`). Each record carries the 1-based line where the leaf symbol starts.
+    fn symbol_path_records(
+        &mut self,
+        file: &RepoPath,
+        root: Option<&SymbolPath>,
+    ) -> anyhow::Result<TargetResult<Vec<Record>>> {
+        let (content, leaves) = self.files.leaf_paths(file, root)?;
+        Ok(leaves.map(|leaves| {
+            let lines = LineIndex::new(content);
+            leaves
+                .into_iter()
+                .map(|leaf| {
+                    let line = lines.position(leaf.start_byte).line;
+                    Record::whole(leaf.path.to_string(), Some(line))
+                })
+                .collect()
+        }))
     }
 }
 
@@ -2437,12 +2501,333 @@ alpha
 }
 
 #[cfg(test)]
+mod same_as_symbols_tests {
+    use super::validate_tests::validator;
+    use super::*;
+    use crate::blocks::test_utils::virtual_block;
+    use crate::repo_path::RepoPath;
+    use crate::validators::test_utils::virtual_block_context;
+
+    fn validate_virtual(
+        files: &[(&str, &str)],
+        target: &str,
+        attributes: &[(&str, &str)],
+    ) -> anyhow::Result<ValidationReport> {
+        let block = virtual_block(target, attributes)?;
+        let context = virtual_block_context(files, vec![block])?;
+        validator(files).validate(&context)
+    }
+
+    fn violation_messages(report: &ValidationReport, file: &str) -> Vec<String> {
+        let path = RepoPath::from_reference(file).expect("valid repo path");
+        report
+            .violations
+            .get(&path)
+            .into_iter()
+            .flatten()
+            .map(|violation| violation.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn whole_file_json_with_same_keys_and_different_values_passes() -> anyhow::Result<()> {
+        // Matching leaf paths pass even when values, order, and RFC 6901 escapes match across files.
+        let files = [
+            (
+                "locales/en.json",
+                r#"{"auth": {"signIn": {"title": "Sign in"}}, "a/b": 1, "c~d": true}"#,
+            ),
+            (
+                "locales/fr.json",
+                r#"{"c~d": false, "a/b": 2, "auth": {"signIn": {"title": "Connexion"}}}"#,
+            ),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "locales/fr.json",
+            &[("same-as", "locales/en.json"), ("same-as-symbols", "paths")],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn whole_file_json_with_missing_and_extra_keys_reports_diff_style_paths() -> anyhow::Result<()>
+    {
+        // Set-mode mismatches list missing and extra leaf paths in diff style.
+        let files = [
+            (
+                "locales/en.json",
+                r#"{"auth": {"signIn": {"title": "Sign in"}, "signUp": {"description": "Create account"}}}"#,
+            ),
+            (
+                "locales/fr.json",
+                r#"{"auth": {"signIn": {"title": "Connexion"}, "extra": "Autre"}}"#,
+            ),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "locales/fr.json",
+            &[("same-as", "locales/en.json"), ("same-as-symbols", "paths")],
+        )?;
+
+        let messages = violation_messages(&report, "locales/fr.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(
+                r#"disagrees with locales/en.json: missing: ["/auth/signUp/description"]; missing from target: ["/auth/extra"]"#
+            ),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn symbol_subtrees_with_different_roots_and_matching_keys_pass() -> anyhow::Result<()> {
+        // Paths are relative to each side's resolved root symbol, not the file root.
+        let files = [
+            (
+                "staging.yaml",
+                "defaults:\n  db:\n    port: 5432\n    host: localhost\n",
+            ),
+            (
+                "prod.yaml",
+                "data:\n  db:\n    host: db.internal\n    port: 5433\n",
+            ),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "staging.yaml#/defaults",
+            &[("same-as", "prod.yaml#/data"), ("same-as-symbols", "paths")],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn symbol_subtree_with_missing_key_reports_relative_path() -> anyhow::Result<()> {
+        // Missing keys inside a subtree are reported relative to that subtree's root.
+        let files = [
+            ("staging.yaml", "defaults:\n  db:\n    host: localhost\n"),
+            (
+                "prod.yaml",
+                "data:\n  db:\n    host: db.internal\n    port: 5433\n",
+            ),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "staging.yaml#/defaults",
+            &[("same-as", "prod.yaml#/data"), ("same-as-symbols", "paths")],
+        )?;
+
+        let messages = violation_messages(&report, "staging.yaml");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(r#"disagrees with prod.yaml#/data: missing: ["/db/port"]"#),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_root_mapping_reports_no_values_to_compare() -> anyhow::Result<()> {
+        // An empty root mapping produces no paths and triggers the empty-side violation.
+        let files = [("a.json", "{}"), ("b.json", r#"{"a": 1}"#)];
+
+        let report = validate_virtual(
+            &files,
+            "a.json",
+            &[("same-as", "b.json"), ("same-as-symbols", "paths")],
+        )?;
+
+        let messages = violation_messages(&report, "a.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with("this block or its target has no values to compare"),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_source_root_reports_violation() -> anyhow::Result<()> {
+        // An invalid source symbol root becomes a violation instead of aborting the run.
+        let files = [("a.json", "[1, 2]"), ("b.json", r#"{"a": 1}"#)];
+
+        let report = validate_virtual(
+            &files,
+            "a.json",
+            &[("same-as", "b.json"), ("same-as-symbols", "paths")],
+        )?;
+
+        let messages = violation_messages(&report, "a.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with("file root is a list and has no nested paths"),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_target_root_reports_violation() -> anyhow::Result<()> {
+        // An invalid target symbol root becomes a violation instead of aborting the run.
+        let files = [("a.json", r#"{"a": 1}"#), ("b.json", r#"{"title": "Hi"}"#)];
+
+        let report = validate_virtual(
+            &files,
+            "a.json",
+            &[("same-as", "b.json#/title"), ("same-as-symbols", "paths")],
+        )?;
+
+        let messages = violation_messages(&report, "a.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with("symbol is a scalar and has no nested paths"),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sequence_mode_with_reordered_keys_reports_order_mismatch() -> anyhow::Result<()> {
+        // Explicit sequence mode compares extracted paths in document order.
+        let files = [
+            ("a.json", r#"{"b": 1, "a": 2}"#),
+            ("b.json", r#"{"a": 9, "b": 8}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "a.json",
+            &[
+                ("same-as", "b.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-mode", "sequence"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "a.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(r#"["/b", "/a"] != ["/a", "/b"]"#),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn subset_mode_with_source_keys_in_target_passes() -> anyhow::Result<()> {
+        // Explicit subset mode passes when every source path appears in the target.
+        let files = [("a.json", r#"{"a": 1}"#), ("b.json", r#"{"a": 9, "b": 8}"#)];
+
+        let report = validate_virtual(
+            &files,
+            "a.json",
+            &[
+                ("same-as", "b.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-mode", "subset"),
+            ],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn single_mode_with_two_leaf_paths_reports_count_violation() -> anyhow::Result<()> {
+        // Explicit single mode reports a violation when either side has more than one path.
+        let files = [
+            ("a.json", r#"{"b": 1, "a": 2}"#),
+            ("b.json", r#"{"a": 9, "b": 8}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "a.json",
+            &[
+                ("same-as", "b.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-mode", "single"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "a.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0]
+                .ends_with("same-as-mode=single requires exactly one value per side (got 2 and 2)"),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_file_format_on_either_side_returns_error() {
+        // A file with no grammar stops the run on either side of same-as-symbols.
+        let files = [("en.json", r#"{"a": 1}"#), ("notes.txt", "hello")];
+        for (source, target) in [("en.json", "notes.txt"), ("notes.txt", "en.json")] {
+            let err = validate_virtual(
+                &files,
+                source,
+                &[("same-as", target), ("same-as-symbols", "paths")],
+            )
+            .unwrap_err();
+            let message = format!("{err:#}");
+            assert!(
+                message.contains("failed to read symbol paths from notes.txt"),
+                "{source} -> {target}: {message}"
+            );
+            assert!(
+                message.contains("file format is unsupported"),
+                "{source} -> {target}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn unreadable_code_syntax_error_returns_error() {
+        // An unreadable or skipped syntax error in a compared code file stops the run.
+        let files = [
+            ("en.json", r#"{"a": 1}"#),
+            ("consts.go", "package p\n\nconst X = (1\n"),
+        ];
+        let err = validate_virtual(
+            &files,
+            "en.json",
+            &[("same-as", "consts.go"), ("same-as-symbols", "paths")],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("failed to read symbol paths from consts.go"),
+            "{err:#}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod trace_tests {
     use super::validate_tests::validator;
+    use crate::blocks::test_utils::virtual_block;
     use crate::repo_path::RepoPath;
     use crate::validators::SyncValidator;
-    use crate::validators::test_utils::validation_context;
-    use crate::validators::test_utils::{trace_json, with_traces};
+    use crate::validators::test_utils::{
+        trace_json, validation_context, virtual_block_context, with_traces,
+    };
     use serde_json::json;
 
     #[test]
@@ -2714,6 +3099,49 @@ ten
         let report = validator(&[]).validate(&context)?;
 
         assert_eq!(report.traces, []);
+        Ok(())
+    }
+
+    #[test]
+    fn same_as_symbols_records_leaf_paths_with_lines_and_set_mode() -> anyhow::Result<()> {
+        // Traces for same-as-symbols record extracted leaf paths with their line numbers and set mode.
+        let files = [
+            (
+                "fr.json",
+                "{\n  \"auth\": {\n    \"signIn\": { \"title\": \"Connexion\" }\n  }\n}\n",
+            ),
+            (
+                "en.json",
+                "{\n  \"auth\": {\n    \"signIn\": { \"title\": \"Sign in\" },\n    \"signUp\": { \"title\": \"Sign up\" }\n  }\n}\n",
+            ),
+        ];
+        let block = virtual_block(
+            "fr.json",
+            &[("same-as", "en.json"), ("same-as-symbols", "paths")],
+        )?;
+        let context = with_traces(virtual_block_context(&files, vec![block])?);
+
+        let report = validator(&files).validate(&context)?;
+
+        assert_eq!(
+            trace_json(&report),
+            json!({
+                "mode": "set",
+                "records": [
+                    { "groups": { "value": "/auth/signIn/title" }, "line": 3, "match": "/auth/signIn/title" }
+                ],
+                "targets": [
+                    {
+                        "records": [
+                            { "groups": { "value": "/auth/signIn/title" }, "line": 3, "match": "/auth/signIn/title" },
+                            { "groups": { "value": "/auth/signUp/title" }, "line": 4, "match": "/auth/signUp/title" }
+                        ],
+                        "reason": "missing: [\"/auth/signUp/title\"]",
+                        "target": "en.json"
+                    }
+                ]
+            })
+        );
         Ok(())
     }
 }

@@ -128,6 +128,7 @@ fn variable_symbol(source: &str, variable: &VariableDefinition) -> Option<Symbol
             text: value.trim_end().to_string(),
             byte_range: trim_end(source, variable.value_range()?),
         }),
+        is_sequence: false,
     })
 }
 
@@ -147,6 +148,7 @@ fn rule_symbols(source: &str, rule: &Rule) -> Vec<Symbol> {
             path: SymbolPath::from_segments(vec![target]),
             def_byte_ranges: vec![range.clone()],
             value: None,
+            is_sequence: false,
         })
         .collect()
 }

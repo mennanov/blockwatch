@@ -194,3 +194,141 @@ fn symbol_target_written_in_two_places_compares_both() {
     cmd.arg("tests/testdata/same_as/split_table_source.rs");
     cmd.output().unwrap().assert().success();
 }
+
+#[expect(
+    clippy::disallowed_macros,
+    reason = "reads a fixture config file, so it can't use `common::cargo_bin_cmd!`"
+)]
+fn blockwatch_with_config(config: &str) -> assert_cmd::Command {
+    let mut cmd = assert_cmd::cargo_bin_cmd!();
+    cmd.args(["--config", config]);
+    cmd
+}
+
+#[test]
+fn same_as_symbols_glob_block_reports_only_disagreeing_locales() -> anyhow::Result<()> {
+    // A glob [[block]] checks every locale catalog against en.json and reports only differing files.
+    let output = blockwatch_with_config("tests/testdata/same_as/symbols/config.toml")
+        .arg("tests/testdata/same_as/symbols/locales")
+        .output()?;
+    output.clone().assert().code(1);
+    let violations: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    let files: Vec<&String> = violations
+        .as_object()
+        .expect("JSON violation map")
+        .keys()
+        .collect();
+    assert_eq!(files, ["tests/testdata/same_as/symbols/locales/fr.json"]);
+    let message = violations["tests/testdata/same_as/symbols/locales/fr.json"][0]["message"]
+        .as_str()
+        .expect("violation message");
+    assert!(
+        message.contains(r#"missing: ["/auth/signUp/description"]"#),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[test]
+fn same_as_symbols_in_comment_tag_exits_with_2() -> anyhow::Result<()> {
+    // Putting same-as-symbols on a comment-tag block exits with code 2.
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    std::fs::create_dir_all(root.join(".git"))?;
+    std::fs::write(
+        root.join("a.py"),
+        "# <block same-as=\"en.json\" same-as-symbols=\"paths\">\nx = 1\n# </block>\n",
+    )?;
+    std::fs::write(root.join("en.json"), "{\"x\": 1}\n")?;
+
+    let mut cmd = cargo_bin_cmd!();
+    cmd.current_dir(root).arg("a.py");
+    let output = cmd.output()?;
+    output.clone().assert().code(2);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("only works on a"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn same_as_symbols_with_target_pattern_exits_with_2() -> anyhow::Result<()> {
+    // Combining same-as-symbols with target-pattern exits with code 2.
+    let output = blockwatch_with_config("tests/testdata/same_as/symbols/target_pattern.toml")
+        .arg("tests/testdata/same_as/symbols/locales")
+        .output()?;
+    output.clone().assert().code(2);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cannot be used with `target-pattern`"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn same_as_symbols_with_named_block_target_exits_with_2() -> anyhow::Result<()> {
+    // Targeting a named block with same-as-symbols exits with code 2.
+    let output = blockwatch_with_config("tests/testdata/same_as/symbols/named_target.toml")
+        .arg("tests/testdata/same_as/symbols/locales")
+        .output()?;
+    output.clone().assert().code(2);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cannot target a named block"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn same_as_symbols_with_unsupported_target_file_exits_with_2() -> anyhow::Result<()> {
+    // Pointing same-as-symbols at a file format without a grammar exits with code 2.
+    let output = blockwatch_with_config("tests/testdata/same_as/symbols/unsupported_target.toml")
+        .arg("tests/testdata/same_as/symbols/locales")
+        .output()?;
+    output.clone().assert().code(2);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("failed to read symbol paths from tests/testdata/same_as/symbols/notes.txt"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn explain_same_as_symbols_block_outputs_extracted_leaf_paths() -> anyhow::Result<()> {
+    // `blockwatch explain` reports extracted leaf paths and their line numbers for same-as-symbols.
+    let output = blockwatch_with_config("tests/testdata/same_as/symbols/explain.toml")
+        .args([
+            "explain",
+            "tests/testdata/same_as/symbols/locales/de.json:de-keys",
+        ])
+        .output()?;
+    output.clone().assert().success().stderr("");
+    let explanation: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(explanation["checks"]["same-as"]["mode"], "set");
+    assert_eq!(
+        explanation["checks"]["same-as"]["records"],
+        serde_json::json!([
+            {
+                "groups": { "value": "/auth/signUp/description" },
+                "line": 4,
+                "match": "/auth/signUp/description"
+            },
+            {
+                "groups": { "value": "/auth/signIn/title" },
+                "line": 7,
+                "match": "/auth/signIn/title"
+            }
+        ])
+    );
+    assert_eq!(
+        explanation["checks"]["same-as"]["targets"][0]["reason"],
+        serde_json::Value::Null
+    );
+    Ok(())
+}

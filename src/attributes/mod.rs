@@ -11,7 +11,7 @@ mod target_reference;
 pub(crate) use keyword::parse_keyword_value;
 pub(crate) use line_count::Constraint;
 pub(crate) use number::parse_number;
-pub(crate) use same_as::{Format, Formats, Mode, TargetPaths, WHOLE_GROUP};
+pub(crate) use same_as::{Format, Formats, Mode, SameAsSymbols, TargetPaths, WHOLE_GROUP};
 pub(crate) use severity::Severity;
 pub(crate) use sort::{SortFormat, SortOrder};
 pub(crate) use target_reference::{ResolvedTarget, TargetKind, TargetReference};
@@ -62,6 +62,7 @@ pub(crate) enum AttributeName {
     SameAsMode,
     SameAsPaths,
     SameAsPattern,
+    SameAsSymbols,
     Severity,
 }
 
@@ -81,6 +82,7 @@ impl AttributeName {
             Self::LineCountPattern => &[Self::LineCount],
             Self::SameAsFormat | Self::SameAsMode => &[Self::SameAs, Self::SameAsPaths],
             Self::SameAsPattern => &[Self::SameAs, Self::SameAsPaths, Self::Name],
+            Self::SameAsSymbols => &[Self::SameAs],
             Self::Affects
             | Self::CheckAi
             | Self::CheckLua
@@ -125,6 +127,7 @@ pub(crate) struct Attributes {
     same_as_mode: Option<Mode>,
     same_as_paths: Option<TargetPaths>,
     same_as_pattern: Option<Regex>,
+    same_as_symbols: Option<SameAsSymbols>,
     severity: Option<Severity>,
     // </block>
 }
@@ -171,7 +174,9 @@ impl Attributes {
     /// # Errors
     /// Returns an error for an unrecognized attribute name, duplicate names, a wrong value type
     /// (such as a list passed to a non-reference attribute), an empty list on a reference
-    /// attribute, an invalid attribute value, or a modifier attribute without its main attribute.
+    /// attribute, an invalid attribute value, a modifier attribute without its main attribute, or
+    /// an incompatible attribute combination such as `same-as-symbols` with `same-as-paths` or a
+    /// named block target.
     pub(crate) fn from_entries(
         entries: impl IntoIterator<Item = (String, AttributeEntry)>,
     ) -> anyhow::Result<Self> {
@@ -181,32 +186,63 @@ impl Attributes {
 
         let mut attributes = Self::default();
         for (raw_name, entry) in entries {
-            #[expect(
-                clippy::map_err_ignore,
-                reason = "strum's error only says that no attribute name matched"
-            )]
-            let name: AttributeName = raw_name
-                .parse()
-                .map_err(|_| anyhow!("unrecognized attribute `{raw_name}`"))?;
-            if attributes.has(name) {
-                bail!("duplicate attribute `{name}`");
-            }
-            attributes.set_entry(name, entry)?;
+            attributes.insert_entry(&raw_name, entry)?;
         }
-        // Without a main attribute, no validator reads a modifier, so the block would pass unchecked.
-        for name in AttributeName::iter() {
-            if !attributes.has(name) {
-                continue;
-            }
-            let required = name.required_with();
-            if !required.is_empty() && !required.iter().any(|&main| attributes.has(main)) {
-                bail!("{}", missing_main_message(name, required));
-            }
-        }
+        attributes.validate_required_attributes()?;
         if let Some(formats) = attributes.same_as_format() {
             formats.validate_groups(attributes.same_as_pattern())?;
         }
+        attributes.validate_same_as_symbols()?;
         Ok(attributes)
+    }
+
+    /// Parses `raw_name`, rejects duplicates, and stores `entry` in its field.
+    fn insert_entry(&mut self, raw_name: &str, entry: AttributeEntry) -> anyhow::Result<()> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "strum's error only says that no attribute name matched"
+        )]
+        let name: AttributeName = raw_name
+            .parse()
+            .map_err(|_| anyhow!("unrecognized attribute `{raw_name}`"))?;
+        if self.has(name) {
+            bail!("duplicate attribute `{name}`");
+        }
+        self.set_entry(name, entry)
+    }
+
+    /// Checks that every modifier attribute has at least one of its required main attributes.
+    fn validate_required_attributes(&self) -> anyhow::Result<()> {
+        // Without a main attribute, no validator reads a modifier, so the block would pass unchecked.
+        for name in AttributeName::iter() {
+            if !self.has(name) {
+                continue;
+            }
+            let required = name.required_with();
+            if !required.is_empty() && !required.iter().any(|&main| self.has(main)) {
+                bail!("{}", missing_main_message(name, required));
+            }
+        }
+        Ok(())
+    }
+
+    /// Rejects `same-as-symbols` when paired with `same-as-paths` or a named block target.
+    fn validate_same_as_symbols(&self) -> anyhow::Result<()> {
+        if self.same_as_symbols().is_none() {
+            return Ok(());
+        }
+        if self.same_as_paths().is_some() {
+            bail!("`same-as-symbols` cannot be combined with `same-as-paths`");
+        }
+        for reference in self.same_as().into_iter().flatten() {
+            match reference {
+                TargetReference::Block { .. } => {
+                    bail!("`same-as-symbols` cannot target a named block (`{reference}`)");
+                }
+                TargetReference::File(_) | TargetReference::Symbol { .. } => {}
+            }
+        }
+        Ok(())
     }
 
     /// Parses `entry` and stores it in the matching field of `self`.
@@ -267,6 +303,9 @@ impl Attributes {
             }
             AttributeName::SameAsPattern => {
                 set_parsed(&mut self.same_as_pattern, name, entry, parse_regex)
+            }
+            AttributeName::SameAsSymbols => {
+                set_parsed(&mut self.same_as_symbols, name, entry, SameAsSymbols::parse)
             }
             AttributeName::Severity => set_parsed(&mut self.severity, name, entry, Severity::parse),
         }
@@ -376,6 +415,11 @@ impl Attributes {
         self.same_as_pattern.as_ref()
     }
 
+    /// The `same-as-symbols` mode, or `None` when not set.
+    pub(crate) fn same_as_symbols(&self) -> Option<SameAsSymbols> {
+        self.same_as_symbols
+    }
+
     /// How serious a violation of this block is: its `severity` attribute, or
     /// [`Severity::Error`] when not set.
     pub(crate) fn severity(&self) -> Severity {
@@ -432,6 +476,7 @@ impl Attributes {
                 .as_ref()
                 .map(|paths| AttributeValue::Text(paths.as_str().to_string())),
             AttributeName::SameAsPattern => regex_value(self.same_as_pattern.as_ref()),
+            AttributeName::SameAsSymbols => display_value(self.same_as_symbols.as_ref()),
             AttributeName::Severity => display_value(self.severity.as_ref()),
         }
     }
@@ -632,19 +677,21 @@ mod attribute_names_tests {
                 "line-pattern": "allowed",
                 "line-pattern-forbidden": "forbidden",
                 "name": "sample",
-                "same-as": ["same.py:target"],
+                "same-as": ["same.json"],
                 "same-as-format": "numeric",
                 "same-as-mode": "set",
                 "same-as-paths": "*.py",
                 "same-as-pattern": "same",
+                "same-as-symbols": "paths",
                 "severity": "error",
             })
         );
         // Each value written back as its attribute is stored in the field it came from.
-        let entries = sample_entries()
-            .into_iter()
-            .map(|(name, entry)| (name.as_str().to_string(), entry));
-        assert_eq!(Attributes::from_entries(entries)?, sample);
+        let mut parsed = Attributes::default();
+        for (name, entry) in sample_entries() {
+            parsed.set_entry(name.as_str().parse()?, entry)?;
+        }
+        assert_eq!(parsed, sample);
         Ok(())
     }
 }
@@ -653,8 +700,8 @@ mod attribute_names_tests {
 mod attributes_tests {
     use super::test_utils::text_attributes;
     use super::{
-        AttributeEntry, AttributeName, AttributeValue, Attributes, Severity, SortFormat, SortOrder,
-        parse_regex,
+        AttributeEntry, AttributeName, AttributeValue, Attributes, SameAsSymbols, Severity,
+        SortFormat, SortOrder, parse_regex,
     };
 
     #[test]
@@ -1047,6 +1094,71 @@ mod attributes_tests {
     }
 
     #[test]
+    fn same_as_symbols_without_same_as_returns_an_error() {
+        // same-as-symbols requires same-as, even on a named block or with same-as-paths.
+        for entries in [
+            vec![("same-as-symbols", "paths")],
+            vec![("name", "x"), ("same-as-symbols", "paths")],
+            vec![("same-as-paths", "*.json"), ("same-as-symbols", "paths")],
+        ] {
+            let error = Attributes::from_tag(
+                entries
+                    .into_iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string())),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "`same-as-symbols` without `same-as`");
+        }
+    }
+
+    #[test]
+    fn same_as_symbols_with_same_as_paths_returns_an_error() {
+        // same-as-symbols cannot be combined with same-as-paths.
+        let error = Attributes::from_tag([
+            ("same-as".into(), "a.json".into()),
+            ("same-as-paths".into(), "*.json".into()),
+            ("same-as-symbols".into(), "paths".into()),
+        ])
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "`same-as-symbols` cannot be combined with `same-as-paths`"
+        );
+    }
+
+    #[test]
+    fn same_as_symbols_with_named_block_target_returns_an_error() -> anyhow::Result<()> {
+        // same-as-symbols requires every same-as target to be a file or symbol, not a named block.
+        for same_as in ["a.rs:x", ":x", "a.json, b.rs:x"] {
+            let error = Attributes::from_tag([
+                ("same-as".into(), same_as.into()),
+                ("same-as-symbols".into(), "paths".into()),
+            ])
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("`same-as-symbols` cannot target a named block"),
+                "{same_as}: {error}"
+            );
+        }
+
+        for same_as in ["a.json", "a.json#/data", "#/data"] {
+            let attrs = Attributes::from_tag([
+                ("same-as".into(), same_as.into()),
+                ("same-as-symbols".into(), " PATHS ".into()),
+            ])?;
+            assert_eq!(attrs.same_as_symbols(), Some(SameAsSymbols::Paths));
+            assert_eq!(
+                serde_json::to_value(&attrs)?["same-as-symbols"],
+                serde_json::json!("paths")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn block_without_severity_attribute_returns_error_severity() {
         assert_eq!(Attributes::default().severity(), Severity::Error);
     }
@@ -1106,11 +1218,12 @@ pub(crate) mod test_utils {
             line_pattern: Some(re("allowed")),
             line_pattern_forbidden: Some(re("forbidden")),
             name: Some("sample".to_string()),
-            same_as: Some(refs("same.py:target")),
+            same_as: Some(refs("same.json")),
             same_as_format: Some(Formats::parse("numeric").expect("valid sample format")),
             same_as_mode: Some(Mode::Set),
             same_as_paths: Some(TargetPaths::parse("*.py").expect("valid sample glob")),
             same_as_pattern: Some(re("same")),
+            same_as_symbols: Some(SameAsSymbols::Paths),
             severity: Some(Severity::Error),
         }
     }

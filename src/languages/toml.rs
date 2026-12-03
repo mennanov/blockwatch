@@ -117,11 +117,13 @@ impl<'s> Walk<'s> {
         &mut self,
         def_byte_ranges: Vec<Range<usize>>,
         value: Option<ScalarValue>,
+        is_sequence: bool,
     ) -> usize {
         self.symbols.push(Symbol {
             path: SymbolPath::from_segments(self.path.clone()),
             def_byte_ranges,
             value,
+            is_sequence,
         });
         self.symbols.len() - 1
     }
@@ -147,7 +149,7 @@ impl<'s> Walk<'s> {
                     placement.sections.extend(inner.sections);
                 }
                 Item::ArrayOfTables(array) => {
-                    let at = self.add_symbol(Vec::new(), None);
+                    let at = self.add_symbol(Vec::new(), None, true);
                     let mut ranges = Vec::new();
                     for (index, entry) in array.iter().enumerate() {
                         self.path.push(index.to_string());
@@ -166,7 +168,7 @@ impl<'s> Walk<'s> {
     /// Adds a symbol for `table` at the current path, and one for every key in it. Returns where
     /// the table is written.
     fn add_table_symbol(&mut self, table: &Table) -> anyhow::Result<Placement> {
-        let at = self.add_symbol(Vec::new(), None);
+        let at = self.add_symbol(Vec::new(), None, false);
         let contents = self.add_key_symbols(table)?;
         // A table made only by a dotted key, or only by a longer header, has no section of its
         // own. Its pairs are written in the section of the header above it.
@@ -220,7 +222,7 @@ impl<'s> Walk<'s> {
             }
             Value::Array(array) => {
                 let range = start..require_span(value.span())?.end;
-                self.add_symbol(vec![range.clone()], None);
+                self.add_symbol(vec![range.clone()], None, true);
                 for (index, member) in array.iter().enumerate() {
                     self.path.push(index.to_string());
                     self.add_value_symbol(require_span(member.span())?.start, member)?;
@@ -229,7 +231,7 @@ impl<'s> Walk<'s> {
                 Ok(vec![range])
             }
             Value::InlineTable(table) => {
-                let at = self.add_symbol(Vec::new(), None);
+                let at = self.add_symbol(Vec::new(), None, false);
                 let members = self.add_inline_key_symbols(table)?;
                 // A dotted key inside an inline table, such as `y` in `{ y.z = 1 }`, is a table
                 // written only where its members are.
@@ -258,7 +260,7 @@ impl<'s> Walk<'s> {
             text,
             byte_range: written,
         };
-        self.add_symbol(vec![range.clone()], Some(value));
+        self.add_symbol(vec![range.clone()], Some(value), false);
         vec![range]
     }
 
@@ -674,5 +676,45 @@ integer = 1_000
             err.to_string(),
             "file is not valid TOML at line 2, column 1: duplicate key"
         );
+    }
+
+    #[test]
+    fn arrays_and_tables_parse_symbols_marks_arrays_and_array_of_tables_as_sequences()
+    -> anyhow::Result<()> {
+        // TOML arrays and arrays of tables are marked as sequences; tables and array-of-tables entries are not.
+        let symbols = parser().parse_symbols(
+            r#"ips = ["10.0.0.1", "10.0.0.2"]
+empty = []
+nested = [[1]]
+
+[db]
+host = "a"
+
+[empty_table]
+
+[[services]]
+name = "web"
+"#,
+        )?;
+        assert!(!symbols.root_is_sequence);
+        let sequence_paths: Vec<String> = symbols
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.is_sequence)
+            .map(|symbol| symbol.path.to_string())
+            .collect();
+        assert_eq!(
+            sequence_paths,
+            ["/ips", "/empty", "/nested", "/nested/0", "/services"]
+        );
+        for non_sequence in ["/db", "/empty_table", "/services/0"] {
+            let symbol = symbols
+                .symbols
+                .iter()
+                .find(|symbol| symbol.path.to_string() == non_sequence)
+                .unwrap();
+            assert!(!symbol.is_sequence, "{non_sequence}");
+        }
+        Ok(())
     }
 }

@@ -167,6 +167,21 @@ impl Mode {
     }
 }
 
+/// What structured symbols a `same-as` comparison extracts from each side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, EnumIter, Display)]
+#[strum(ascii_case_insensitive, serialize_all = "kebab-case")]
+pub(crate) enum SameAsSymbols {
+    /// Leaf symbol paths relative to each side's root, stopping at lists.
+    Paths,
+}
+
+impl SameAsSymbols {
+    /// Parses `raw` as a `same-as-symbols` keyword after trimming whitespace.
+    pub(super) fn parse(raw: &str) -> anyhow::Result<Self> {
+        parse_keyword_value(raw.trim())
+    }
+}
+
 /// The target of a `same-as-paths` attribute: files or directories matching a glob.
 #[derive(Debug, Clone)]
 pub(crate) struct TargetPaths {
@@ -218,7 +233,7 @@ impl TargetPaths {
 
 #[cfg(test)]
 mod tests {
-    use super::{Formats, Mode, TargetPaths};
+    use super::{Formats, Mode, SameAsSymbols, TargetPaths};
     use regex::Regex;
 
     #[test]
@@ -292,6 +307,16 @@ mod tests {
             error.to_string(),
             "same-as-format refers to group \"vaule\", which same-as-pattern doesn't have"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_same_as_symbols_parse_returns_error_with_paths() -> anyhow::Result<()> {
+        // An unknown same-as-symbols keyword fails and lists the valid keyword without a stray "or".
+        assert_eq!(SameAsSymbols::parse(" PATHS ")?, SameAsSymbols::Paths);
+
+        let error = SameAsSymbols::parse("keys").unwrap_err();
+        assert_eq!(format!("{error:#}"), "\"keys\" (expected paths)");
         Ok(())
     }
 }

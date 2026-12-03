@@ -57,7 +57,7 @@ impl SymbolsParser for YamlSymbolsParser {
             .collect();
         match contents.as_slice() {
             [] => Ok(Symbols::default()),
-            [content] => Ok(Walk::symbols_in(source, *content)?.into()),
+            [content] => Walk::symbols_in(source, *content),
             documents => Ok(Walk::symbols_in_documents(source, documents)?.into()),
         }
     }
@@ -138,16 +138,23 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     ///
     /// # Errors
     /// Returns an error if a string can't be decoded. The error is about the first such string.
-    fn symbols_in(source: &'s str, content: Node<'tree>) -> anyhow::Result<Vec<Symbol>> {
+    fn symbols_in(source: &'s str, content: Node<'tree>) -> anyhow::Result<Symbols> {
         let mut walk = Walk {
             source,
             path: Vec::new(),
             symbols: Vec::new(),
             pending: Vec::new(),
         };
-        walk.push_members(Content::of(content)?);
+        let root_content = Content::of(content)?;
+        let root_is_sequence = match root_content {
+            Content::Sequence(_) => true,
+            Content::Mapping(_) | Content::Scalar(..) | Content::Alias | Content::Empty => false,
+        };
+        walk.push_members(root_content);
         walk.drain()?;
-        Ok(walk.symbols)
+        let mut symbols = Symbols::from(walk.symbols);
+        symbols.root_is_sequence = root_is_sequence;
+        Ok(symbols)
     }
 
     /// The symbols of `documents`, the values of a multi-document file in `source`, indexed from
@@ -228,7 +235,7 @@ impl<'s, 'tree> Walk<'s, 'tree> {
                     // `[a: 1]` holds a mapping with one pair.
                     "flow_pair" => {
                         let range = self.written_range(item);
-                        self.add_symbol(range, None);
+                        self.add_symbol(range, None, false);
                         self.add_pair_symbol(item)
                     }
                     other => bail!("unexpected {other} in a YAML list"),
@@ -280,35 +287,48 @@ impl<'s, 'tree> Walk<'s, 'tree> {
             Some(value) => Content::of(value)?,
             None => Content::Empty,
         };
-        let scalar_value = match &content {
-            Content::Scalar(scalar, style) => Some(ScalarValue {
-                text: self.decoded(*scalar, *style)?,
-                byte_range: scalar.byte_range(),
-            }),
-            Content::Mapping(_) | Content::Sequence(_) => None,
+        let (scalar_value, is_sequence) = match &content {
+            Content::Scalar(scalar, style) => (
+                Some(ScalarValue {
+                    text: self.decoded(*scalar, *style)?,
+                    byte_range: scalar.byte_range(),
+                }),
+                false,
+            ),
+            Content::Mapping(_) => (None, false),
+            Content::Sequence(_) => (None, true),
             Content::Empty => {
                 // A value that is left out has no text to point at, so its range is the point
                 // where `written` ends. That is before the line break that `written_range` can add.
                 let end = written.end_byte();
-                Some(ScalarValue {
-                    text: String::new(),
-                    byte_range: end..end,
-                })
+                (
+                    Some(ScalarValue {
+                        text: String::new(),
+                        byte_range: end..end,
+                    }),
+                    false,
+                )
             }
             // An alias only points at content elsewhere, so it gets no symbol.
             Content::Alias => return Ok(()),
         };
         let range = self.written_range(written);
-        self.add_symbol(range, scalar_value);
+        self.add_symbol(range, scalar_value, is_sequence);
         self.push_members(content);
         Ok(())
     }
 
-    fn add_symbol(&mut self, def_byte_range: Range<usize>, value: Option<ScalarValue>) {
+    fn add_symbol(
+        &mut self,
+        def_byte_range: Range<usize>,
+        value: Option<ScalarValue>,
+        is_sequence: bool,
+    ) {
         self.symbols.push(Symbol {
             path: SymbolPath::from_segments(self.path.clone()),
             def_byte_ranges: vec![def_byte_range],
             value,
+            is_sequence,
         });
     }
 
@@ -1367,5 +1387,48 @@ c: "\U00110000"
             format!("{err:#}"),
             "the string at line 2, column 6 is not valid YAML: `00110000` stands for no character"
         );
+    }
+
+    #[test]
+    fn sequences_and_documents_parse_symbols_marks_sequences_only() -> anyhow::Result<()> {
+        // YAML sequences are marked as sequences; multi-document roots are documents, not sequences, unless a document itself is a sequence.
+        let mapping_symbols = parser().parse_symbols(
+            r"arr: [1, 2]
+empty_arr: []
+block_arr:
+  - a: 1
+  - [x]
+map: {k: 1}
+empty_map: {}
+",
+        )?;
+        assert!(!mapping_symbols.root_is_sequence);
+        let sequence_paths: Vec<String> = mapping_symbols
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.is_sequence)
+            .map(|symbol| symbol.path.to_string())
+            .collect();
+        assert_eq!(
+            sequence_paths,
+            ["/arr", "/empty_arr", "/block_arr", "/block_arr/1"]
+        );
+
+        assert!(parser().parse_symbols("- a\n- b\n")?.root_is_sequence);
+        assert!(parser().parse_symbols("[]\n")?.root_is_sequence);
+
+        let multi_doc = parser().parse_symbols("---\na: 1\n---\n- x\n- y\n")?;
+        assert!(!multi_doc.root_is_sequence);
+        let doc_flags: Vec<(String, bool)> = multi_doc
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.path.segments().len() == 1)
+            .map(|symbol| (symbol.path.to_string(), symbol.is_sequence))
+            .collect();
+        assert_eq!(
+            doc_flags,
+            vec![("/0".to_string(), false), ("/1".to_string(), true)]
+        );
+        Ok(())
     }
 }

@@ -1,0 +1,5 @@
+[[block]]
+target = 'tests/testdata/same_as/symbols/locales/de.json'
+name = 'de-keys'
+same-as = 'tests/testdata/same_as/symbols/locales/en.json'
+same-as-symbols = 'paths'

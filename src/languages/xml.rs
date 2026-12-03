@@ -217,6 +217,7 @@ impl<'s, 'tree> Walk<'s, 'tree> {
             path: SymbolPath::from_segments(path),
             def_byte_ranges: vec![written.byte_range()],
             value,
+            is_sequence: false,
         });
     }
 }

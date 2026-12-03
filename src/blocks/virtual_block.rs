@@ -1,9 +1,9 @@
 //! Blocks that the config file declares around a symbol, instead of tags in a comment.
 
 use crate::attributes::Attributes;
-use crate::blocks::{Block, BlockWithContext, ConfigEntry, Content, Declaration};
+use crate::blocks::{Block, BlockWithContext, ConfigEntry, Content, Declaration, SymbolRoot};
 use crate::diff::LineChanges;
-use crate::position::LineIndex;
+use crate::position::{LineIndex, Position};
 use crate::repo_path::RepoPath;
 use crate::symbols::SymbolPath;
 use crate::symbols::Symbols;
@@ -48,6 +48,17 @@ pub(crate) enum Locator {
     Pattern(TargetPattern),
     /// The whole file.
     File,
+}
+
+impl Locator {
+    /// The file or symbol this locator wraps, or `None` for a `target-pattern`.
+    fn symbol_root(&self) -> Option<SymbolRoot> {
+        match self {
+            Self::File => Some(SymbolRoot::File),
+            Self::Symbol(path) => Some(SymbolRoot::Symbol(path.clone())),
+            Self::Pattern(_) => None,
+        }
+    }
 }
 
 /// A compiled regex of a config entry that runs on the whole file: its `target-pattern`, or an
@@ -184,52 +195,78 @@ impl VirtualBlock {
         line_changes: &LineChanges,
     ) -> anyhow::Result<Option<BlockWithContext>> {
         // A file that fails `target-if` may lack the target, so `target-if` is checked first.
-        let target_if_ranges = match self.target_if_ranges(symbols, source)? {
-            Some(ranges) => ranges,
-            None => return Ok(None),
+        let Some(target_if_ranges) = self.target_if_ranges(symbols, source)? else {
+            return Ok(None);
         };
         let lines = LineIndex::new(source);
-        let (definition, content) = match &self.locator {
-            Locator::Symbol(path) => self.symbol_definition(path, symbols, source, &lines)?,
-            Locator::Pattern(pattern) => self.pattern_match(pattern, source, &lines)?,
+        let (definition, content) = self.locate(symbols, source, &lines)?;
+        let definition_positions = lines.range(&definition);
+        let block = Block {
+            attributes: self.attributes.clone(),
+            start_tag_position_range: first_line_positions(source, &definition, &lines),
+            content,
+            declaration: Declaration::ConfigEntry {
+                entry: self.entry.clone(),
+                symbol_root: self.locator.symbol_root(),
+            },
+        };
+        Ok(Some(BlockWithContext {
+            block,
+            is_content_modified: self.is_content_modified(&definition_positions, line_changes),
+            is_start_tag_modified: self.is_start_tag_modified(
+                &target_if_ranges,
+                &lines,
+                line_changes,
+            ),
+        }))
+    }
+
+    /// Finds the byte range and content that `self.locator` wraps in `source`, which `lines`
+    /// indexes.
+    fn locate(
+        &self,
+        symbols: &Symbols,
+        source: &str,
+        lines: &LineIndex,
+    ) -> anyhow::Result<(Range<usize>, Content)> {
+        match &self.locator {
+            Locator::Symbol(path) => self.symbol_definition(path, symbols, source, lines),
+            Locator::Pattern(pattern) => self.pattern_match(pattern, source, lines),
             Locator::File => {
                 let file = 0..source.len();
                 let content = Content::source(file.clone(), lines.range(&file));
-                (file, content)
+                Ok((file, content))
             }
-        };
-        let definition_positions = lines.range(&definition);
-        // A violation of the whole block is shown on this range. Its first line is enough to find
-        // the block, and it keeps a violation from covering a whole object or file.
-        #[expect(
-            clippy::string_slice,
-            reason = "`definition` is a symbol, a match or the file"
-        )]
-        let first_line_end = source[definition.clone()]
-            .find('\n')
-            .map_or(definition.end, |offset| definition.start + offset);
-        let start_tag_position_range = definition_positions.start..lines.position(first_line_end);
-        Ok(Some(BlockWithContext {
-            block: Block {
-                attributes: self.attributes.clone(),
-                start_tag_position_range,
-                content,
-                declaration: Declaration::ConfigEntry(self.entry.clone()),
-            },
-            is_content_modified: match self.locator {
-                Locator::Symbol(_) | Locator::Pattern(_) => {
-                    line_changes.touches(&definition_positions)
-                }
-                Locator::File => !line_changes.is_empty(),
-            },
-            // The block's attributes are written in its entry in the config file, so the entry
-            // plays the part of the start tag. What `target-if` checks decides whether the file
-            // gets the block at all, so a change to it counts the same.
-            is_start_tag_modified: self.is_entry_modified
-                || target_if_ranges
-                    .iter()
-                    .any(|range| line_changes.touches(&lines.range(range))),
-        }))
+        }
+    }
+
+    /// Whether `line_changes` count as a change to this block's wrapped content.
+    fn is_content_modified(
+        &self,
+        definition: &Range<Position>,
+        line_changes: &LineChanges,
+    ) -> bool {
+        match self.locator {
+            Locator::Symbol(_) | Locator::Pattern(_) => line_changes.touches(definition),
+            Locator::File => !line_changes.is_empty(),
+        }
+    }
+
+    /// Whether `line_changes` or the diff on the config entry count as a change to this block's
+    /// start tag.
+    fn is_start_tag_modified(
+        &self,
+        target_if_ranges: &[Range<usize>],
+        lines: &LineIndex,
+        line_changes: &LineChanges,
+    ) -> bool {
+        // The block's attributes are written in its entry in the config file, so the entry plays
+        // the part of the start tag. What `target-if` checks decides whether the file gets the
+        // block at all, so a change to it counts the same.
+        self.is_entry_modified
+            || target_if_ranges
+                .iter()
+                .any(|range| line_changes.touches(&lines.range(range)))
     }
 
     /// Finds the symbol at `path` among `symbols`, the symbols of `source`, which `lines` indexes.
@@ -363,6 +400,20 @@ impl VirtualBlock {
     }
 }
 
+/// Position range of the first line of `range` in `source`, which `lines` indexes.
+fn first_line_positions(source: &str, range: &Range<usize>, lines: &LineIndex) -> Range<Position> {
+    // A violation of the whole block is shown on this range. Its first line is enough to find
+    // the block, and it keeps a violation from covering a whole object or file.
+    #[expect(
+        clippy::string_slice,
+        reason = "`range` is a symbol, a match or the file"
+    )]
+    let first_line_end = source[range.clone()]
+        .find('\n')
+        .map_or(range.end, |offset| range.start + offset);
+    lines.position(range.start)..lines.position(first_line_end)
+}
+
 #[cfg(test)]
 #[expect(
     clippy::single_range_in_vec_init,
@@ -373,7 +424,6 @@ mod tests {
     use super::*;
     use crate::diff::{LineChange, LineChangeKind};
     use crate::languages::LanguageParsers;
-    use crate::position::Position;
     use crate::symbols::ResolveError;
     use std::collections::HashMap;
     use std::path::Path;
@@ -1055,6 +1105,23 @@ items:
             assert_eq!(block.is_start_tag_modified, start_tag_modified, "{row}");
             assert_eq!(block.is_content_modified, content_modified, "{row}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_virtual_block_exposes_symbol_root_for_file_and_symbol_and_none_for_pattern()
+    -> anyhow::Result<()> {
+        // Virtual blocks record whether they wrap a whole file or a symbol; target-pattern blocks have no symbol root.
+        let file_block = resolved_in_text(Locator::File, "{\"a\": 1}\n", &[])?.block;
+        let symbol_block = resolved("a.json", "/a", "{\"a\": 1}\n", &[])?.block;
+        let pattern_block = resolved_in_text(pattern("a"), "a = 1\n", &[])?.block;
+
+        assert_eq!(file_block.symbol_root(), Some(&SymbolRoot::File));
+        assert_eq!(
+            symbol_block.symbol_root(),
+            Some(&SymbolRoot::Symbol(SymbolPath::parse("/a")?))
+        );
+        assert_eq!(pattern_block.symbol_root(), None);
         Ok(())
     }
 }

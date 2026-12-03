@@ -21,6 +21,10 @@ where
         let (last, others) = keywords
             .split_last()
             .expect("a keyword type has at least one keyword");
-        anyhow!("\"{value}\" (expected {} or {last})", others.join(", "))
+        if others.is_empty() {
+            anyhow!("\"{value}\" (expected {last})")
+        } else {
+            anyhow!("\"{value}\" (expected {} or {last})", others.join(", "))
+        }
     })
 }

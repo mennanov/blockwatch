@@ -208,6 +208,7 @@ fn build_symbols(
                 path,
                 def_byte_ranges: vec![definition.range.clone()],
                 value: value.clone(),
+                is_sequence: false,
             })),
             Err(problem) => {
                 for (name, path) in paths {
@@ -232,6 +233,7 @@ fn build_symbols(
         symbols,
         unreadable,
         skipped,
+        root_is_sequence: false,
     }
 }
 

@@ -41,7 +41,7 @@ impl SymbolsParser for JsonSymbolsParser {
             .parse(source, None)
             .context("failed to parse syntax tree")?;
         ensure_no_syntax_error(&tree, source)?;
-        Ok(Walk::symbols_in(source, tree.root_node())?.into())
+        Walk::symbols_in(source, tree.root_node())
     }
 }
 
@@ -72,17 +72,20 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     ///
     /// # Errors
     /// Returns an error if a string is not valid JSON. The error is about the first such string.
-    fn symbols_in(source: &'s str, document: Node<'tree>) -> anyhow::Result<Vec<Symbol>> {
+    fn symbols_in(source: &'s str, document: Node<'tree>) -> anyhow::Result<Symbols> {
         let mut walk = Walk {
             source,
             path: Vec::new(),
             symbols: Vec::new(),
             pending: Vec::new(),
         };
+        let top_level = members(document);
+        let root_is_sequence =
+            !top_level.is_empty() && top_level.iter().all(|value| value.kind() == "array");
         // The grammar reads several values one after the other, and a path can't say which one it
         // means, so their members all start at the root. The stack takes the last member first,
         // so the values go on it in reverse.
-        for value in members(document).into_iter().rev() {
+        for value in top_level.into_iter().rev() {
             walk.push_members(value);
         }
         // The walk keeps its own stack, as deeply nested values could overflow the call stack.
@@ -93,7 +96,9 @@ impl<'s, 'tree> Walk<'s, 'tree> {
             walk.path.truncate(depth);
             walk.add_member_symbol(member)?;
         }
-        Ok(walk.symbols)
+        let mut symbols = Symbols::from(walk.symbols);
+        symbols.root_is_sequence = root_is_sequence;
+        Ok(symbols)
     }
 
     /// Puts the members of `value`, the value at the current path, on `pending`. A scalar has
@@ -152,6 +157,7 @@ impl<'s, 'tree> Walk<'s, 'tree> {
             path: SymbolPath::from_segments(self.path.clone()),
             def_byte_ranges: vec![written.byte_range()],
             value: scalar,
+            is_sequence: value.kind() == "array",
         });
         self.push_members(value);
         Ok(())
@@ -448,5 +454,39 @@ mod tests {
                 .contains("failed to unescape JSON string: \"a\tb\""),
             "unexpected error message: {err}"
         );
+    }
+
+    #[test]
+    fn arrays_and_root_array_parse_symbols_marks_sequences() -> anyhow::Result<()> {
+        // JSON arrays (empty or non-empty) and a root array are marked as sequences, while objects and scalars are not.
+        let object_symbols = parser().parse_symbols(
+            r#"{
+                "obj": {"k": 1},
+                "empty_obj": {},
+                "arr": [{"a": 1}, ["x"]],
+                "empty_arr": [],
+                "scalar": "v"
+            }"#,
+        )?;
+        assert!(!object_symbols.root_is_sequence);
+        let sequence_paths: Vec<String> = object_symbols
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.is_sequence)
+            .map(|symbol| symbol.path.to_string())
+            .collect();
+        assert_eq!(sequence_paths, ["/arr", "/arr/1", "/empty_arr"]);
+        for non_sequence in ["/obj", "/empty_obj", "/arr/0", "/scalar"] {
+            let symbol = object_symbols
+                .symbols
+                .iter()
+                .find(|symbol| symbol.path.to_string() == non_sequence)
+                .unwrap();
+            assert!(!symbol.is_sequence, "{non_sequence}");
+        }
+
+        assert!(parser().parse_symbols("[1, 2]")?.root_is_sequence);
+        assert!(parser().parse_symbols("[]")?.root_is_sequence);
+        Ok(())
     }
 }

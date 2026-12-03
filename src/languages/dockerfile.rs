@@ -68,6 +68,7 @@ impl StageIndices {
                     text: node_text(&image, source).to_string(),
                     byte_range: image.byte_range(),
                 }),
+                is_sequence: false,
             });
         }
     }

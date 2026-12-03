@@ -192,8 +192,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("no validator for `{modifier}`"));
             for (other, other_entry) in entries.iter().filter(|(other, _)| other != modifier) {
                 // A block with a `name` can be a `same-as` target, which reads its own pattern.
-                let expected = validator.attributes().contains(other)
-                    || (*modifier == AttributeName::SameAsPattern && *other == AttributeName::Name);
+                let expected = if *modifier == AttributeName::SameAsSymbols {
+                    *other == AttributeName::SameAs
+                } else {
+                    validator.attributes().contains(other)
+                        || (*modifier == AttributeName::SameAsPattern
+                            && *other == AttributeName::Name)
+                };
 
                 let result = Attributes::from_entries([
                     (modifier.as_str().to_string(), modifier_entry.clone()),

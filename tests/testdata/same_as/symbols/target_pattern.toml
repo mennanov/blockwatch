@@ -1,0 +1,5 @@
+[[block]]
+target = 'tests/testdata/same_as/symbols/locales/de.json'
+target-pattern = 'title'
+same-as = 'tests/testdata/same_as/symbols/locales/en.json'
+same-as-symbols = 'paths'

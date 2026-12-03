@@ -96,7 +96,8 @@ pub enum Language {
 | `same-as`                | `same-as="file:foo, :bar, file, file#/path, #/path"`  | Compares this block's values with each target; runs with or without a diff.       |
 | `same-as-paths`          | `same-as-paths="services/*/"`                         | Compares values against sorted repo paths matching a glob (trailing `/` dirs).    |
 | `same-as-pattern`        | `same-as-pattern="id: (?P<value>\d+)"`                | Per-line regex extracting `value` (or named groups as records, or full match).    |
-| `same-as-mode`           | `set` / `sequence` / `single` / `subset`              | How values compare. Default: `sequence` without `same-as-pattern`, `set` with.    |
+| `same-as-symbols`        | `same-as-symbols="paths"`                             | Compares leaf symbol paths of a file or subtree (`[[block]]` only).               |
+| `same-as-mode`           | `set` / `sequence` / `single` / `subset`              | How values compare. Default: `set` with `-pattern`/`-symbols`, else `sequence`.   |
 | `same-as-format`         | `numeric` / `identifier` / `flat` / `grp:fmt,...`     | Compares as numbers (`8080`==`8080.0`), name words, or letters and digits.        |
 | `keep-sorted`            | `keep-sorted` / `"asc"` / `"desc"`                    | Checks text order on trimmed lines (default `asc`).                               |
 | `keep-sorted-pattern`    | `keep-sorted-pattern="id: (?P<value>\d+)"`            | Sorts by `value` group (or full match) instead of the whole trimmed line.         |
@@ -115,8 +116,7 @@ pub enum Language {
 
 Key rules:
 
-- Modifier attributes require their main attribute on the same block. Exception: `same-as-pattern` may sit on a `name`d
-  target block.
+- Modifiers require their main attribute on the same block (except `same-as-pattern` on a `name`d target block).
 - Under `--diff --only-changed`, `same-as` only runs when the block *carrying* `same-as` changed. Put `same-as` on both
   `name`d sides to catch edits to either side.
 - `same-as-pattern` is per-block; for whole-file, `#/path`, or `same-as-paths` targets, the referencing block's pattern

@@ -97,6 +97,20 @@ impl SymbolPath {
         }
     }
 
+    /// Returns the segments of this path from `start` to the end.
+    ///
+    /// # Panics
+    /// Panics if `start >= self.segments.len()`.
+    pub(super) fn suffix(&self, start: usize) -> Self {
+        assert!(
+            start < self.segments.len(),
+            "a symbol path suffix needs at least one segment"
+        );
+        Self {
+            segments: self.segments[start..].to_vec(),
+        }
+    }
+
     /// Creates a rooted [`SymbolPath`] from unescaped segments.
     ///
     /// # Panics

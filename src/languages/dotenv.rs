@@ -180,6 +180,7 @@ fn parse_line(
             )]
             def_byte_ranges: vec![def_start..def_end],
             value: Some(value),
+            is_sequence: false,
         });
     }
     Ok(())

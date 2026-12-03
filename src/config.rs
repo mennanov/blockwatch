@@ -293,7 +293,7 @@ fn is_entry_modified(
 /// - an attribute is not one a tag can have, or has a value that is not a string, `true` or an
 ///   integer. `affects` and `same-as` can also have a list, but not an empty one;
 /// - an attribute comes without the attribute its validator needs, such as `check-lua-timeout`
-///   without `check-lua`.
+///   without `check-lua`, or uses `same-as-symbols` with `target-pattern`.
 fn entry_blocks(
     block_entry: BlockEntry,
     entry: &ConfigEntry,
@@ -304,6 +304,14 @@ fn entry_blocks(
     let target_file = TargetFile::new(file, file_system);
     let target_if = parse_target_if(block_entry.target_if, &target_file)?;
     let attributes = attribute_values(block_entry.attributes)?;
+    if attributes.same_as_symbols().is_some()
+        && match &locator {
+            Locator::Pattern(_) => true,
+            Locator::File | Locator::Symbol(_) => false,
+        }
+    {
+        bail!("`same-as-symbols` cannot be used with `target-pattern`");
+    }
     let files = target_file.files(file_system)?;
     if files.is_empty() {
         // Without this error, a typo in the glob would turn the rules off without a word.
@@ -1379,6 +1387,23 @@ severity = 'loud'
         assert_eq!(
             read_error(text),
             "invalid block at line 1 of \"blockwatch.toml\": invalid `severity`: \"loud\" (expected error, warning, info or hint)"
+        );
+    }
+
+    #[test]
+    fn same_as_symbols_with_target_pattern_is_rejected() {
+        // A [[block]] entry with target-pattern cannot use same-as-symbols.
+        let text = r"[[block]]
+target = 'a.json'
+target-pattern = 'x'
+same-as = 'b.json'
+same-as-symbols = 'paths'
+";
+
+        assert_eq!(
+            read_error(text),
+            "invalid block at line 1 of \"blockwatch.toml\": `same-as-symbols` cannot be used \
+             with `target-pattern`"
         );
     }
 
