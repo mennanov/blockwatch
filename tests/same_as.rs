@@ -332,3 +332,43 @@ fn explain_same_as_symbols_block_outputs_extracted_leaf_paths() -> anyhow::Resul
     );
     Ok(())
 }
+
+#[test]
+fn same_as_symbols_cross_format_with_pattern_and_format_passes() {
+    // TypeScript object keys filtered by pattern and formatted per segment match snake_case JSON keys.
+    blockwatch_with_config("tests/testdata/same_as/symbols/cross_lang/ts_json.toml")
+        .arg("tests/testdata/same_as/symbols/cross_lang/fr.json")
+        .output()
+        .unwrap()
+        .assert()
+        .success();
+}
+
+#[test]
+fn same_as_symbols_cross_format_nesting_mismatch_fails() {
+    // Formatting segments separately keeps nesting boundaries distinct across TypeScript and JSON.
+    let output =
+        blockwatch_with_config("tests/testdata/same_as/symbols/cross_lang/ts_json_mismatch.toml")
+            .arg("tests/testdata/same_as/symbols/cross_lang/bad_fr.json")
+            .output()
+            .unwrap();
+    output.clone().assert().code(1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            r#"missing: [\"/auth/sign_in/title\", \"/auth/sign_up/title\"]; missing from target: [\"/auth/sign_in_title\"]"#
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn same_as_symbols_non_json_languages_pass() {
+    // Dotenv, HCL, Python, XML, and Markdown files compare leaf symbol paths across formats.
+    blockwatch_with_config("tests/testdata/same_as/symbols/cross_lang/non_json_parity.toml")
+        .arg("tests/testdata/same_as/symbols/cross_lang")
+        .output()
+        .unwrap()
+        .assert()
+        .success();
+}

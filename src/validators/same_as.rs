@@ -105,7 +105,7 @@ impl<'a> Comparison<'a> {
             .unwrap_or(&Formats::VERBATIM);
         Self {
             mode,
-            source_records: raw_records.and_then(|records| canonicalize(records, formats)),
+            source_records: raw_records.and_then(|records| canonicalize(records, formats, symbols)),
             pattern,
             symbols,
             formats,
@@ -118,7 +118,7 @@ impl<'a> Comparison<'a> {
             Err(reason) => Some(reason.clone()),
             Ok(source) => {
                 groups_disagreement(source, &target_records).or_else(|| {
-                    match canonicalize(target_records, self.formats) {
+                    match canonicalize(target_records, self.formats, self.symbols) {
                         Err(reason) => Some(reason),
                         Ok(target) => disagreement(source, &target, self.mode),
                     }
@@ -129,7 +129,7 @@ impl<'a> Comparison<'a> {
 
     /// `records` after the block's `same-as-format`, or `None` when a value fails it.
     fn formatted(&self, records: &[Record]) -> Option<Vec<Record>> {
-        canonicalize(records.to_vec(), self.formats).ok()
+        canonicalize(records.to_vec(), self.formats, self.symbols).ok()
     }
 }
 
@@ -289,12 +289,18 @@ fn resolve_target<Fs: FileSystem>(
     target: &ResolvedTarget,
 ) -> anyhow::Result<TargetResult<Vec<Record>>> {
     match (comparison.symbols, &target.kind) {
-        (Some(SameAsSymbols::Paths), TargetKind::WholeFile) => {
-            symbol_path_records(&mut targets.files, &target.file, SymbolRoot::File)
-        }
-        (Some(SameAsSymbols::Paths), TargetKind::Symbol(path)) => {
-            symbol_path_records(&mut targets.files, &target.file, SymbolRoot::Symbol(path))
-        }
+        (Some(SameAsSymbols::Paths), TargetKind::WholeFile) => symbol_path_records(
+            &mut targets.files,
+            &target.file,
+            SymbolRoot::File,
+            comparison.pattern,
+        ),
+        (Some(SameAsSymbols::Paths), TargetKind::Symbol(path)) => symbol_path_records(
+            &mut targets.files,
+            &target.file,
+            SymbolRoot::Symbol(path),
+            comparison.pattern,
+        ),
         (Some(SameAsSymbols::Paths), TargetKind::Block(_)) => {
             bail!("`same-as-symbols` cannot target a named block (`{target}`)")
         }
@@ -324,29 +330,49 @@ fn source_records<Fs: FileSystem>(
                     block.label(file_path)
                 )
             })?;
-            symbol_path_records(files, file_path, root.as_ref())
+            symbol_path_records(
+                files,
+                file_path,
+                root.as_ref(),
+                block.attributes.same_as_pattern(),
+            )
         }
         None => Ok(Ok(extract_records(block, file_content))),
     }
 }
 
-/// Extracts leaf symbol-path records from `file`, relative to `root`. Each record carries the
-/// 1-based line where the leaf symbol starts.
+/// Extracts leaf symbol-path records from `file`, relative to `root`, filtered and split by
+/// `pattern` when given. Each record carries the 1-based line where the leaf symbol starts.
 fn symbol_path_records<Fs: FileSystem>(
     files: &mut TargetFiles<'_, Fs>,
     file: &RepoPath,
     root: SymbolRoot<&SymbolPath>,
+    pattern: Option<&Regex>,
 ) -> anyhow::Result<TargetResult<Vec<Record>>> {
     let (content, leaves) = files.leaf_paths(file, root)?;
     Ok(leaves.map(|leaves| {
         let lines = LineIndex::new(content);
-        leaves
-            .into_iter()
-            .map(|leaf| {
-                let line = lines.position(leaf.start_byte).line;
-                Record::whole(leaf.path.to_string(), Some(line))
-            })
-            .collect()
+        let Some(regex) = pattern else {
+            return leaves
+                .into_iter()
+                .map(|leaf| {
+                    let line = lines.position(leaf.start_byte).line;
+                    Record::whole(leaf.path.to_string(), Some(line))
+                })
+                .collect();
+        };
+        let groups: Vec<&str> = regex.capture_names().flatten().collect();
+        let mut records = Vec::new();
+        for leaf in leaves {
+            let line = Some(lines.position(leaf.start_byte).line);
+            let path = leaf.path.to_string();
+            records.extend(
+                regex
+                    .captures_iter(&path)
+                    .filter_map(|captures| record(&groups, &captures, line)),
+            );
+        }
+        records
     }))
 }
 
@@ -612,8 +638,13 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
 }
 
 /// Canonicalizes every value of `records` under the format of its group ahead of comparison (see
-/// [`canonicalize_value`]). Returns `Err` with the reason of the first value that fails.
-fn canonicalize(records: Vec<Record>, formats: &Formats) -> Result<Vec<Record>, String> {
+/// [`canonicalize_value`]). Under [`SameAsSymbols::Paths`], each `/`-separated path segment is
+/// formatted independently. Returns `Err` with the reason of the first value that fails.
+fn canonicalize(
+    records: Vec<Record>,
+    formats: &Formats,
+    symbols: Option<SameAsSymbols>,
+) -> Result<Vec<Record>, String> {
     records
         .into_iter()
         .map(|record| {
@@ -621,13 +652,36 @@ fn canonicalize(records: Vec<Record>, formats: &Formats) -> Result<Vec<Record>, 
                 .values
                 .into_iter()
                 .map(|(group, value)| {
-                    let value = canonicalize_value(value, formats.of(&group))?;
+                    let format = formats.of(&group);
+                    let value = match symbols {
+                        Some(SameAsSymbols::Paths) => canonicalize_path(value, format)?,
+                        None => canonicalize_value(value, format)?,
+                    };
                     Ok((group, value))
                 })
                 .collect::<Result<_, String>>()?;
             Ok(Record { values, ..record })
         })
         .collect()
+}
+
+/// Formats each `/`-separated segment of a symbol path independently while keeping `/` separators
+/// intact, so `/a/b_c` and `/a_b/c` stay distinct.
+fn canonicalize_path(value: String, format: Format) -> Result<String, String> {
+    match format {
+        Format::Verbatim => Ok(value),
+        Format::Numeric | Format::Identifier | Format::Flat => {
+            let (prefix, rest) = match value.strip_prefix('/') {
+                Some(rest) => ("/", rest),
+                None => ("", value.as_str()),
+            };
+            let segments = rest
+                .split('/')
+                .map(|segment| canonicalize_value(segment.to_string(), format))
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(format!("{prefix}{}", segments.join("/")))
+        }
+    }
 }
 
 /// Canonicalizes one extracted value ahead of comparison.
@@ -2815,6 +2869,364 @@ mod same_as_symbols_tests {
             "{err:#}"
         );
     }
+
+    #[test]
+    fn pattern_skips_unmatched_paths_and_passes() -> anyhow::Result<()> {
+        // Paths that do not match `same-as-pattern` are ignored on both sides.
+        let files = [
+            (
+                "en.json",
+                r#"{"auth": {"signIn": "in", "signUp": "up"}, "meta": {"version": 1}}"#,
+            ),
+            (
+                "fr.json",
+                r#"{"auth": {"signIn": "connexion", "signUp": "inscription"}}"#,
+            ),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-pattern", r"^/auth/.+"),
+            ],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn pattern_reports_only_matching_missing_paths() -> anyhow::Result<()> {
+        // Missing paths still fail when they match `same-as-pattern`, while unmatched keys are ignored.
+        let files = [
+            (
+                "en.json",
+                r#"{"auth": {"signIn": "in", "signUp": "up"}, "meta": {"version": 1}}"#,
+            ),
+            (
+                "fr.json",
+                r#"{"auth": {"signIn": "connexion"}, "other": 2}"#,
+            ),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-pattern", r"^/auth/.+"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "fr.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(r#"disagrees with en.json: missing: ["/auth/signUp"]"#),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pattern_with_named_group_compares_captured_values() -> anyhow::Result<()> {
+        // Named capture groups in `same-as-pattern` extract the part of each path to compare.
+        let files = [
+            ("v1.json", r#"{"v1": {"auth": {"title": "in"}}}"#),
+            ("v2.json", r#"{"v2": {"auth": {"title": "in2"}}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "v2.json",
+            &[
+                ("same-as", "v1.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-pattern", r"^/(?:v1|v2)/(?P<value>.+)$"),
+            ],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn pattern_matching_no_paths_reports_no_values_to_compare() -> anyhow::Result<()> {
+        // A `same-as-pattern` that matches no leaf path reports an empty comparison side.
+        let files = [
+            ("en.json", r#"{"auth": {"signIn": "in"}}"#),
+            ("fr.json", r#"{"auth": {"signIn": "connexion"}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-pattern", r"^/missing/.+"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "fr.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(
+                "disagrees with en.json: this block or its target has no values to compare"
+            ),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pattern_in_sequence_mode_preserves_document_order() -> anyhow::Result<()> {
+        // Under `same-as-mode="sequence"`, paths kept by `same-as-pattern` stay in document order.
+        let files = [
+            ("en.json", r#"{"meta": 1, "auth": {"a": 1, "b": 2}}"#),
+            ("fr.json", r#"{"auth": {"b": 2, "a": 1}, "other": 2}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-pattern", r"^/auth/.+"),
+                ("same-as-mode", "sequence"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "fr.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(
+                r#"disagrees with en.json: ["/auth/b", "/auth/a"] != ["/auth/a", "/auth/b"]"#
+            ),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn identifier_format_matches_different_segment_casings() -> anyhow::Result<()> {
+        // `same-as-format="identifier"` normalizes each path segment to snake_case while keeping `/` intact.
+        let files = [
+            ("en.json", r#"{"auth": {"signIn": {"title": "Sign in"}}}"#),
+            (
+                "fr.json",
+                r#"{"auth": {"sign_in": {"title": "Connexion"}}}"#,
+            ),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-format", "identifier"),
+            ],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn identifier_format_keeps_nesting_boundaries_distinct() -> anyhow::Result<()> {
+        // `/a/b_c` and `/a_b/c` stay distinct under `identifier` because segments format separately.
+        let files = [
+            ("en.json", r#"{"a": {"b_c": 1}}"#),
+            ("fr.json", r#"{"a_b": {"c": 1}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-format", "identifier"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "fr.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(
+                r#"disagrees with en.json: missing: ["/a/b_c"]; missing from target: ["/a_b/c"]"#
+            ),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flat_format_matches_different_segment_punctuation_and_casing() -> anyhow::Result<()> {
+        // `same-as-format="flat"` strips non-alphanumeric characters and lowercases each segment independently.
+        let files = [
+            ("en.json", r#"{"auth": {"Sign-In": {"title": "Sign in"}}}"#),
+            ("fr.json", r#"{"auth": {"signin": {"title": "Connexion"}}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-format", "flat"),
+            ],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn flat_format_keeps_nesting_boundaries_distinct() -> anyhow::Result<()> {
+        // `/a/b_c` and `/a_b/c` stay distinct under `flat` because `/` separators remain intact.
+        let files = [
+            ("en.json", r#"{"a": {"b_c": 1}}"#),
+            ("fr.json", r#"{"a_b": {"c": 1}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-format", "flat"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "fr.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(
+                r#"disagrees with en.json: missing: ["/a/bc"]; missing from target: ["/ab/c"]"#
+            ),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_format_normalizes_each_numeric_segment() -> anyhow::Result<()> {
+        // `same-as-format="numeric"` normalizes every numeric path segment independently.
+        let files = [
+            ("en.json", r#"{"1": {"2": "two"}}"#),
+            ("fr.json", r#"{"01": {"2.0": "deux"}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-format", "numeric"),
+            ],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_format_with_non_numeric_segment_reports_violation() -> anyhow::Result<()> {
+        // A non-numeric segment in a path fails under `same-as-format="numeric"`.
+        let files = [
+            ("en.json", r#"{"1": {"2": "two"}}"#),
+            ("fr.json", r#"{"auth": {"1": "one"}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-format", "numeric"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "fr.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(
+                r#"disagrees with en.json: same-as-format=numeric but "auth" is not a number"#
+            ),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pattern_and_per_group_format_matches_equivalent_captures() -> anyhow::Result<()> {
+        // Named groups captured from a symbol path are formatted by their per-group rules.
+        let files = [
+            ("en.json", r#"{"v1": {"auth": {"sign_in": "in"}}}"#),
+            ("fr.json", r#"{"v01": {"auth": {"signIn": "connexion"}}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-pattern", r"^/v(?P<ver>\d+)/(?P<key>.+)$"),
+                ("same-as-format", "ver:numeric, key:identifier"),
+            ],
+        )?;
+
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        Ok(())
+    }
+
+    #[test]
+    fn pattern_and_per_group_format_keeps_captured_path_nesting_distinct() -> anyhow::Result<()> {
+        // Per-group formatting on a captured subpath preserves `/` nesting boundaries.
+        let files = [
+            ("en.json", r#"{"v1": {"a_b": {"c": 1}}}"#),
+            ("fr.json", r#"{"v01": {"a": {"b_c": 1}}}"#),
+        ];
+
+        let report = validate_virtual(
+            &files,
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-pattern", r"^/v(?P<ver>\d+)/(?P<key>.+)$"),
+                ("same-as-format", "ver:numeric, key:identifier"),
+            ],
+        )?;
+
+        let messages = violation_messages(&report, "fr.json");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with(
+                r#"disagrees with en.json: missing: [{key: "a_b/c", ver: "1"}]; missing from target: [{key: "a/b_c", ver: "1"}]"#
+            ),
+            "unexpected message: {}",
+            messages[0]
+        );
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -3135,6 +3547,54 @@ ten
                             { "groups": { "value": "/auth/signUp/title" }, "line": 4, "match": "/auth/signUp/title" }
                         ],
                         "reason": "missing: [\"/auth/signUp/title\"]",
+                        "target": "en.json"
+                    }
+                ]
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn same_as_symbols_with_pattern_and_format_traces_filtered_formatted_paths()
+    -> anyhow::Result<()> {
+        // Traces for `same-as-symbols` with `same-as-pattern` and `same-as-format` record the filtered and formatted paths.
+        let files = [
+            (
+                "fr.json",
+                "{\n  \"auth\": {\n    \"sign_in\": { \"title\": \"Connexion\" }\n  },\n  \"meta\": { \"v\": 1 }\n}\n",
+            ),
+            (
+                "en.json",
+                "{\n  \"auth\": {\n    \"signIn\": { \"title\": \"Sign in\" }\n  },\n  \"meta\": { \"version\": 1 }\n}\n",
+            ),
+        ];
+        let block = virtual_block(
+            "fr.json",
+            &[
+                ("same-as", "en.json"),
+                ("same-as-symbols", "paths"),
+                ("same-as-pattern", r"^/auth/.+"),
+                ("same-as-format", "identifier"),
+            ],
+        )?;
+        let context = with_traces(virtual_block_context(&files, vec![block])?);
+
+        let report = validator(&files).validate(&context)?;
+
+        assert_eq!(
+            trace_json(&report),
+            json!({
+                "mode": "set",
+                "records": [
+                    { "groups": { "value": "/auth/sign_in/title" }, "line": 3, "match": "/auth/sign_in/title" }
+                ],
+                "targets": [
+                    {
+                        "records": [
+                            { "groups": { "value": "/auth/sign_in/title" }, "line": 3, "match": "/auth/signIn/title" }
+                        ],
+                        "reason": null,
                         "target": "en.json"
                     }
                 ]

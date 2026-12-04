@@ -454,11 +454,6 @@ mod tests {
             sequence("/data/tags", 3),
             scalar("/data/tags/0", 4, "prod"),
             scalar("/other/k", 10, "v"),
-            sequence("/services", 20),
-            container(path("/services/0"), 21),
-            scalar("/services/0/name", 22, "web"),
-            scalar("/services/0/port", 23, "80"),
-            container(path("/empty"), 30),
         ]);
 
         assert_eq!(
@@ -469,6 +464,18 @@ mod tests {
             ),
             vec!["/db/host", "/tags"]
         );
+    }
+
+    #[test]
+    fn targeted_sequence_element_leaf_paths_descends_into_element() {
+        // Targeting one element of a list (by index or filter) returns leaf paths inside that element.
+        let symbols = Symbols::from(vec![
+            sequence("/services", 0),
+            container(path("/services/0"), 1),
+            scalar("/services/0/name", 2, "web"),
+            scalar("/services/0/port", 3, "80"),
+        ]);
+
         assert_eq!(
             leaf_strings(
                 symbols
@@ -485,6 +492,13 @@ mod tests {
             ),
             vec!["/name", "/port"]
         );
+    }
+
+    #[test]
+    fn empty_container_target_leaf_paths_returns_empty_list() {
+        // Targeting an empty container symbol returns no leaf paths.
+        let symbols = Symbols::from(vec![container(path("/empty"), 0)]);
+
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::Symbol(&path("/empty"))),
             Ok(Vec::new())
@@ -510,13 +524,12 @@ mod tests {
     }
 
     #[test]
-    fn list_or_scalar_target_leaf_paths_returns_error() {
-        // Targeting a list or a scalar symbol directly reports that it has no nested paths.
+    fn list_target_leaf_paths_returns_target_is_sequence() {
+        // Targeting a list symbol reports that it has no nested paths.
         let symbols = Symbols::from(vec![
             sequence("/allowed_ips", 0),
             scalar("/allowed_ips/0", 1, "10.0.0.1"),
             sequence("/empty_list", 5),
-            scalar("/title", 10, "Sign in"),
         ]);
 
         assert_eq!(
@@ -531,6 +544,13 @@ mod tests {
             LeafPathsError::TargetIsSequence.reason(""),
             "symbol is a list and has no nested paths"
         );
+    }
+
+    #[test]
+    fn scalar_target_leaf_paths_returns_target_is_scalar() {
+        // Targeting a scalar symbol reports that it has no nested paths.
+        let symbols = Symbols::from(vec![scalar("/title", 0, "Sign in")]);
+
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::Symbol(&path("/title"))),
             Err(LeafPathsError::TargetIsScalar)
@@ -539,6 +559,13 @@ mod tests {
             LeafPathsError::TargetIsScalar.reason(""),
             "symbol is a scalar and has no nested paths"
         );
+    }
+
+    #[test]
+    fn missing_target_leaf_paths_returns_resolve_error() {
+        // Targeting a path that does not exist returns the resolution error.
+        let symbols = Symbols::from(vec![scalar("/title", 0, "Sign in")]);
+
         match symbols.leaf_paths(SymbolRoot::Symbol(&path("/nope"))) {
             Err(err @ LeafPathsError::Resolve(_)) => {
                 assert!(err.reason("").contains("symbol not found"), "{err:?}");
@@ -548,8 +575,8 @@ mod tests {
     }
 
     #[test]
-    fn repeated_sibling_paths_leaf_paths_keeps_repeats_and_scopes_filtered_root() {
-        // Repeated sibling paths are kept in document order, and a filtered target extracts only the matched sibling's children.
+    fn repeated_sibling_paths_leaf_paths_keeps_repeats_in_document_order() {
+        // Repeated sibling paths stay separate in document order for whole-file extraction.
         let symbols = Symbols::from(vec![
             element("/ingress", 0..30),
             scalar("/ingress/name", 10, "http"),
@@ -572,6 +599,20 @@ mod tests {
                 "/ingress",
             ]
         );
+    }
+
+    #[test]
+    fn filtered_repeated_sibling_leaf_paths_scopes_to_matched_sibling() {
+        // Filtering among repeated siblings extracts only the matched sibling's nested paths.
+        let symbols = Symbols::from(vec![
+            element("/ingress", 0..30),
+            scalar("/ingress/name", 10, "http"),
+            scalar("/ingress/port", 21, "80"),
+            element("/ingress", 31..70),
+            scalar("/ingress/name", 40, "https"),
+            scalar("/ingress/port", 51, "443"),
+        ]);
+
         assert_eq!(
             leaf_strings(
                 symbols
@@ -583,9 +624,9 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_or_skipped_syntax_error_leaf_paths_returns_unreadable() {
-        // An unreadable symbol or skipped syntax error in the compared tree stops extraction with an unreadable error.
-        let with_unreadable = Symbols::with_unreadable(
+    fn unreadable_symbol_in_compared_tree_leaf_paths_returns_unreadable() {
+        // An unreadable symbol in the compared tree stops extraction, while unrelated siblings still extract.
+        let symbols = Symbols::with_unreadable(
             vec![
                 container(path("/a"), 0),
                 scalar("/a/ok", 5, "1"),
@@ -594,28 +635,29 @@ mod tests {
             ],
             HashMap::from([(path("/a/bad"), "syntax error in a/bad".to_string())]),
         );
+
         assert_eq!(
-            with_unreadable.leaf_paths(SymbolRoot::File),
+            symbols.leaf_paths(SymbolRoot::File),
             Err(LeafPathsError::Unreadable(Unreadable {
                 reason: "syntax error in a/bad"
             }))
         );
         assert_eq!(
-            with_unreadable.leaf_paths(SymbolRoot::Symbol(&path("/a"))),
+            symbols.leaf_paths(SymbolRoot::Symbol(&path("/a"))),
             Err(LeafPathsError::Unreadable(Unreadable {
                 reason: "syntax error in a/bad"
             }))
         );
         assert_eq!(
-            leaf_strings(
-                with_unreadable
-                    .leaf_paths(SymbolRoot::Symbol(&path("/b")))
-                    .unwrap()
-            ),
+            leaf_strings(symbols.leaf_paths(SymbolRoot::Symbol(&path("/b"))).unwrap()),
             vec!["/ok"]
         );
+    }
 
-        let with_skipped = Symbols::with_skipped(
+    #[test]
+    fn skipped_syntax_error_in_compared_tree_leaf_paths_returns_unreadable() {
+        // A skipped syntax error in the compared tree stops extraction, while unrelated siblings still extract.
+        let symbols = Symbols::with_skipped(
             vec![
                 container(path("/a"), 0),
                 scalar("/a/child", 5, "1"),
@@ -624,24 +666,21 @@ mod tests {
             ],
             HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
         );
+
         assert_eq!(
-            with_skipped.leaf_paths(SymbolRoot::File),
+            symbols.leaf_paths(SymbolRoot::File),
             Err(LeafPathsError::Unreadable(Unreadable {
                 reason: "syntax error near child"
             }))
         );
         assert_eq!(
-            with_skipped.leaf_paths(SymbolRoot::Symbol(&path("/a"))),
+            symbols.leaf_paths(SymbolRoot::Symbol(&path("/a"))),
             Err(LeafPathsError::Unreadable(Unreadable {
                 reason: "syntax error near child"
             }))
         );
         assert_eq!(
-            leaf_strings(
-                with_skipped
-                    .leaf_paths(SymbolRoot::Symbol(&path("/b")))
-                    .unwrap()
-            ),
+            leaf_strings(symbols.leaf_paths(SymbolRoot::Symbol(&path("/b"))).unwrap()),
             vec!["/ok"]
         );
     }

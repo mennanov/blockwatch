@@ -1,0 +1,11 @@
+<project>
+  <version>2.0.0</version>
+  <dependencies>
+    <dependency scope="test">
+      <artifactId>mockito</artifactId>
+    </dependency>
+    <dependency>
+      <artifactId>junit5</artifactId>
+    </dependency>
+  </dependencies>
+</project>

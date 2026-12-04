@@ -1,0 +1,6 @@
+{
+  "auth": {
+    "sign_in": { "title": "Connexion" },
+    "sign_up": { "title": "Inscription" }
+  }
+}

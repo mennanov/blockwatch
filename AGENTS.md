@@ -83,6 +83,8 @@ The goal is a test suite that fails when behavior changes. Running every line is
 - Read the coverage report as questions. An uncovered branch is either a case worth testing or code worth deleting.
   Never add a test only to cover a line.
 - Name tests `state_action_expected_result`. Put the most important tests first.
+- Test one behavior per `#[test]` function. Don't pack passing, failing, and unrelated edge cases into one long test.
+  When a test fails, its name should tell you which single rule broke without reading 50 lines of setup.
 - Test each behavior in the layer that owns it. Test language-specific parsing in `src/languages/`, tree and path
   rules in `src/symbols/`, and comparison rules in `src/validators/`. Testing parser quirks in a validator hides
   which layer broke and duplicates coverage.

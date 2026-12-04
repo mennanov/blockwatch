@@ -1,0 +1,24 @@
+[[block]]
+target = 'tests/testdata/same_as/symbols/cross_lang/.env.prod'
+same-as = 'tests/testdata/same_as/symbols/cross_lang/.env.example'
+same-as-symbols = 'paths'
+
+[[block]]
+target = 'tests/testdata/same_as/symbols/cross_lang/prod.hcl'
+same-as = 'tests/testdata/same_as/symbols/cross_lang/staging.hcl'
+same-as-symbols = 'paths'
+
+[[block]]
+target = 'tests/testdata/same_as/symbols/cross_lang/fr.py#/MESSAGES'
+same-as = 'tests/testdata/same_as/symbols/cross_lang/en.py#/MESSAGES'
+same-as-symbols = 'paths'
+
+[[block]]
+target = 'tests/testdata/same_as/symbols/cross_lang/b.xml'
+same-as = 'tests/testdata/same_as/symbols/cross_lang/a.xml'
+same-as-symbols = 'paths'
+
+[[block]]
+target = 'tests/testdata/same_as/symbols/cross_lang/fr.md'
+same-as = 'tests/testdata/same_as/symbols/cross_lang/en.md'
+same-as-symbols = 'paths'

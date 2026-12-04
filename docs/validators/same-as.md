@@ -211,8 +211,25 @@ same-as-symbols = 'paths'
 same-as-mode = 'subset'
 ```
 
+Combine `same-as-pattern` and `same-as-format` to filter paths and normalize naming across formats (for example,
+TypeScript camelCase keys against snake_case JSON):
+
+```toml
+[[block]]
+target = 'locales/fr.json'
+same-as = 'locales/en.ts#/messages'
+same-as-symbols = 'paths'
+same-as-pattern = '^/auth/.+'
+same-as-format = 'identifier'
+```
+
 - **Relative leaf paths:** Paths start with `/` and use RFC 6901 escaping (`~1` for `/`, `~0` for `~`), relative to
   each side's file root or `#/path` symbol.
+- **Filtering with `same-as-pattern`:** The referencing block's pattern runs on each extracted leaf path on both sides,
+  keeping matching paths (or named capture groups) and skipping paths that do not match.
+- **Per-segment `same-as-format`:** Formats (`identifier`, `flat`, and `numeric`) normalize each `/`-separated path
+  segment on its own while keeping `/` separators intact. For example, `/auth/signIn/title` becomes
+  `/auth/sign_in/title` under `identifier`, while `/a/b_c` and `/a_b/c` stay distinct.
 - **Lists stop descent:** JSON arrays, YAML sequences, TOML arrays, and TOML `[[array_of_tables]]` yield only their
   own path, such as `/allowed_ips`. Pointing a root at a specific list item, such as `#/services/0` or
   `#/services/~[name=web]`, descends into that item's keys. A whole-file list or list target reports a violation.

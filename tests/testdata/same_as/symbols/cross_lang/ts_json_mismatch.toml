@@ -1,0 +1,6 @@
+[[block]]
+target = 'tests/testdata/same_as/symbols/cross_lang/bad_fr.json'
+same-as = 'tests/testdata/same_as/symbols/cross_lang/en.ts#/messages'
+same-as-symbols = 'paths'
+same-as-pattern = '^/auth/.+'
+same-as-format = 'identifier'
