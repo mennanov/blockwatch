@@ -23,9 +23,9 @@ impl<P> SymbolRoot<P> {
     }
 }
 
-impl SymbolRoot<&SymbolPath> {
+impl<P: Clone> SymbolRoot<&P> {
     /// Clones the path inside [`SymbolRoot::Symbol`].
-    pub(crate) fn to_owned(self) -> SymbolRoot {
+    pub(crate) fn cloned(self) -> SymbolRoot<P> {
         match self {
             Self::File => SymbolRoot::File,
             Self::Symbol(path) => SymbolRoot::Symbol(path.clone()),

@@ -228,18 +228,22 @@ impl Attributes {
 
     /// Rejects `same-as-symbols` when paired with `same-as-paths` or a named block target.
     fn validate_same_as_symbols(&self) -> anyhow::Result<()> {
-        if self.same_as_symbols().is_none() {
+        let Some(symbols) = self.same_as_symbols() else {
             return Ok(());
-        }
-        if self.same_as_paths().is_some() {
-            bail!("`same-as-symbols` cannot be combined with `same-as-paths`");
-        }
-        for reference in self.same_as().into_iter().flatten() {
-            match reference {
-                TargetReference::Block { .. } => {
-                    bail!("`same-as-symbols` cannot target a named block (`{reference}`)");
+        };
+        match symbols {
+            SameAsSymbols::Paths => {
+                if self.same_as_paths().is_some() {
+                    bail!("`same-as-symbols` cannot be combined with `same-as-paths`");
                 }
-                TargetReference::File(_) | TargetReference::Symbol { .. } => {}
+                for reference in self.same_as().into_iter().flatten() {
+                    match reference {
+                        TargetReference::Block { .. } => {
+                            bail!("`same-as-symbols` cannot target a named block (`{reference}`)");
+                        }
+                        TargetReference::File(_) | TargetReference::Symbol { .. } => {}
+                    }
+                }
             }
         }
         Ok(())

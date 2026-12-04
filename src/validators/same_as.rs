@@ -96,13 +96,13 @@ impl<'a> Comparison<'a> {
     fn new(block: &'a Block, raw_records: TargetResult<Vec<Record>>) -> Self {
         let pattern = block.attributes.same_as_pattern();
         let symbols = block.attributes.same_as_symbols();
-        let mode = block.attributes.same_as_mode().unwrap_or_else(|| {
-            if pattern.is_some() || symbols.is_some() {
-                Mode::Set
-            } else {
-                Mode::Sequence
-            }
-        });
+        let mode = block
+            .attributes
+            .same_as_mode()
+            .unwrap_or(match (pattern, symbols) {
+                (Some(_), _) | (_, Some(SameAsSymbols::Paths)) => Mode::Set,
+                (None, None) => Mode::Sequence,
+            });
         let formats = block
             .attributes
             .same_as_format()

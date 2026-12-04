@@ -99,7 +99,7 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
         };
         let content = file_content(self.context, self.file_system, &mut self.contents, file)
             .with_context(context)?;
-        let cached = match self.leaf_paths.entry((file.clone(), root.to_owned())) {
+        let cached = match self.leaf_paths.entry((file.clone(), root.cloned())) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let symbols = file_symbols(self.context, &mut self.symbols, file, content)

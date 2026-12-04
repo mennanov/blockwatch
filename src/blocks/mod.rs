@@ -9,7 +9,7 @@ pub(crate) use address::BlockAddress;
 pub(crate) use from_comments::parse_blocks;
 pub(crate) use virtual_block::{Locator, TargetIf, TargetPattern, VirtualBlock};
 
-use crate::attributes::Attributes;
+use crate::attributes::{Attributes, SameAsSymbols};
 use crate::diff::{self, LineChange, LineChangeKind, LineChanges};
 use crate::position::{LineIndex, Position};
 use crate::repo_path::RepoPath;
@@ -299,12 +299,16 @@ impl Block {
                 start_tag_position_range.start.line
             )
         })?;
-        if attributes.same_as_symbols().is_some() {
-            return Err(anyhow!(
-                "block {name} at line {} contains `same-as-symbols`, which only works on a \
-                 `[[block]]` wrapping a file or symbol",
-                start_tag_position_range.start.line
-            ));
+        if let Some(symbols) = attributes.same_as_symbols() {
+            match symbols {
+                SameAsSymbols::Paths => {
+                    return Err(anyhow!(
+                        "block {name} at line {} contains `same-as-symbols`, which only works on a \
+                         `[[block]]` wrapping a file or symbol",
+                        start_tag_position_range.start.line
+                    ));
+                }
+            }
         }
         Ok(Self {
             attributes,

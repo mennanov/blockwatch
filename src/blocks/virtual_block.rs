@@ -51,7 +51,7 @@ pub(crate) enum Locator {
 
 impl Locator {
     /// The file or symbol this locator wraps, or `None` for a `target-pattern`.
-    pub(crate) fn symbol_root(&self) -> Option<SymbolRoot<&SymbolPath>> {
+    fn symbol_root(&self) -> Option<SymbolRoot<&SymbolPath>> {
         match self {
             Self::File => Some(SymbolRoot::File),
             Self::Symbol(path) => Some(SymbolRoot::Symbol(path)),
@@ -205,7 +205,7 @@ impl VirtualBlock {
             start_tag_position_range: first_line_positions(source, &definition, &lines),
             content,
             declaration: Declaration::ConfigEntry(self.entry.clone()),
-            symbol_root: self.locator.symbol_root().map(SymbolRoot::to_owned),
+            symbol_root: self.locator.symbol_root().map(SymbolRoot::cloned),
         };
         Ok(Some(BlockWithContext {
             block,

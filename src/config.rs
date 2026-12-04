@@ -1,6 +1,6 @@
 //! Reads the settings from the config file, `blockwatch.toml`.
 
-use crate::attributes::{AttributeEntry, Attributes, TargetReference};
+use crate::attributes::{AttributeEntry, Attributes, SameAsSymbols, TargetReference};
 use crate::blocks::{ConfigEntry, Locator, TargetIf, TargetPattern, VirtualBlock};
 use crate::diff::{DiffChanges, LineChanges};
 use crate::fs::{FileSystem, GLOB_CHARACTERS, PathsGlob};
@@ -304,8 +304,15 @@ fn entry_blocks(
     let target_file = TargetFile::new(file, file_system);
     let target_if = parse_target_if(block_entry.target_if, &target_file)?;
     let attributes = attribute_values(block_entry.attributes)?;
-    if attributes.same_as_symbols().is_some() && locator.symbol_root().is_none() {
-        bail!("`same-as-symbols` cannot be used with `target-pattern`");
+    if let Some(symbols) = attributes.same_as_symbols() {
+        match symbols {
+            SameAsSymbols::Paths => match &locator {
+                Locator::Pattern(_) => {
+                    bail!("`same-as-symbols` cannot be used with `target-pattern`");
+                }
+                Locator::File | Locator::Symbol(_) => {}
+            },
+        }
     }
     let files = target_file.files(file_system)?;
     if files.is_empty() {

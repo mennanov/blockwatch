@@ -229,12 +229,13 @@ same-as-format = 'identifier'
   keeping matching paths (or named capture groups) and skipping paths that do not match.
 - **Per-segment `same-as-format`:** Formats (`identifier`, `flat`, and `numeric`) normalize each `/`-separated path
   segment on its own while keeping `/` separators intact. For example, `/auth/signIn/title` becomes
-  `/auth/sign_in/title` under `identifier`, while `/a/b_c` and `/a_b/c` stay distinct.
+  `/auth/sign_in/title` under `identifier`, while `/a/b_c` and `/a_b/c` stay distinct. Formatting runs on the encoded
+  path text, so escapes such as `~1`, `~0`, and `%2C` are formatted as part of the segment.
 - **Lists stop descent:** JSON arrays, YAML sequences, TOML arrays, and TOML `[[array_of_tables]]` yield only their
   own path, such as `/allowed_ips`. Pointing a root at a specific list item, such as `#/services/0` or
   `#/services/~[name=web]`, descends into that item's keys. A whole-file list or list target reports a violation.
 - **Empty containers stay leaves:** `{ "a": {} }` yields `/a`, and fails `subset` against `{ "a": { "b": "x" } }`. An
-  empty root object (`{}`) yields no paths and fails the run with a violation.
+  empty root object (`{}`) yields no paths and reports a violation.
 - **Default mode and ordering:** Defaults `same-as-mode` to `set` (order and repeated paths ignored). Add
   `same-as-mode = 'sequence'` to check document order, or `'subset'` when one side can hold fewer keys.
 - **Multi-document YAML:** Document roots index each non-empty document (`/0/...`, `/1/...`). Filter by document field,
