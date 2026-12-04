@@ -112,24 +112,21 @@ impl<'a> Comparison<'a> {
         }
     }
 
-    /// Why the target disagrees with the block, or `None` when the two agree.
-    fn disagreement_with(&self, target_records: Vec<Record>) -> Option<String> {
-        match &self.source_records {
-            Err(reason) => Some(reason.clone()),
-            Ok(source) => {
-                groups_disagreement(source, &target_records).or_else(|| {
-                    match canonicalize(target_records, self.formats, self.symbols) {
-                        Err(reason) => Some(reason),
-                        Ok(target) => disagreement(source, &target, self.mode),
-                    }
-                })
-            }
-        }
-    }
-
-    /// `records` after the block's `same-as-format`, or `None` when a value fails it.
-    fn formatted(&self, records: &[Record]) -> Option<Vec<Record>> {
-        canonicalize(records.to_vec(), self.formats, self.symbols).ok()
+    /// Compares `target_records` with the block, returning why they disagree (or `None` when they
+    /// agree) together with the target's formatted records when formatting succeeds.
+    fn compare(&self, target_records: Vec<Record>) -> (Option<String>, Option<Vec<Record>>) {
+        let groups_error = self
+            .source_records
+            .as_ref()
+            .ok()
+            .and_then(|source| groups_disagreement(source, &target_records));
+        let canonical = canonicalize(target_records, self.formats, self.symbols);
+        let reason = match (&self.source_records, groups_error, &canonical) {
+            (Ok(_), Some(reason), _) => Some(reason),
+            (Err(reason), _, _) | (Ok(_), None, Err(reason)) => Some(reason.clone()),
+            (Ok(source), None, Ok(target)) => disagreement(source, target, self.mode),
+        };
+        (reason, canonical.ok())
     }
 }
 
@@ -194,14 +191,10 @@ fn paths_violation(
     let glob = target_paths.as_str();
     let paths = target_paths.matches(file_system)?;
     let records = extract_records_from(&paths.join("\n"), comparison.pattern, |_| None);
-    let formatted = trace
-        .is_some()
-        .then(|| comparison.formatted(&records))
-        .flatten();
-    let reason = if paths.is_empty() {
-        Some("no paths match".to_string())
+    let (reason, formatted) = if paths.is_empty() {
+        (Some("no paths match".to_string()), Some(Vec::new()))
     } else {
-        comparison.disagreement_with(records)
+        comparison.compare(records)
     };
     if let Some(trace) = trace {
         *trace = Some(PathsTrace {
@@ -242,19 +235,9 @@ fn reference_violation<Fs: FileSystem>(
     trace: Option<&mut Vec<TargetTrace>>,
 ) -> anyhow::Result<Option<Violation>> {
     let target = reference.resolve(file_path);
-    let resolution = resolve_target(targets, comparison, &target)?;
-    let formatted = trace
-        .is_some()
-        .then(|| {
-            resolution
-                .as_ref()
-                .ok()
-                .and_then(|records| comparison.formatted(records))
-        })
-        .flatten();
-    let reason = match resolution {
-        Ok(target_records) => comparison.disagreement_with(target_records),
-        Err(reason) => Some(reason),
+    let (reason, formatted) = match resolve_target(targets, comparison, &target)? {
+        Ok(target_records) => comparison.compare(target_records),
+        Err(reason) => (Some(reason), None),
     };
     if let Some(trace) = trace {
         trace.push(TargetTrace {
