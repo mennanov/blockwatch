@@ -132,16 +132,25 @@ impl NodeId {
     }
 }
 
-/// One node of a [`Symbols`] tree: the file root, an addressable symbol, or a phantom path prefix
-/// (such as a C# namespace, an HCL block label, or an unattached Swift `extension`).
+/// What a [`Node`] stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NodeKind {
+    /// A symbol the file defines.
+    Symbol(Symbol),
+    /// A definition that blockwatch can't read reliably, with the reason to report, such as a
+    /// syntax error in it.
+    Unreadable(String),
+    /// A path prefix with no definition of its own, such as the file root, a C# namespace, an HCL
+    /// block label, or an unattached Swift `extension`.
+    Scope,
+}
+
+/// One node of a [`Symbols`] tree: the file root, a definition, or a path prefix.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Node {
     /// Decoded key segment of this node (empty at [`NodeId::ROOT`]).
     segment: String,
-    /// The node that holds this one, or `None` for [`NodeId::ROOT`].
-    parent: Option<NodeId>,
-    /// Addressable symbol at this node, or `None` for the file root and phantom path prefixes.
-    symbol: Option<Symbol>,
+    kind: NodeKind,
     /// Whether this node is a list/array container whose children are positional items.
     is_sequence: bool,
     /// Direct child nodes in document order.
@@ -156,7 +165,26 @@ impl Node {
 
     /// The addressable [`Symbol`] at this node, if it defines one.
     pub(super) fn symbol(&self) -> Option<&Symbol> {
-        self.symbol.as_ref()
+        match &self.kind {
+            NodeKind::Symbol(symbol) => Some(symbol),
+            NodeKind::Unreadable(_) | NodeKind::Scope => None,
+        }
+    }
+
+    /// Why the definition at this node can't be read reliably, if it can't.
+    pub(super) fn unreadable(&self) -> Option<Unreadable<'_>> {
+        match &self.kind {
+            NodeKind::Unreadable(reason) => Some(Unreadable { reason }),
+            NodeKind::Symbol(_) | NodeKind::Scope => None,
+        }
+    }
+
+    /// Whether this node is a path prefix with no definition of its own.
+    pub(super) fn is_scope(&self) -> bool {
+        match self.kind {
+            NodeKind::Scope => true,
+            NodeKind::Symbol(_) | NodeKind::Unreadable(_) => false,
+        }
     }
 
     /// Whether this node is a list/array container.
@@ -193,9 +221,6 @@ impl Node {
 #[derive(Debug)]
 pub(crate) struct Symbols {
     nodes: Vec<Node>,
-    /// Paths whose definition or value blockwatch can't read reliably, each with the reason to
-    /// report, such as a syntax error in the definition.
-    pub(crate) unreadable: HashMap<SymbolPath, String>,
     /// Words in the text that the parser had to skip, each with the reason to report. Every path
     /// with one of them as a key segment is unreadable.
     pub(crate) skipped: HashMap<String, String>,
@@ -259,32 +284,40 @@ impl Symbols {
         out
     }
 
-    /// Why `path` itself cannot be read reliably, if it is unreadable or one of its key segments
-    /// is a word the parser skipped.
-    pub(super) fn unreadable_reason(&self, path: &SymbolPath) -> Option<Unreadable<'_>> {
-        if self.unreadable.is_empty() && self.skipped.is_empty() {
-            return None;
-        }
+    /// Why `path` can't be read reliably, if one of its key segments is a word the parser skipped.
+    /// When `path` has no filter and its definition is unreadable too, the reason is that of the
+    /// definition.
+    pub(super) fn skipped_reason(&self, path: &SymbolPath) -> Option<Unreadable<'_>> {
+        let skipped = path.segments().iter().find_map(|segment| match segment {
+            Segment::Key(name) => self.skipped.get(name),
+            // A filter stands for a list item or a map entry, not for a name the file defines.
+            Segment::Filter(_) => None,
+        })?;
         // A problem in the path's own definition is closer than a skipped word, so it is reported
         // first.
-        self.unreadable
-            .get(path)
-            .or_else(|| {
-                path.segments().iter().find_map(|segment| match segment {
-                    Segment::Key(name) => self.skipped.get(name),
-                    // A filter stands for a list item or a map entry, not for a name the file
-                    // defines.
-                    Segment::Filter(_) => None,
-                })
-            })
-            .map(|reason| Unreadable { reason })
+        let nodes = path
+            .segments()
+            .iter()
+            .try_fold(vec![self.root()], |nodes, segment| match segment {
+                Segment::Key(name) => Some(
+                    nodes
+                        .into_iter()
+                        .flat_map(|node| node.named(self, name))
+                        .collect::<Vec<_>>(),
+                ),
+                Segment::Filter(_) => None,
+            });
+        nodes
+            .into_iter()
+            .flatten()
+            .find_map(Node::unreadable)
+            .or(Some(Unreadable { reason: skipped }))
     }
 }
 
 /// Builds a file's [`Symbols`] tree incrementally without cloning ancestor paths onto each node.
 pub(crate) struct SymbolsBuilder {
     nodes: Vec<Node>,
-    unreadable: HashMap<SymbolPath, String>,
     skipped: HashMap<String, String>,
 }
 
@@ -310,12 +343,10 @@ impl SymbolsBuilder {
         Self {
             nodes: vec![Node {
                 segment: String::new(),
-                parent: None,
-                symbol: None,
+                kind: NodeKind::Scope,
                 is_sequence,
                 children: Vec::new(),
             }],
-            unreadable: HashMap::new(),
             skipped: HashMap::new(),
         }
     }
@@ -327,7 +358,7 @@ impl SymbolsBuilder {
         segment: impl Into<String>,
         symbol: Symbol,
     ) -> NodeId {
-        self.push_node(parent, segment.into(), Some(symbol), false)
+        self.push_node(parent, segment.into(), NodeKind::Symbol(symbol), false)
     }
 
     /// Adds a list/array symbol written at `def_byte_range` under `parent`, returning its
@@ -341,7 +372,7 @@ impl SymbolsBuilder {
         self.push_node(
             parent,
             segment.into(),
-            Some(Symbol::new(def_byte_range, None)),
+            NodeKind::Symbol(Symbol::new(def_byte_range, None)),
             true,
         )
     }
@@ -356,20 +387,20 @@ impl SymbolsBuilder {
         self.push_node(
             parent,
             segment.into(),
-            Some(Symbol::with_ranges(Vec::new(), None)),
+            NodeKind::Symbol(Symbol::with_ranges(Vec::new(), None)),
             true,
         )
     }
 
-    /// Adds a phantom container scope (`symbol: None`) under `parent`, returning its [`NodeId`].
+    /// Adds a path prefix with no definition of its own under `parent`, returning its [`NodeId`].
     pub(crate) fn add_scope(&mut self, parent: NodeId, segment: impl Into<String>) -> NodeId {
-        self.push_node(parent, segment.into(), None, false)
+        self.push_node(parent, segment.into(), NodeKind::Scope, false)
     }
 
     /// Sets the [`Symbol`] of `id` once its closing span and value are known (as in Markdown
     /// sections).
     pub(crate) fn set_symbol(&mut self, id: NodeId, symbol: Symbol) {
-        self.nodes[id.index()].symbol = Some(symbol);
+        self.nodes[id.index()].kind = NodeKind::Symbol(symbol);
     }
 
     /// Replaces `def_byte_ranges` on `id`'s symbol once its full body has been walked.
@@ -377,23 +408,23 @@ impl SymbolsBuilder {
     /// # Panics
     /// Panics if `id` has no symbol.
     pub(crate) fn set_ranges(&mut self, id: NodeId, def_byte_ranges: Vec<Range<usize>>) {
-        self.nodes[id.index()]
-            .symbol
-            .as_mut()
-            .expect("set_ranges requires a symbol node")
-            .def_byte_ranges = def_byte_ranges;
+        match &mut self.nodes[id.index()].kind {
+            NodeKind::Symbol(symbol) => symbol.def_byte_ranges = def_byte_ranges,
+            NodeKind::Unreadable(_) | NodeKind::Scope => {
+                panic!("set_ranges requires a symbol node")
+            }
+        }
     }
 
-    /// Marks `segment` under `parent` as unreadable with `reason` (keeping the first reason if
-    /// already marked).
+    /// Adds a definition at `segment` under `parent` that blockwatch can't read reliably, with
+    /// `reason` to report, and returns its [`NodeId`]. Its members can still go under it.
     pub(crate) fn add_unreadable(
         &mut self,
         parent: NodeId,
         segment: impl Into<String>,
         reason: String,
-    ) {
-        let path = self.path_of_child(parent, segment.into());
-        self.unreadable.entry(path).or_insert(reason);
+    ) -> NodeId {
+        self.push_node(parent, segment.into(), NodeKind::Unreadable(reason), false)
     }
 
     /// Sets the map of words from skipped syntax errors.
@@ -405,30 +436,18 @@ impl SymbolsBuilder {
         &mut self,
         parent: NodeId,
         segment: String,
-        symbol: Option<Symbol>,
+        kind: NodeKind,
         is_sequence: bool,
     ) -> NodeId {
         let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(Node {
             segment,
-            parent: Some(parent),
-            symbol,
+            kind,
             is_sequence,
             children: Vec::new(),
         });
         self.nodes[parent.index()].children.push(id);
         id
-    }
-
-    /// Reconstructs the [`SymbolPath`] of `segment` under `parent` by walking `parent` links.
-    fn path_of_child(&self, mut current: NodeId, segment: String) -> SymbolPath {
-        let mut segments = vec![segment];
-        while let Some(parent) = self.nodes[current.index()].parent {
-            segments.push(self.nodes[current.index()].segment.clone());
-            current = parent;
-        }
-        segments.reverse();
-        SymbolPath::from_segments(segments)
     }
 
     /// Finalizes phantom scopes, child document ordering, and per-node name indexes into
@@ -441,9 +460,9 @@ impl SymbolsBuilder {
         let mut first_byte = vec![usize::MAX; self.nodes.len()];
         for id in order {
             let idx = id.index();
-            first_byte[idx] = match &self.nodes[idx].symbol {
-                Some(sym) => sym.start_byte(),
-                None => self.nodes[idx]
+            first_byte[idx] = match &self.nodes[idx].kind {
+                NodeKind::Symbol(sym) => sym.start_byte(),
+                NodeKind::Unreadable(_) | NodeKind::Scope => self.nodes[idx]
                     .children
                     .iter()
                     .map(|&child| first_byte[child.index()])
@@ -462,34 +481,36 @@ impl SymbolsBuilder {
 
         Symbols {
             nodes: self.nodes,
-            unreadable: self.unreadable,
             skipped: self.skipped,
         }
     }
 
-    /// Removes phantom nodes (`symbol: None`) whose subtrees hold no defined symbols.
+    /// Removes the scopes whose subtrees hold no definitions.
     fn prune_empty_phantoms(&mut self) {
         for id in reachable_post_order(&self.nodes) {
             let mut children = std::mem::take(&mut self.nodes[id.index()].children);
             children.retain(|&child| {
                 let node = &self.nodes[child.index()];
-                node.symbol.is_some() || !node.children.is_empty()
+                match node.kind {
+                    NodeKind::Symbol(_) | NodeKind::Unreadable(_) => true,
+                    NodeKind::Scope => !node.children.is_empty(),
+                }
             });
             self.nodes[id.index()].children = children;
         }
     }
 
-    /// Merges phantom scopes (`symbol: None`) with matching siblings top-down:
-    /// - into the single defined sibling when exactly one defined sibling shares the segment;
-    /// - into a single shared phantom sibling otherwise (for namespaces, HCL prefixes, or Swift
-    ///   extensions over multiply-defined `#if`/`#else` types).
+    /// Merges scopes with the siblings that share their segment, top-down:
+    /// - into the single definition, readable or not, when exactly one sibling is a definition;
+    /// - into a single shared scope otherwise (for namespaces, HCL prefixes, or Swift extensions
+    ///   over multiply-defined `#if`/`#else` types).
     fn merge_phantom_scopes(&mut self) {
         let mut stack = vec![NodeId::ROOT];
         while let Some(id) = stack.pop() {
             let has_phantom = self.nodes[id.index()]
                 .children
                 .iter()
-                .any(|&child| self.nodes[child.index()].symbol.is_none());
+                .any(|&child| self.nodes[child.index()].is_scope());
             if has_phantom {
                 self.merge_children_of(id);
             }
@@ -504,10 +525,9 @@ impl SymbolsBuilder {
         for &child in &self.nodes[parent.index()].children {
             let node = &self.nodes[child.index()];
             let entry = groups.entry(node.segment.clone()).or_default();
-            if node.symbol.is_some() {
-                entry.0.push(child);
-            } else {
-                entry.1.push(child);
+            match node.kind {
+                NodeKind::Symbol(_) | NodeKind::Unreadable(_) => entry.0.push(child),
+                NodeKind::Scope => entry.1.push(child),
             }
         }
 
@@ -565,24 +585,35 @@ pub(super) mod test_utils {
         pub(in crate::symbols) is_sequence: bool,
     }
 
-    /// Builds [`Symbols`] from flat test [`Spec`]s via [`SymbolsBuilder`], matching enclosing byte
-    /// spans when sibling containers share a path.
+    /// Builds [`Symbols`] from flat test [`Spec`]s and from `unreadable` specs, each with the
+    /// reason to report for it. When several specs share an ancestor's path, a spec goes under the
+    /// one whose ranges hold the spec's start.
     pub(in crate::symbols) fn symbols_from_specs(
         specs: impl IntoIterator<Item = Spec>,
-        unreadable: HashMap<SymbolPath, String>,
+        unreadable: impl IntoIterator<Item = (Spec, &'static str)>,
         skipped: HashMap<String, String>,
         sequence_root: bool,
     ) -> Symbols {
-        let mut sorted: Vec<Spec> = specs.into_iter().collect();
-        sorted.sort_by_key(|spec| spec.path.segments().len());
+        let mut sorted: Vec<(Spec, Option<&str>)> = specs
+            .into_iter()
+            .map(|spec| (spec, None))
+            .chain(
+                unreadable
+                    .into_iter()
+                    .map(|(spec, reason)| (spec, Some(reason))),
+            )
+            .collect();
+        sorted.sort_by_key(|(spec, _)| spec.path.segments().len());
 
         let mut builder = if sequence_root {
             SymbolsBuilder::with_sequence_root()
         } else {
             SymbolsBuilder::new()
         };
+        // Where each node that a spec added is written, to find the parent of a deeper spec.
+        let mut ranges: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
 
-        for spec in sorted {
+        for (spec, reason) in sorted {
             let segments = spec.path.segments();
             let (leaf, ancestors) = segments
                 .split_last()
@@ -590,31 +621,39 @@ pub(super) mod test_utils {
             let start = spec.symbol.start_byte();
             let mut parent = NodeId::ROOT;
             for seg in ancestors {
-                let name = match seg {
-                    Segment::Key(name) => name.as_str(),
-                    Segment::Filter(_) => panic!("test symbol path cannot contain a filter"),
-                };
-                parent = select_or_create_ancestor(&mut builder, parent, name, start);
+                parent = select_or_create_ancestor(&mut builder, &ranges, parent, key(seg), start);
             }
-            let leaf_name = match leaf {
-                Segment::Key(name) => name.clone(),
-                Segment::Filter(_) => panic!("test symbol path cannot contain a filter"),
+            let leaf_name = key(leaf).to_string();
+            let spec_ranges = spec.symbol.def_byte_ranges.clone();
+            let id = match reason {
+                Some(reason) => builder.add_unreadable(parent, leaf_name, reason.to_string()),
+                None if spec.is_sequence => {
+                    let id = builder.add_empty_sequence(parent, leaf_name);
+                    builder.set_ranges(id, spec.symbol.def_byte_ranges);
+                    id
+                }
+                None => builder.add_symbol(parent, leaf_name, spec.symbol),
             };
-            if spec.is_sequence {
-                let id = builder.add_empty_sequence(parent, leaf_name);
-                builder.set_ranges(id, spec.symbol.def_byte_ranges);
-            } else {
-                builder.add_symbol(parent, leaf_name, spec.symbol);
-            }
+            ranges.insert(id, spec_ranges);
         }
 
-        builder.unreadable = unreadable;
         builder.set_skipped(skipped);
         builder.build()
     }
 
+    /// The name in `segment`, which a test path writes as a key.
+    fn key(segment: &Segment) -> &str {
+        match segment {
+            Segment::Key(name) => name,
+            Segment::Filter(_) => panic!("test symbol path cannot contain a filter"),
+        }
+    }
+
+    /// The child named `name` of `parent` that a spec written at `start` goes under: the only one
+    /// that a spec added, the one of several whose `ranges` hold `start`, or else a scope.
     fn select_or_create_ancestor(
         builder: &mut SymbolsBuilder,
+        ranges: &HashMap<NodeId, Vec<Range<usize>>>,
         parent: NodeId,
         name: &str,
         start: usize,
@@ -623,36 +662,23 @@ pub(super) mod test_utils {
             .children
             .iter()
             .copied()
-            .filter(|&cid| builder.nodes[cid.index()].segment == name)
+            .filter(|&child| builder.nodes[child.index()].segment == name)
             .collect();
-        let defined: Vec<NodeId> = matching
+        let added: Vec<(NodeId, &Vec<Range<usize>>)> = matching
             .iter()
-            .copied()
-            .filter(|&cid| builder.nodes[cid.index()].symbol.is_some())
+            .filter_map(|child| ranges.get(child).map(|child_ranges| (*child, child_ranges)))
             .collect();
-        match defined.as_slice() {
-            [] => matching
-                .first()
-                .copied()
-                .unwrap_or_else(|| builder.add_scope(parent, name)),
-            [only] => *only,
+        match added.as_slice() {
+            [(only, _)] => *only,
             many => many
                 .iter()
-                .copied()
-                .find(|&cid| {
-                    builder.nodes[cid.index()]
-                        .symbol
-                        .as_ref()
-                        .expect("filtered to defined")
-                        .def_byte_ranges
-                        .iter()
-                        .any(|range| range.contains(&start))
-                })
+                .find(|(_, child_ranges)| child_ranges.iter().any(|range| range.contains(&start)))
+                .map(|(child, _)| *child)
                 .or_else(|| {
                     matching
                         .iter()
                         .copied()
-                        .find(|&cid| builder.nodes[cid.index()].symbol.is_none())
+                        .find(|child| !ranges.contains_key(child))
                 })
                 .unwrap_or_else(|| builder.add_scope(parent, name)),
         }
@@ -715,5 +741,29 @@ mod symbol_tests {
                 .is_none(),
             "empty phantom scope should be pruned"
         );
+    }
+
+    #[test]
+    fn scope_next_to_one_unreadable_definition_merges_into_it_and_keeps_it_unreadable() {
+        let mut builder = SymbolsBuilder::new();
+        let extension = builder.add_scope(NodeId::ROOT, "Config");
+        builder.add_symbol(extension, "early", Symbol::new(0..5, None));
+        let definition = builder.add_unreadable(NodeId::ROOT, "Config", "syntax error".to_string());
+        builder.add_symbol(definition, "inside", Symbol::new(15..25, None));
+
+        let symbols = builder.build();
+        let configs: Vec<&Node> = symbols.root().named(&symbols, "Config").collect();
+
+        let [config] = configs.as_slice() else {
+            panic!("expected one Config node, got {configs:?}");
+        };
+        assert_eq!(
+            config.unreadable(),
+            Some(Unreadable {
+                reason: "syntax error"
+            })
+        );
+        let members: Vec<&str> = config.children(&symbols).map(Node::segment).collect();
+        assert_eq!(members, ["early", "inside"]);
     }
 }

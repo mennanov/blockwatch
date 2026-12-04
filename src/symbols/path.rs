@@ -77,15 +77,6 @@ impl SymbolPath {
         &self.segments
     }
 
-    /// Returns this path with its segment at `index` replaced by `segment`.
-    ///
-    /// # Panics
-    /// Panics if the path has no segment at `index`.
-    pub(super) fn with_segment(mut self, index: usize, segment: Segment) -> Self {
-        self.segments[index] = segment;
-        self
-    }
-
     /// Returns the first `len` segments of this path.
     ///
     /// # Panics
@@ -114,6 +105,7 @@ impl SymbolPath {
     /// # Panics
     /// Panics if `segments` is empty. A rooted path has at least one segment: `/` is the path of
     /// the empty name.
+    #[cfg(test)]
     pub(crate) fn from_segments(segments: Vec<String>) -> Self {
         assert!(
             !segments.is_empty(),

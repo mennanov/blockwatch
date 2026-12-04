@@ -118,7 +118,7 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     }
 
     /// Adds the symbol of `element`, an element without child elements, named `name` under
-    /// `parent`, and returns its [`NodeId`] (a phantom scope if its text could not be decoded).
+    /// `parent`, and returns its [`NodeId`] (an unreadable node if its text can't be decoded).
     fn add_text_symbol(
         &mut self,
         parent: NodeId,
@@ -137,7 +137,6 @@ impl<'s, 'tree> Walk<'s, 'tree> {
                     - written.trim_start_matches(WHITE_SPACE).len();
                 let length = written.trim_matches(WHITE_SPACE).len();
                 self.add_value_symbol(parent, name, element, content, text, start..start + length)
-                    .unwrap_or_else(|| self.builder.add_scope(parent, name))
             }
             // Nothing is written between the tags, so the value is the point where the start tag
             // ends: right after `<a/>`, or between the tags of `<a></a>`.
@@ -186,8 +185,8 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     }
 
     /// Adds the symbol of `written` named `segment` under `parent`, with `text` as its value,
-    /// written at `range` inside `value`. When `text` is an error, marks the path unreadable and
-    /// returns `None`.
+    /// written at `range` inside `value`, and returns its [`NodeId`]. When `text` is an error, adds
+    /// an unreadable node instead.
     fn add_value_symbol(
         &mut self,
         parent: NodeId,
@@ -196,24 +195,23 @@ impl<'s, 'tree> Walk<'s, 'tree> {
         value: Node,
         text: anyhow::Result<String>,
         range: Range<usize>,
-    ) -> Option<NodeId> {
+    ) -> NodeId {
         match text {
             Ok(text) => {
                 let value = ScalarValue {
                     text,
                     byte_range: range,
                 };
-                Some(self.builder.add_symbol(
+                self.builder.add_symbol(
                     parent,
                     segment,
                     Symbol::new(written.byte_range(), Some(value)),
-                ))
+                )
             }
             Err(error) => {
                 let reason =
                     undecodable_reason(position(&value, self.source), &format!("{error:#}"));
-                self.builder.add_unreadable(parent, segment, reason);
-                None
+                self.builder.add_unreadable(parent, segment, reason)
             }
         }
     }

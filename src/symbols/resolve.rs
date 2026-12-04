@@ -95,31 +95,26 @@ impl Symbols {
     /// filter as written.
     ///
     /// # Errors
-    /// Returns [`ResolveError::Unreadable`] when `path` is an unreadable path, or one of its
-    /// segments is a word the parser skipped. So does a filter that leads to an unreadable path,
-    /// or whose key is unreadable in one of the children. Returns [`ResolveError::NotFound`] when
+    /// Returns [`ResolveError::Unreadable`] when `path` leads to an unreadable definition, or one
+    /// of its segments is a word the parser skipped. So does a filter whose key is unreadable in
+    /// one of the children. Returns [`ResolveError::NotFound`] when
     /// no symbol matches `path`, and [`ResolveError::AmbiguousSymbol`] when several symbols match
     /// `path`. Returns [`ResolveError::MissingParent`] when the path before a filter does not
     /// exist, [`ResolveError::UnmatchedFilter`] when a filter matches no child, and
     /// [`ResolveError::AmbiguousFilter`] when it matches several.
     pub(crate) fn resolve(&self, path: &SymbolPath) -> Result<&Symbol, ResolveError<'_>> {
-        let (node, _) = self.resolve_node(path)?;
-        Ok(node
+        Ok(self
+            .resolve_node(path)?
             .symbol()
             .expect("resolve_node returns a node with a defined symbol"))
     }
 
-    /// Resolves `path` to its single tree [`Node`] and concrete [`SymbolPath`] (with filters
-    /// replaced by the segments they matched).
-    pub(super) fn resolve_node(
-        &self,
-        path: &SymbolPath,
-    ) -> Result<(&Node, SymbolPath), ResolveError<'_>> {
-        if let Some(unreadable) = self.unreadable_reason(path) {
+    /// Resolves `path` to the one [`Node`] that holds its symbol, as [`Self::resolve`] does.
+    pub(super) fn resolve_node(&self, path: &SymbolPath) -> Result<&Node, ResolveError<'_>> {
+        if let Some(unreadable) = self.skipped_reason(path) {
             return Err(ResolveError::Unreadable(unreadable));
         }
 
-        let mut resolved = path.clone();
         let mut frontier: Vec<&Node> = vec![self.root()];
         let mut last_filter: Option<(usize, Vec<&Node>)> = None;
 
@@ -132,12 +127,6 @@ impl Symbols {
                         .collect();
                 }
                 Segment::Filter(conditions) => {
-                    let parent_segments = &resolved.segments()[..index];
-                    if let Some(unreadable) =
-                        unreadable_child_key(self, parent_segments, conditions)
-                    {
-                        return Err(ResolveError::Unreadable(unreadable));
-                    }
                     // Report a missing parent before blaming the filter, so a typo earlier in the
                     // path does not point at the filter value.
                     if index > 0 && frontier.is_empty() {
@@ -145,7 +134,8 @@ impl Symbols {
                             path: path.prefix(index),
                         });
                     }
-                    let mut matches = matching_children(self, &frontier, conditions);
+                    let mut matches = matching_children(self, &frontier, conditions)
+                        .map_err(ResolveError::Unreadable)?;
                     match matches.as_mut_slice() {
                         [] => {
                             return Err(ResolveError::UnmatchedFilter {
@@ -153,9 +143,6 @@ impl Symbols {
                             });
                         }
                         [(_, parent, child)] => {
-                            let child_segment = child.segment().to_string();
-                            resolved =
-                                resolved.with_segment(index, Segment::Key(child_segment.clone()));
                             frontier = expand_matched_child(self, parent, child);
                             last_filter = Some((index, frontier.clone()));
                         }
@@ -172,9 +159,10 @@ impl Symbols {
             }
         }
 
-        // An unreadable item has no symbol in the tree, so a filter may have landed on its path.
-        if let Some(reason) = self.unreadable.get(&resolved) {
-            return Err(ResolveError::Unreadable(Unreadable { reason }));
+        // An unreadable definition has no symbol, so the path would resolve to another definition
+        // at it, or not be found.
+        if let Some(unreadable) = frontier.iter().find_map(|node| node.unreadable()) {
+            return Err(ResolveError::Unreadable(unreadable));
         }
 
         let defined: Vec<(&Node, &Symbol)> = frontier
@@ -185,7 +173,7 @@ impl Symbols {
             [] => Err(ResolveError::NotFound {
                 hints: path_hints(self, last_filter.as_ref(), path),
             }),
-            [(node, _)] => Ok((*node, resolved)),
+            [(node, _)] => Ok(*node),
             many => {
                 let mut candidates: Vec<&Symbol> = many.iter().map(|(_, sym)| *sym).collect();
                 candidates.sort_by_key(|sym| sym.start_byte());
@@ -200,124 +188,52 @@ impl Symbols {
     /// of them. Returns an empty list when no symbol matches `path`.
     ///
     /// # Errors
-    /// Returns [`Unreadable`] when `path` is unreadable, a segment of `path` is a word the parser
-    /// skipped, a filter compares an unreadable key, or a matched child leads to an unreadable
-    /// path.
+    /// Returns [`Unreadable`] when `path` leads to an unreadable definition, a segment of `path` is
+    /// a word the parser skipped, or a filter compares an unreadable key.
     pub(crate) fn resolve_all(&self, path: &SymbolPath) -> Result<Vec<&Symbol>, Unreadable<'_>> {
-        if let Some(unreadable) = self.unreadable_reason(path) {
+        if let Some(unreadable) = self.skipped_reason(path) {
             return Err(unreadable);
         }
 
-        // Each node the walk has reached, with the path to it, filters swapped for the segments
-        // they matched.
-        let mut branches: Vec<(&Node, Vec<Segment>)> = vec![(self.root(), Vec::new())];
+        let mut nodes: Vec<&Node> = vec![self.root()];
         for segment in path.segments() {
-            branches = match segment {
-                Segment::Key(name) => self.children_named(branches, name)?,
-                Segment::Filter(conditions) => self.matching_branches(branches, conditions)?,
+            nodes = match segment {
+                Segment::Key(name) => nodes
+                    .into_iter()
+                    .flat_map(|node| node.named(self, name))
+                    .collect(),
+                Segment::Filter(conditions) => {
+                    // Matched children with one name can expand to the same siblings.
+                    let mut seen = HashSet::new();
+                    matching_children(self, &nodes, conditions)?
+                        .into_iter()
+                        .flat_map(|(_, parent, child)| expand_matched_child(self, parent, child))
+                        .filter(|node| seen.insert(std::ptr::from_ref(*node)))
+                        .collect()
+                }
             };
-            if branches.is_empty() {
-                return Ok(Vec::new());
-            }
         }
-        // Distinct nodes hold distinct symbols.
-        let mut found: Vec<&Symbol> = branches
-            .into_iter()
-            .filter_map(|(node, _)| node.symbol())
-            .collect();
+        if let Some(unreadable) = nodes.iter().find_map(|node| node.unreadable()) {
+            return Err(unreadable);
+        }
+        let mut found: Vec<&Symbol> = nodes.into_iter().filter_map(Node::symbol).collect();
         found.sort_by_key(|symbol| symbol.start_byte());
         Ok(found)
     }
-
-    /// The children named `name` of each node in `branches`, each with the path to it.
-    ///
-    /// # Errors
-    /// Returns [`Unreadable`] when the path to such a child is unreadable.
-    fn children_named<'a>(
-        &'a self,
-        branches: Vec<(&'a Node, Vec<Segment>)>,
-        name: &str,
-    ) -> Result<Vec<(&'a Node, Vec<Segment>)>, Unreadable<'a>> {
-        let mut next = Vec::new();
-        let mut seen = HashSet::new();
-        for (node, mut prefix) in branches {
-            prefix.push(Segment::Key(name.to_string()));
-            self.ensure_readable(&prefix)?;
-            next.extend(
-                node.named(self, name)
-                    .filter(|child| seen.insert(std::ptr::from_ref(*child)))
-                    .map(|child| (child, prefix.clone())),
-            );
-        }
-        Ok(next)
-    }
-
-    /// The children of each node in `branches` that match every one of `conditions`, each with
-    /// the path to it.
-    ///
-    /// # Errors
-    /// Returns [`Unreadable`] when a condition compares an unreadable key, or the path to a
-    /// matched child is unreadable.
-    fn matching_branches<'a>(
-        &'a self,
-        branches: Vec<(&'a Node, Vec<Segment>)>,
-        conditions: &[FilterCondition],
-    ) -> Result<Vec<(&'a Node, Vec<Segment>)>, Unreadable<'a>> {
-        let mut next = Vec::new();
-        let mut seen = HashSet::new();
-        for (parent, prefix) in branches {
-            if let Some(unreadable) = unreadable_child_key(self, &prefix, conditions) {
-                return Err(unreadable);
-            }
-            let matched = parent
-                .children(self)
-                .filter(|child| child_matches_all(self, child, conditions).is_some());
-            for child in matched {
-                let child_prefix = [
-                    prefix.as_slice(),
-                    &[Segment::Key(child.segment().to_string())],
-                ]
-                .concat();
-                self.ensure_readable(&child_prefix)?;
-                next.extend(
-                    expand_matched_child(self, parent, child)
-                        .into_iter()
-                        .filter(|node| seen.insert(std::ptr::from_ref(*node)))
-                        .map(|node| (node, child_prefix.clone())),
-                );
-            }
-        }
-        Ok(next)
-    }
-
-    /// Fails when the path made of `segments` is unreadable.
-    ///
-    /// # Errors
-    /// Returns [`Unreadable`] with the reason of that path.
-    fn ensure_readable(&self, segments: &[Segment]) -> Result<(), Unreadable<'_>> {
-        if self.unreadable.is_empty() {
-            return Ok(());
-        }
-        let path = SymbolPath::from_parsed_segments(segments.to_vec());
-        match self.unreadable.get(&path) {
-            Some(reason) => Err(Unreadable { reason }),
-            None => Ok(()),
-        }
-    }
 }
 
-/// Expands `child` when it is an unattached phantom scope (such as a Swift `extension` over a
-/// type defined in `#if`/`#else` branches) so all siblings sharing `child`'s name under `parent`
-/// stay in scope.
+/// Expands `child` when it is a scope with no definition of its own (such as a Swift `extension`
+/// over a type defined in `#if`/`#else` branches) so all siblings sharing `child`'s name under
+/// `parent` stay in scope.
 fn expand_matched_child<'a>(
     symbols: &'a Symbols,
     parent: &'a Node,
     child: &'a Node,
 ) -> Vec<&'a Node> {
-    if child.symbol().is_none()
+    if child.is_scope()
         && parent
             .named(symbols, child.segment())
-            .any(|sibling| sibling.symbol().is_some())
+            .any(|sibling| !sibling.is_scope())
     {
         parent.named(symbols, child.segment()).collect()
     } else {
@@ -327,57 +243,69 @@ fn expand_matched_child<'a>(
 
 /// Every `(first_matched_key, parent, child)` across `parents` where `child` satisfies every
 /// condition in `conditions`.
+///
+/// # Errors
+/// Returns [`Unreadable`] when a node on the way to a key that a condition compares is unreadable
+/// in any child, matched or not.
 fn matching_children<'a>(
     symbols: &'a Symbols,
     parents: &[&'a Node],
     conditions: &[FilterCondition],
-) -> Vec<(&'a Symbol, &'a Node, &'a Node)> {
+) -> Result<Vec<(&'a Symbol, &'a Node, &'a Node)>, Unreadable<'a>> {
     let mut matched = Vec::new();
     for &parent in parents {
         for child in parent.children(symbols) {
-            if let Some(first_key) = child_matches_all(symbols, child, conditions) {
+            if let Some(first_key) = child_matches_all(symbols, child, conditions)? {
                 matched.push((first_key, parent, child));
             }
         }
     }
-    matched
+    Ok(matched)
 }
 
-/// Returns the first matched key [`Symbol`] for the first condition in `conditions` when `child`
-/// satisfies every condition in `conditions`.
+/// The first key of `child` that matches the first of `conditions`, when `child` matches every
+/// one of them.
+///
+/// # Errors
+/// Returns [`Unreadable`] when a node on the way to a key that a condition compares is unreadable.
 fn child_matches_all<'a>(
     symbols: &'a Symbols,
     child: &'a Node,
     conditions: &[FilterCondition],
-) -> Option<&'a Symbol> {
-    let first = conditions
-        .first()
-        .expect("a filter has at least one condition");
-    let first_key = first_matching_key(symbols, child, first)?;
-    conditions[1..]
+) -> Result<Option<&'a Symbol>, Unreadable<'a>> {
+    // An unreadable node has no symbol, so it could hold the value that a condition looks for.
+    // So every condition is checked, even after one does not match.
+    let keys = conditions
         .iter()
-        .all(|condition| first_matching_key(symbols, child, condition).is_some())
-        .then_some(first_key)
+        .map(|condition| first_matching_key(symbols, child, condition))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(keys
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .map(|keys| *keys.first().expect("a filter has at least one condition")))
 }
 
 /// Earliest [`Symbol`] inside `child` at `condition.key_path` whose scalar value equals
 /// `condition.value`.
+///
+/// # Errors
+/// Returns [`Unreadable`] when a node on the way to the key is unreadable.
 fn first_matching_key<'a>(
     symbols: &'a Symbols,
     child: &'a Node,
     condition: &FilterCondition,
-) -> Option<&'a Symbol> {
+) -> Result<Option<&'a Symbol>, Unreadable<'a>> {
     let mut frontier = vec![child];
     for step in &condition.key_path {
         frontier = frontier
             .into_iter()
             .flat_map(|node| node.named(symbols, step))
             .collect();
-        if frontier.is_empty() {
-            return None;
+        if let Some(unreadable) = frontier.iter().find_map(|node| node.unreadable()) {
+            return Err(unreadable);
         }
     }
-    frontier
+    Ok(frontier
         .into_iter()
         .filter_map(Node::symbol)
         .filter(|sym| {
@@ -385,55 +313,7 @@ fn first_matching_key<'a>(
                 .as_ref()
                 .is_some_and(|held| held.text == condition.value)
         })
-        .min_by_key(|sym| sym.start_byte())
-}
-
-/// Why a child of `parent` has an unreadable path at or above any condition's `key_path`, if any.
-fn unreadable_child_key<'a>(
-    symbols: &'a Symbols,
-    parent: &[Segment],
-    conditions: &[FilterCondition],
-) -> Option<Unreadable<'a>> {
-    if symbols.unreadable.is_empty() {
-        return None;
-    }
-    // An unreadable path has no symbol, so the child it belongs to can't be told apart. Its
-    // key could hold a condition's value too.
-    conditions.iter().find_map(|condition| {
-        symbols
-            .unreadable
-            .iter()
-            .find(|(unreadable, _)| {
-                is_unreadable_child_key(unreadable, parent, &condition.key_path)
-            })
-            .map(|(_, reason)| Unreadable { reason })
-    })
-}
-
-/// Whether `path` is at or above `key_path` inside a child of `parent`, such as
-/// `/items/0/metadata` or `/items/0/metadata/name` for `parent` `/items` and `key_path`
-/// `["metadata", "name"]`.
-fn is_unreadable_child_key(path: &SymbolPath, parent: &[Segment], key_path: &[String]) -> bool {
-    let segments = path.segments();
-    let Some(rest) = segments.get(parent.len() + 1..) else {
-        return false;
-    };
-    !rest.is_empty()
-        && rest.len() <= key_path.len()
-        && segments.starts_with(parent)
-        && segments_match_keys(rest, key_path)
-}
-
-/// Whether every segment of `segments` is `Segment::Key` matching the corresponding entry in
-/// `keys`.
-fn segments_match_keys(segments: &[Segment], keys: &[String]) -> bool {
-    segments
-        .iter()
-        .zip(keys)
-        .all(|(segment, expected)| match segment {
-            Segment::Key(name) => name == expected,
-            Segment::Filter(_) => false,
-        })
+        .min_by_key(|sym| sym.start_byte()))
 }
 
 /// The paths to suggest when no symbol matches `path`. The most alike come first.
@@ -510,12 +390,12 @@ mod resolve_tests {
     }
 
     fn symbols_from(specs: impl IntoIterator<Item = Spec>) -> Symbols {
-        symbols_from_specs(specs, HashMap::new(), HashMap::new(), false)
+        symbols_from_specs(specs, [], HashMap::new(), false)
     }
 
-    fn symbols_with_unreadable_map(
+    fn symbols_with_unreadable(
         specs: impl IntoIterator<Item = Spec>,
-        unreadable: HashMap<SymbolPath, String>,
+        unreadable: impl IntoIterator<Item = (Spec, &'static str)>,
     ) -> Symbols {
         symbols_from_specs(specs, unreadable, HashMap::new(), false)
     }
@@ -608,7 +488,7 @@ mod resolve_tests {
         ];
         let symbols = symbols_from_specs(
             named.clone(),
-            HashMap::from([(path("/a/c"), "syntax error in c".to_string())]),
+            [(symbol("/a/c", 2), "syntax error in c")],
             HashMap::from([("b".to_string(), "syntax error near b".to_string())]),
             false,
         );
@@ -629,6 +509,17 @@ mod resolve_tests {
         let (symbols, [a, ..]) = symbols_with_unreadable_names();
 
         assert_eq!(symbols.resolve(&path("/a")), Ok(&a.symbol));
+    }
+
+    #[test]
+    fn path_under_an_unreadable_path_resolves() {
+        let member = symbol("/a/b", 1);
+        let symbols = symbols_with_unreadable(
+            [member.clone()],
+            [(element("/a", 0..10), "syntax error in a")],
+        );
+
+        assert_eq!(symbols.resolve(&path("/a/b")), Ok(&member.symbol));
     }
 
     #[test]
@@ -1222,8 +1113,7 @@ mod resolve_tests {
             .flat_map(ItemAtOnePath::specs)
             .filter(|spec| spec.symbol != unreadable.symbol || spec.path != unreadable.path)
             .collect::<Vec<Spec>>();
-        let reason = "can't decode".to_string();
-        symbols_with_unreadable_map(specs, HashMap::from([(unreadable.path.clone(), reason)]))
+        symbols_with_unreadable(specs, [(unreadable.clone(), "can't decode")])
     }
 
     #[test]
@@ -1255,6 +1145,50 @@ mod resolve_tests {
     }
 
     #[test]
+    fn filter_then_a_key_unreadable_only_in_another_item_resolves() {
+        let (_, items) = items_at_one_path(["red", "blue"]);
+        let [red, blue] = &items;
+        let symbols = with_unreadable(&items, &red.content);
+
+        assert_eq!(
+            symbols.resolve(&path("/items/~[name=blue]/content")),
+            Ok(&blue.content.symbol)
+        );
+    }
+
+    #[test]
+    fn filter_that_picks_an_unreadable_item_then_its_readable_key_resolves() {
+        let (_, items) = items_at_one_path(["red", "blue"]);
+        let [red, _blue] = &items;
+        let symbols = with_unreadable(&items, &red.element);
+
+        assert_eq!(
+            symbols.resolve(&path("/items/~[name=red]/content")),
+            Ok(&red.content.symbol)
+        );
+    }
+
+    #[test]
+    fn filter_that_picks_an_extension_of_unreadable_definitions_returns_their_reason() {
+        // A type defined twice, such as in two branches of an `#if`, and a Swift extension of it
+        // outside both copies.
+        let symbols = symbols_with_unreadable(
+            [scalar("/Config/name", 30, "blue")],
+            [
+                (element("/Config", 0..10), "syntax error in Config"),
+                (element("/Config", 10..20), "syntax error in Config"),
+            ],
+        );
+
+        assert_eq!(
+            symbols.resolve(&path("/~[name=blue]")),
+            Err(ResolveError::Unreadable(Unreadable {
+                reason: "syntax error in Config"
+            }))
+        );
+    }
+
+    #[test]
     fn filter_over_items_with_an_unreadable_key_returns_its_reason() {
         let (_, items) = items_at_one_path(["red", "red"]);
         let [first, _second] = &items;
@@ -1277,12 +1211,12 @@ mod resolve_tests {
             "/items/item/content/name",
             "/items/name",
         ]
-        .map(|unreadable| (path(unreadable), "can't decode".to_string()));
+        .map(|unreadable| (symbol(unreadable, 2), "can't decode"));
         let specs = items
             .iter()
             .flat_map(ItemAtOnePath::specs)
             .collect::<Vec<Spec>>();
-        let symbols = symbols_with_unreadable_map(specs, HashMap::from(unreadable));
+        let symbols = symbols_with_unreadable(specs, unreadable);
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=blue]/content")),
@@ -1533,6 +1467,48 @@ mod resolve_tests {
     }
 
     #[test]
+    fn resolve_all_under_an_unreadable_path_returns_the_symbols_there() {
+        let member = symbol("/a/b", 1);
+        let symbols = symbols_with_unreadable(
+            [member.clone()],
+            [(element("/a", 0..10), "syntax error in a")],
+        );
+
+        assert_eq!(symbols.resolve_all(&path("/a/b")), Ok(vec![&member.symbol]));
+    }
+
+    #[test]
+    fn resolve_all_with_a_key_unreadable_only_in_another_item_returns_the_picked_item_symbol() {
+        let (_, items) = items_at_one_path(["red", "blue"]);
+        let [red, blue] = &items;
+        let symbols = with_unreadable(&items, &red.content);
+
+        assert_eq!(
+            symbols.resolve_all(&path("/items/~[name=blue]/content")),
+            Ok(vec![&blue.content.symbol])
+        );
+    }
+
+    #[test]
+    fn resolve_all_with_a_filter_that_matches_a_type_and_its_extension_returns_each_symbol_once() {
+        // A type defined twice, such as in two branches of an `#if`, and a Swift extension of it
+        // outside both copies. The filter matches the first copy and the extension.
+        let first = element("/Config", 0..10);
+        let second = element("/Config", 10..20);
+        let symbols = symbols_from([
+            first.clone(),
+            scalar("/Config/name", 1, "blue"),
+            second.clone(),
+            scalar("/Config/name", 30, "blue"),
+        ]);
+
+        assert_eq!(
+            symbols.resolve_all(&path("/~[name=blue]")),
+            Ok(vec![&first.symbol, &second.symbol])
+        );
+    }
+
+    #[test]
     fn nested_filter_key_returns_the_symbol_under_the_matching_child() {
         let api_spec = symbol("/items/1/spec/replicas", 5);
         let web_kind = symbol("/items/1/kind", 6);
@@ -1682,10 +1658,8 @@ mod resolve_tests {
         ];
 
         for blocking in ["/items/0/metadata/name", "/items/0/metadata"] {
-            let symbols = symbols_with_unreadable_map(
-                base.clone(),
-                HashMap::from([(path(blocking), "can't decode".to_string())]),
-            );
+            let symbols =
+                symbols_with_unreadable(base.clone(), [(symbol(blocking, 1), "can't decode")]);
             assert_eq!(
                 symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
                 Err(ResolveError::Unreadable(Unreadable {
@@ -1702,8 +1676,8 @@ mod resolve_tests {
             "/items/metadata",
             "/items/metadata/name",
         ]
-        .map(|unreadable| (path(unreadable), "can't decode".to_string()));
-        let symbols = symbols_with_unreadable_map(base, HashMap::from(unrelated));
+        .map(|unreadable| (symbol(unreadable, 1), "can't decode"));
+        let symbols = symbols_with_unreadable(base, unrelated);
         assert_eq!(
             symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
             Ok(&blue_spec.symbol)
@@ -1937,10 +1911,8 @@ mod resolve_tests {
         ];
 
         for blocking in ["/items/0/metadata/name", "/items/0/metadata"] {
-            let symbols = symbols_with_unreadable_map(
-                base.clone(),
-                HashMap::from([(path(blocking), "can't decode".to_string())]),
-            );
+            let symbols =
+                symbols_with_unreadable(base.clone(), [(symbol(blocking, 1), "can't decode")]);
             assert_eq!(
                 symbols.resolve(&path("/items/~[kind=Rollout][metadata/name=api]/spec")),
                 Err(ResolveError::Unreadable(Unreadable {

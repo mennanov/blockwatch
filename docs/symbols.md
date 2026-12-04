@@ -123,8 +123,9 @@ services:
   example, two `ingress` blocks in an HCL resource share a path.
   `#/resource/aws_security_group/web/~[from_port=443]/to_port` is the `to_port` of the block whose `from_port` is
   `443`.
-- **A filter that reaches an unreadable path stops the run**, as that path does. An unreadable path at or above any
-  condition's key in a child, such as one with a syntax error, also stops the filter because that item could match too.
+- **A filter that reaches an unreadable path stops the run**, as that path does. An unreadable path in an item that the
+  filter didn't pick doesn't. But an unreadable path at or above any condition's key in a child, such as one with a
+  syntax error, stops the filter because that item could match too.
 - **The value starts after the first `=` and ends at the closing `]`,** so `=` and a lone `]` work as written
   (`~[k=a=b]c]`). Write `%5D` for a literal `]` before `[` (so `][` does not start another condition), and `%3D` for a
   literal `=` inside a key. Escape each key segment and value like any key: `/` as `~1` (in both key segments and

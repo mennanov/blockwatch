@@ -215,14 +215,11 @@ fn add_definitions(
                     segment,
                     Symbol::new(definition.range.clone(), value.clone()),
                 ),
+                // The members of a definition with a problem can still be read, so they go under
+                // its node.
                 Err(problem) => {
-                    builder.add_unreadable(
-                        parent,
-                        segment.as_ref(),
-                        problem.reason(&segment, source),
-                    );
-                    // The members of a definition with a problem can still be read.
-                    builder.add_scope(parent, segment)
+                    let reason = problem.reason(&segment, source);
+                    builder.add_unreadable(parent, segment, reason)
                 }
             };
             nodes.insert((parent, name.id()), id);
@@ -956,14 +953,6 @@ mod tests {
         Ok(Some(text[1..text.len() - 1].to_string()))
     }
 
-    /// The unreadable paths, with their reasons.
-    fn unreadable(entries: &[(&str, String)]) -> anyhow::Result<HashMap<SymbolPath, String>> {
-        entries
-            .iter()
-            .map(|(path, reason)| Ok((SymbolPath::parse(path)?, reason.clone())))
-            .collect()
-    }
-
     /// The words the parser skipped, with their reasons.
     fn skipped(entries: &[(&str, String)]) -> HashMap<String, String> {
         entries
@@ -1059,8 +1048,8 @@ C = 3
             ]
         );
         assert_eq!(
-            symbols.unreadable,
-            unreadable(&[("/X", syntax_error(2, 3, "X"))])?
+            test_utils::unresolved(&symbols, source, "/X")?,
+            syntax_error(2, 3, "X")
         );
         assert_eq!(symbols.skipped, skipped(&[("B", syntax_error(2, 3, "B"))]));
         Ok(())
@@ -1081,8 +1070,8 @@ Y = 2
             vec![symbol("/Y", "Y = 2", Some("2"))]
         );
         assert_eq!(
-            symbols.unreadable,
-            unreadable(&[("/f", syntax_error(1, 7, "f"))])?
+            test_utils::unresolved(&symbols, source, "/f")?,
+            syntax_error(1, 7, "f")
         );
         assert_eq!(symbols.skipped, skipped(&[]));
         Ok(())
@@ -1121,7 +1110,7 @@ print(AB A_1 Aé A1 1A x)
         let mut names: Vec<&str> = symbols.skipped.keys().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(names, vec!["A1", "AB", "A_1", "Aé"]);
-        assert_eq!(symbols.unreadable, unreadable(&[])?);
+        assert!(symbols.resolve(&SymbolPath::parse("/A")?).is_ok());
         Ok(())
     }
 
@@ -1138,11 +1127,8 @@ B = "plain"
             vec![symbol("/B", r#"B = "plain""#, Some("plain"))]
         );
         assert_eq!(
-            symbols.unreadable,
-            unreadable(&[(
-                "/A",
-                decode_error(1, 5, r"`\N{...}` needs the Unicode name table")
-            )])?
+            test_utils::unresolved(&symbols, source, "/A")?,
+            decode_error(1, 5, r"`\N{...}` needs the Unicode name table")
         );
         Ok(())
     }
@@ -1238,11 +1224,12 @@ class B:
             ]
         );
         assert_eq!(
-            symbols.unreadable,
-            unreadable(&[
-                ("/A", syntax_error(2, 13, "A")),
-                ("/A/X", syntax_error(2, 13, "X")),
-            ])?
+            test_utils::unresolved(&symbols, source, "/A")?,
+            syntax_error(2, 13, "A")
+        );
+        assert_eq!(
+            test_utils::unresolved(&symbols, source, "/A/X")?,
+            syntax_error(2, 13, "X")
         );
         Ok(())
     }

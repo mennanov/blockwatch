@@ -88,7 +88,16 @@ impl Symbols {
     ) -> Result<Vec<LeafPath>, LeafPathsError<'_>> {
         match root {
             SymbolRoot::File => {
-                if let Some(unreadable) = self.first_unreadable_in_file() {
+                // The text that the parser skipped could define a name that no node has, so the
+                // leaf paths could miss it.
+                let skipped = || {
+                    self.skipped
+                        .iter()
+                        .min_by_key(|(name, _)| *name)
+                        .map(|(_, reason)| Unreadable { reason })
+                };
+                if let Some(unreadable) = self.first_unreadable_under(self.root()).or_else(skipped)
+                {
                     return Err(LeafPathsError::Unreadable(unreadable));
                 }
                 if self.root().is_sequence() {
@@ -98,7 +107,7 @@ impl Symbols {
             }
             SymbolRoot::Symbol(root_path) => {
                 let target = self.resolve_container_node(root_path)?;
-                if let Some(unreadable) = self.first_skipped_under(target) {
+                if let Some(unreadable) = self.first_unreadable_under(target) {
                     return Err(LeafPathsError::Unreadable(unreadable));
                 }
                 if !target.has_children() && target.symbol().is_some_and(|sym| sym.value.is_some())
@@ -110,10 +119,10 @@ impl Symbols {
         }
     }
 
-    /// Resolves `root_path` to a non-list node whose subtree has no unreadable paths.
+    /// Resolves `root_path` to a node that is not a list.
     fn resolve_container_node(&self, root_path: &SymbolPath) -> Result<&Node, LeafPathsError<'_>> {
-        let (node, resolved_path) = match self.resolve_node(root_path) {
-            Ok(resolved) => resolved,
+        let node = match self.resolve_node(root_path) {
+            Ok(node) => node,
             Err(ResolveError::Unreadable(unreadable)) => {
                 return Err(LeafPathsError::Unreadable(unreadable));
             }
@@ -125,50 +134,24 @@ impl Symbols {
                 | ResolveError::AmbiguousFilter { .. }),
             ) => return Err(LeafPathsError::Resolve(error)),
         };
-        if let Some(unreadable) = self.first_unreadable_under(&resolved_path) {
-            return Err(LeafPathsError::Unreadable(unreadable));
-        }
         if node.is_sequence() {
             return Err(LeafPathsError::TargetIsSequence);
         }
         Ok(node)
     }
 
-    /// The first unreadable entry or skipped word in the file, ordered deterministically by name.
-    fn first_unreadable_in_file(&self) -> Option<Unreadable<'_>> {
-        self.unreadable
-            .iter()
-            .min_by_key(|(path, _)| *path)
-            .map(|(_, reason)| Unreadable { reason })
-            .or_else(|| {
-                self.skipped
-                    .iter()
-                    .min_by_key(|(name, _)| *name)
-                    .map(|(_, reason)| Unreadable { reason })
-            })
-    }
-
-    /// The first unreadable entry at or under `root`, ordered deterministically by path.
-    fn first_unreadable_under(&self, root: &SymbolPath) -> Option<Unreadable<'_>> {
-        if self.unreadable.is_empty() {
-            return None;
-        }
-        self.unreadable
-            .iter()
-            .filter(|(path, _)| path.segments().starts_with(root.segments()))
-            .min_by_key(|(path, _)| *path)
-            .map(|(_, reason)| Unreadable { reason })
-    }
-
-    /// The first skipped word in any descendant segment under `root`, in tree pre-order.
-    fn first_skipped_under(&self, root: &Node) -> Option<Unreadable<'_>> {
-        if self.skipped.is_empty() {
-            return None;
-        }
+    /// The first node under `root`, in tree pre-order, that is unreadable or whose segment is a
+    /// word the parser skipped, as the reason to report.
+    fn first_unreadable_under<'a>(&'a self, root: &'a Node) -> Option<Unreadable<'a>> {
         let mut stack: Vec<&Node> = root.children(self).rev().collect();
         while let Some(node) = stack.pop() {
-            if let Some(reason) = self.skipped.get(node.segment()) {
-                return Some(Unreadable { reason });
+            let skipped = || {
+                self.skipped
+                    .get(node.segment())
+                    .map(|reason| Unreadable { reason })
+            };
+            if let Some(unreadable) = node.unreadable().or_else(skipped) {
+                return Some(unreadable);
             }
             stack.extend(node.children(self).rev());
         }
@@ -226,7 +209,7 @@ mod tests {
     }
 
     fn symbols_from(specs: impl IntoIterator<Item = Spec>) -> Symbols {
-        symbols_from_specs(specs, HashMap::new(), HashMap::new(), false)
+        symbols_from_specs(specs, [], HashMap::new(), false)
     }
 
     fn container(path: SymbolPath, start: usize) -> Spec {
@@ -349,7 +332,7 @@ mod tests {
 
     #[test]
     fn root_sequence_leaf_paths_returns_root_is_sequence() {
-        let empty_list = symbols_from_specs([], HashMap::new(), HashMap::new(), true);
+        let empty_list = symbols_from_specs([], [], HashMap::new(), true);
         assert_eq!(
             empty_list.leaf_paths(SymbolRoot::File),
             Err(LeafPathsError::RootIsSequence)
@@ -359,8 +342,7 @@ mod tests {
             "file root is a list and has no nested paths"
         );
 
-        let non_empty_list =
-            symbols_from_specs([scalar("/0", 1, "a")], HashMap::new(), HashMap::new(), true);
+        let non_empty_list = symbols_from_specs([scalar("/0", 1, "a")], [], HashMap::new(), true);
         assert_eq!(
             non_empty_list.leaf_paths(SymbolRoot::File),
             Err(LeafPathsError::RootIsSequence)
@@ -546,7 +528,7 @@ mod tests {
                 container(path("/b"), 20),
                 scalar("/b/ok", 25, "2"),
             ],
-            HashMap::from([(path("/a/bad"), "syntax error in a/bad".to_string())]),
+            [(container(path("/a/bad"), 6), "syntax error in a/bad")],
             HashMap::new(),
             false,
         );
@@ -574,7 +556,7 @@ mod tests {
                 container(path("/b"), 20),
                 scalar("/b/ok", 25, "2"),
             ],
-            HashMap::from([(path("/a/bad"), "syntax error in a/bad".to_string())]),
+            [(container(path("/a/bad"), 6), "syntax error in a/bad")],
             HashMap::new(),
             false,
         );
@@ -582,6 +564,46 @@ mod tests {
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::Symbol(&path("/b"))).unwrap()),
             vec!["/ok"]
+        );
+    }
+
+    #[test]
+    fn unreadable_symbol_in_another_item_at_the_same_path_leaf_paths_succeeds() {
+        let symbols = symbols_from_specs(
+            [
+                element("/items/item", 0..10),
+                scalar("/items/item/name", 1, "red"),
+                element("/items/item", 10..20),
+                scalar("/items/item/name", 11, "blue"),
+                scalar("/items/item/ok", 12, "1"),
+            ],
+            [(scalar("/items/item/bad", 2, "1"), "syntax error in bad")],
+            HashMap::new(),
+            false,
+        );
+
+        assert_eq!(
+            leaf_strings(
+                symbols
+                    .leaf_paths(SymbolRoot::Symbol(&path("/items/~[name=blue]")))
+                    .unwrap()
+            ),
+            vec!["/name", "/ok"]
+        );
+    }
+
+    #[test]
+    fn list_target_with_an_unreadable_item_leaf_paths_returns_target_is_sequence() {
+        let symbols = symbols_from_specs(
+            [sequence("/items", 0), scalar("/items/0", 1, "a")],
+            [(scalar("/items/1", 2, "b"), "syntax error in b")],
+            HashMap::new(),
+            false,
+        );
+
+        assert_eq!(
+            symbols.leaf_paths(SymbolRoot::Symbol(&path("/items"))),
+            Err(LeafPathsError::TargetIsSequence)
         );
     }
 
@@ -594,7 +616,7 @@ mod tests {
                 container(path("/b"), 20),
                 scalar("/b/ok", 25, "2"),
             ],
-            HashMap::new(),
+            [],
             HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
             false,
         );
@@ -622,7 +644,7 @@ mod tests {
                 container(path("/b"), 20),
                 scalar("/b/ok", 25, "2"),
             ],
-            HashMap::new(),
+            [],
             HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
             false,
         );

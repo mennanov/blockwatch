@@ -35,6 +35,12 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
   such as `#/test`, so editing that comment no longer counts as a change to the rule.
 - A Makefile line that make stops on, such as `a b = 6` or `= 7`, no longer gives targets such as `#/a` or `#/7`.
 
+### Fixed
+
+- A path through a filter no longer stops the run when a key that blockwatch can't read is in another item at the same
+  path. For example, `items.xml#/items/~[name=blue]/content` now resolves when only the `red` item's `content` holds
+  an entity that XML doesn't define. A key that the filter compares still stops the run when any item can't read it.
+
 ## [0.22.0] - 2026-11-26
 
 ### Added
