@@ -213,11 +213,32 @@ fn extract_leaves(candidates: &[&Symbol], root_depth: usize) -> Vec<LeafPath> {
     if candidates.is_empty() {
         return Vec::new();
     }
-    let kept = prune_under_sequences(candidates);
-    let has_child = container_has_child(&kept, root_depth);
-    kept.iter()
+    let mut by_path: HashMap<&[Segment], Siblings<'_>> = HashMap::with_capacity(candidates.len());
+    let mut seq_depths = BTreeSet::new();
+    for (index, &symbol) in candidates.iter().enumerate() {
+        let segments = symbol.path.segments();
+        if symbol.is_sequence {
+            seq_depths.insert(segments.len());
+        }
+        by_path
+            .entry(segments)
+            .and_modify(|siblings| siblings.push(symbol, index))
+            .or_insert(Siblings::One(symbol, index));
+    }
+
+    let mut not_leaf = vec![false; candidates.len()];
+    for (index, &symbol) in candidates.iter().enumerate() {
+        if !seq_depths.is_empty() && is_under_sequence(symbol, candidates, &by_path, &seq_depths) {
+            not_leaf[index] = true;
+            continue;
+        }
+        mark_ancestors(symbol, root_depth, &by_path, &mut not_leaf);
+    }
+
+    candidates
+        .iter()
         .enumerate()
-        .filter(|(index, _)| !has_child[*index])
+        .filter(|(index, _)| !not_leaf[*index])
         .map(|(_, symbol)| LeafPath {
             path: symbol.path.suffix(root_depth),
             start_byte: symbol_start(symbol),
@@ -236,12 +257,12 @@ fn symbol_start(symbol: &Symbol) -> usize {
 
 /// Byte spans of symbols that share a path, fast-pathed with binary search when disjoint and in
 /// document order, with a linear scan fallback otherwise.
-struct SiblingSpans<T> {
-    spans: Vec<(Range<usize>, T)>,
+struct SiblingSpans {
+    spans: Vec<(Range<usize>, usize)>,
     disjoint_sorted: bool,
 }
 
-impl<T: Copy> SiblingSpans<T> {
+impl SiblingSpans {
     fn new() -> Self {
         Self {
             spans: Vec::new(),
@@ -249,34 +270,19 @@ impl<T: Copy> SiblingSpans<T> {
         }
     }
 
-    fn push(&mut self, symbol: &Symbol, payload: T) {
+    fn push(&mut self, symbol: &Symbol, index: usize) {
         for range in &symbol.def_byte_ranges {
             if let Some((prev, _)) = self.spans.last()
                 && prev.end > range.start
             {
                 self.disjoint_sorted = false;
             }
-            self.spans.push((range.clone(), payload));
+            self.spans.push((range.clone(), index));
         }
     }
 
-    fn contains(&self, start: usize) -> bool {
-        if self.disjoint_sorted {
-            let pos = self
-                .spans
-                .partition_point(|(range, _)| range.start <= start);
-            pos.checked_sub(1)
-                .is_some_and(|index| self.spans[index].0.contains(&start))
-        } else {
-            self.spans.iter().any(|(range, _)| range.contains(&start))
-        }
-    }
-}
-
-impl SiblingSpans<usize> {
-    /// Marks every sibling span containing `start` as having a child, returning whether any
-    /// matched.
-    fn mark_enclosing(&self, start: usize, has_child: &mut [bool]) -> bool {
+    /// Calls `visit` with the candidate index of every span containing `start`.
+    fn for_each_enclosing(&self, start: usize, mut visit: impl FnMut(usize)) {
         if self.disjoint_sorted {
             let pos = self
                 .spans
@@ -284,99 +290,70 @@ impl SiblingSpans<usize> {
             if let Some(index) = pos.checked_sub(1) {
                 let (range, anc_index) = &self.spans[index];
                 if range.contains(&start) {
-                    has_child[*anc_index] = true;
-                    return true;
+                    visit(*anc_index);
                 }
             }
-            return false;
+            return;
         }
-        let mut matched = false;
         for (range, anc_index) in &self.spans {
             if range.contains(&start) {
-                has_child[*anc_index] = true;
-                matched = true;
+                visit(*anc_index);
             }
         }
-        matched
     }
 }
 
 /// All symbols at one path: a single symbol (tracked directly without allocation) or multiple
 /// siblings indexed by their byte spans.
-enum Siblings<'a, T> {
-    One(&'a Symbol, T),
-    Many(SiblingSpans<T>),
+enum Siblings<'a> {
+    One(&'a Symbol, usize),
+    Many(SiblingSpans),
 }
 
-impl<'a, T: Copy> Siblings<'a, T> {
-    fn push(&mut self, symbol: &'a Symbol, payload: T) {
+impl<'a> Siblings<'a> {
+    fn push(&mut self, symbol: &'a Symbol, index: usize) {
         match self {
-            Self::One(first_sym, first_val) => {
+            Self::One(first_sym, first_index) => {
                 let mut spans = SiblingSpans::new();
-                spans.push(first_sym, *first_val);
-                spans.push(symbol, payload);
+                spans.push(first_sym, *first_index);
+                spans.push(symbol, index);
                 *self = Self::Many(spans);
             }
-            Self::Many(spans) => spans.push(symbol, payload),
+            Self::Many(spans) => spans.push(symbol, index),
         }
     }
 }
 
-/// Drops symbols nested under any list/array ancestor while keeping the list symbol itself.
-fn prune_under_sequences<'a>(candidates: &[&'a Symbol]) -> Vec<&'a Symbol> {
-    if !candidates.iter().any(|symbol| symbol.is_sequence) {
-        return candidates.to_vec();
-    }
-    let mut path_counts: HashMap<&[Segment], usize> = HashMap::new();
-    let mut sequences_by_path: HashMap<&[Segment], SiblingSpans<()>> = HashMap::new();
-    let mut seq_depths = BTreeSet::new();
-    for &symbol in candidates {
-        let segments = symbol.path.segments();
-        *path_counts.entry(segments).or_insert(0) += 1;
-        if symbol.is_sequence {
-            seq_depths.insert(segments.len());
-            sequences_by_path
-                .entry(segments)
-                .or_insert_with(SiblingSpans::new)
-                .push(symbol, ());
-        }
-    }
-
-    candidates
+/// Whether `symbol` is nested under any sequence ancestor in `by_path`.
+fn is_under_sequence(
+    symbol: &Symbol,
+    candidates: &[&Symbol],
+    by_path: &HashMap<&[Segment], Siblings<'_>>,
+    seq_depths: &BTreeSet<usize>,
+) -> bool {
+    let start = symbol_start(symbol);
+    let segments = symbol.path.segments();
+    seq_depths
         .iter()
         .copied()
-        .filter(|symbol| {
-            let segments = symbol.path.segments();
-            let start = symbol_start(symbol);
-            !seq_depths
-                .iter()
-                .copied()
-                .take_while(|&len| len < segments.len())
-                .any(|len| {
-                    let prefix = &segments[..len];
-                    sequences_by_path
-                        .get(prefix)
-                        .is_some_and(|seqs| path_counts[prefix] == 1 || seqs.contains(start))
-                })
+        .take_while(|&len| len < segments.len())
+        .any(|len| {
+            let Some(ancestors) = by_path.get(&segments[..len]) else {
+                return false;
+            };
+            match ancestors {
+                Siblings::One(_, anc_index) => candidates[*anc_index].is_sequence,
+                Siblings::Many(spans) => {
+                    let mut under_sequence = false;
+                    spans.for_each_enclosing(start, |anc_index| {
+                        if candidates[anc_index].is_sequence {
+                            under_sequence = true;
+                        }
+                    });
+                    under_sequence
+                }
+            }
         })
-        .collect()
-}
-
-/// Marks each symbol in `symbols` that has at least one descendant in `symbols`.
-fn container_has_child(symbols: &[&Symbol], root_depth: usize) -> Vec<bool> {
-    let mut by_path: HashMap<&[Segment], Siblings<'_, usize>> = HashMap::new();
-    for (index, &symbol) in symbols.iter().enumerate() {
-        by_path
-            .entry(symbol.path.segments())
-            .and_modify(|siblings| siblings.push(symbol, index))
-            .or_insert(Siblings::One(symbol, index));
-    }
-
-    let mut has_child = vec![false; symbols.len()];
-    for &symbol in symbols {
-        mark_ancestors(symbol, root_depth, &by_path, &mut has_child);
-    }
-    has_child
 }
 
 /// Marks the nearest enclosing ancestor of `symbol` above `root_depth` in `by_path` as having
@@ -384,7 +361,7 @@ fn container_has_child(symbols: &[&Symbol], root_depth: usize) -> Vec<bool> {
 fn mark_ancestors(
     symbol: &Symbol,
     root_depth: usize,
-    by_path: &HashMap<&[Segment], Siblings<'_, usize>>,
+    by_path: &HashMap<&[Segment], Siblings<'_>>,
     has_child: &mut [bool],
 ) {
     let start = symbol_start(symbol);
@@ -393,16 +370,22 @@ fn mark_ancestors(
         let Some(ancestors) = by_path.get(&segments[..len]) else {
             continue;
         };
-        let matched = match ancestors {
+        let mut matched = false;
+        match ancestors {
             Siblings::One(_, anc_index) => {
                 has_child[*anc_index] = true;
-                true
+                matched = true;
             }
-            Siblings::Many(spans) => spans.mark_enclosing(start, has_child),
-        };
+            Siblings::Many(spans) => {
+                spans.for_each_enclosing(start, |anc_index| {
+                    has_child[anc_index] = true;
+                    matched = true;
+                });
+            }
+        }
         if matched {
-            // `container_has_child` visits every symbol, so that ancestor marks its own
-            // ancestors when visited.
+            // `extract_leaves` visits every symbol, so that ancestor marks its own ancestors
+            // when visited.
             break;
         }
     }
