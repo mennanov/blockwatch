@@ -735,7 +735,6 @@ mod tests {
 
     #[test]
     fn unreadable_symbol_in_compared_tree_leaf_paths_returns_unreadable() {
-        // An unreadable symbol in the compared tree stops extraction, while unrelated siblings still extract.
         let symbols = Symbols::with_unreadable(
             vec![
                 container(path("/a"), 0),
@@ -758,6 +757,20 @@ mod tests {
                 reason: "syntax error in a/bad"
             }))
         );
+    }
+
+    #[test]
+    fn unreadable_symbol_in_unrelated_sibling_leaf_paths_succeeds() {
+        let symbols = Symbols::with_unreadable(
+            vec![
+                container(path("/a"), 0),
+                scalar("/a/ok", 5, "1"),
+                container(path("/b"), 20),
+                scalar("/b/ok", 25, "2"),
+            ],
+            HashMap::from([(path("/a/bad"), "syntax error in a/bad".to_string())]),
+        );
+
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::Symbol(&path("/b"))).unwrap()),
             vec!["/ok"]
@@ -766,7 +779,6 @@ mod tests {
 
     #[test]
     fn skipped_syntax_error_in_compared_tree_leaf_paths_returns_unreadable() {
-        // A skipped syntax error in the compared tree stops extraction, while unrelated siblings still extract.
         let symbols = Symbols::with_skipped(
             vec![
                 container(path("/a"), 0),
@@ -789,6 +801,20 @@ mod tests {
                 reason: "syntax error near child"
             }))
         );
+    }
+
+    #[test]
+    fn skipped_syntax_error_in_unrelated_sibling_leaf_paths_succeeds() {
+        let symbols = Symbols::with_skipped(
+            vec![
+                container(path("/a"), 0),
+                scalar("/a/child", 5, "1"),
+                container(path("/b"), 20),
+                scalar("/b/ok", 25, "2"),
+            ],
+            HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
+        );
+
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::Symbol(&path("/b"))).unwrap()),
             vec!["/ok"]

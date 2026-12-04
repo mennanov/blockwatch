@@ -690,9 +690,7 @@ integer = 1_000
     }
 
     #[test]
-    fn arrays_and_tables_parse_symbols_marks_arrays_and_array_of_tables_as_sequences()
-    -> anyhow::Result<()> {
-        // TOML arrays and arrays of tables are marked as sequences; tables and array-of-tables entries are not.
+    fn arrays_and_tables_parse_symbols_marks_only_arrays_as_sequences() -> anyhow::Result<()> {
         let symbols = parser().parse_symbols(
             r#"ips = ["10.0.0.1", "10.0.0.2"]
 empty = []
@@ -702,9 +700,6 @@ nested = [[1]]
 host = "a"
 
 [empty_table]
-
-[[services]]
-name = "web"
 "#,
         )?;
         assert!(
@@ -717,11 +712,8 @@ name = "web"
             .filter(|symbol| symbol.is_sequence)
             .map(|symbol| symbol.path.to_string())
             .collect();
-        assert_eq!(
-            sequence_paths,
-            ["/ips", "/empty", "/nested", "/nested/0", "/services"]
-        );
-        for non_sequence in ["/db", "/empty_table", "/services/0"] {
+        assert_eq!(sequence_paths, ["/ips", "/empty", "/nested", "/nested/0"]);
+        for non_sequence in ["/db", "/empty_table"] {
             let symbol = symbols
                 .symbols
                 .iter()
@@ -729,6 +721,30 @@ name = "web"
                 .unwrap();
             assert!(!symbol.is_sequence, "{non_sequence}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn array_of_tables_parse_symbols_marks_collection_not_entries_as_sequence() -> anyhow::Result<()>
+    {
+        let symbols = parser().parse_symbols(
+            r#"[[services]]
+name = "web"
+"#,
+        )?;
+        let sequence_paths: Vec<String> = symbols
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.is_sequence)
+            .map(|symbol| symbol.path.to_string())
+            .collect();
+        assert_eq!(sequence_paths, ["/services"]);
+        let entry = symbols
+            .symbols
+            .iter()
+            .find(|symbol| symbol.path.to_string() == "/services/0")
+            .unwrap();
+        assert!(!entry.is_sequence, "/services/0");
         Ok(())
     }
 }

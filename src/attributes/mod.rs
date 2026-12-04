@@ -1128,7 +1128,7 @@ mod attributes_tests {
     }
 
     #[test]
-    fn same_as_symbols_with_named_block_target_returns_an_error() -> anyhow::Result<()> {
+    fn same_as_symbols_with_named_block_target_returns_an_error() {
         // same-as-symbols requires every same-as target to be a file or symbol, not a named block.
         for same_as in ["a.rs:x", ":x", "a.json, b.rs:x"] {
             let error = Attributes::from_tag([
@@ -1143,18 +1143,31 @@ mod attributes_tests {
                 "{same_as}: {error}"
             );
         }
+    }
 
+    #[test]
+    fn same_as_symbols_with_file_or_symbol_target_parses_paths() -> anyhow::Result<()> {
         for same_as in ["a.json", "a.json#/data", "#/data"] {
             let attrs = Attributes::from_tag([
                 ("same-as".into(), same_as.into()),
                 ("same-as-symbols".into(), " PATHS ".into()),
             ])?;
             assert_eq!(attrs.same_as_symbols(), Some(SameAsSymbols::Paths));
-            assert_eq!(
-                serde_json::to_value(&attrs)?["same-as-symbols"],
-                serde_json::json!("paths")
-            );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn same_as_symbols_serializes_lowercase_in_attributes_json() -> anyhow::Result<()> {
+        let attrs = Attributes::from_tag([
+            ("same-as".into(), "a.json".into()),
+            ("same-as-symbols".into(), " PATHS ".into()),
+        ])?;
+
+        assert_eq!(
+            serde_json::to_value(&attrs)?["same-as-symbols"],
+            serde_json::json!("paths")
+        );
         Ok(())
     }
 

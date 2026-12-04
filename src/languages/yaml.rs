@@ -1394,8 +1394,7 @@ c: "\U00110000"
     }
 
     #[test]
-    fn sequences_and_documents_parse_symbols_marks_sequences_only() -> anyhow::Result<()> {
-        // YAML sequences are marked as sequences; multi-document roots are documents, not sequences, unless a document itself is a sequence.
+    fn mapping_with_sequences_parse_symbols_marks_only_sequences() -> anyhow::Result<()> {
         let mapping_symbols = parser().parse_symbols(
             r"arr: [1, 2]
 empty_arr: []
@@ -1420,18 +1419,23 @@ empty_map: {}
             sequence_paths,
             ["/arr", "/empty_arr", "/block_arr", "/block_arr/1"]
         );
+        Ok(())
+    }
 
-        assert_eq!(
-            parser()
-                .parse_symbols("- a\n- b\n")?
-                .leaf_paths(SymbolRoot::File),
-            Err(LeafPathsError::RootIsSequence)
-        );
-        assert_eq!(
-            parser().parse_symbols("[]\n")?.leaf_paths(SymbolRoot::File),
-            Err(LeafPathsError::RootIsSequence)
-        );
+    #[test]
+    fn root_sequence_parse_symbols_marks_root_as_sequence() -> anyhow::Result<()> {
+        for source in ["- a\n- b\n", "[]\n"] {
+            assert_eq!(
+                parser().parse_symbols(source)?.leaf_paths(SymbolRoot::File),
+                Err(LeafPathsError::RootIsSequence)
+            );
+        }
+        Ok(())
+    }
 
+    #[test]
+    fn multi_document_yaml_parse_symbols_marks_only_sequence_documents() -> anyhow::Result<()> {
+        // Multi-document roots are documents, not sequences, unless a document itself is a sequence.
         let multi_doc = parser().parse_symbols("---\na: 1\n---\n- x\n- y\n")?;
         assert!(
             multi_doc.leaf_paths(SymbolRoot::File).is_ok(),

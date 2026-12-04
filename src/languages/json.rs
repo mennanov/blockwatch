@@ -460,8 +460,8 @@ mod tests {
     }
 
     #[test]
-    fn arrays_and_root_array_parse_symbols_marks_sequences() -> anyhow::Result<()> {
-        // JSON arrays (empty or non-empty) and a root array are marked as sequences, while objects and scalars are not.
+    fn object_with_arrays_parse_symbols_marks_only_arrays_as_sequences() -> anyhow::Result<()> {
+        // JSON arrays (empty or non-empty) are marked as sequences, while objects and scalars are not.
         let object_symbols = parser().parse_symbols(
             r#"{
                 "obj": {"k": 1},
@@ -490,17 +490,17 @@ mod tests {
                 .unwrap();
             assert!(!symbol.is_sequence, "{non_sequence}");
         }
+        Ok(())
+    }
 
-        assert_eq!(
-            parser()
-                .parse_symbols("[1, 2]")?
-                .leaf_paths(SymbolRoot::File),
-            Err(LeafPathsError::RootIsSequence)
-        );
-        assert_eq!(
-            parser().parse_symbols("[]")?.leaf_paths(SymbolRoot::File),
-            Err(LeafPathsError::RootIsSequence)
-        );
+    #[test]
+    fn root_array_parse_symbols_marks_root_as_sequence() -> anyhow::Result<()> {
+        for source in ["[1, 2]", "[]"] {
+            assert_eq!(
+                parser().parse_symbols(source)?.leaf_paths(SymbolRoot::File),
+                Err(LeafPathsError::RootIsSequence)
+            );
+        }
         Ok(())
     }
 }

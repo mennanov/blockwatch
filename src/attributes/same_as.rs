@@ -322,13 +322,16 @@ mod tests {
     }
 
     #[test]
-    fn unknown_same_as_symbols_parse_returns_error_with_paths() -> anyhow::Result<()> {
-        // An unknown same-as-symbols keyword fails and lists the valid keyword without a stray "or".
+    fn mixed_case_same_as_symbols_with_spaces_parse_returns_paths() -> anyhow::Result<()> {
         assert_eq!(SameAsSymbols::parse(" PATHS ")?, SameAsSymbols::Paths);
+        Ok(())
+    }
 
+    #[test]
+    fn unknown_same_as_symbols_parse_returns_error_with_paths() {
+        // An unknown same-as-symbols keyword fails and lists the valid keyword without a stray "or".
         let error = SameAsSymbols::parse("keys").unwrap_err();
         assert_eq!(format!("{error:#}"), "\"keys\" (expected paths)");
-        Ok(())
     }
 
     #[test]
