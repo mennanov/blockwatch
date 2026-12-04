@@ -2,8 +2,9 @@ use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, python_style_comments_parser,
 };
 use crate::position::LineIndex;
-use crate::symbols::SymbolPath;
-use crate::symbols::{ScalarValue, Symbol, Symbols, SymbolsParser, extended_past_line_break};
+use crate::symbols::{
+    NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser, extended_past_line_break,
+};
 use anyhow::{Context, anyhow};
 use std::ops::Range;
 use toml_edit::{InlineTable, Item, Key, Table, Value};
@@ -45,7 +46,7 @@ impl SymbolsParser for TomlSymbolsParser {
         // the document `toml_edit` builds, not from a syntax tree.
         let document =
             toml_edit::Document::parse(source).map_err(|error| toml_error(source, &error))?;
-        Ok(Walk::symbols_in(source, document.as_table())?.into())
+        Walk::symbols_in(source, document.as_table())
     }
 }
 
@@ -68,9 +69,7 @@ fn toml_error(source: &str, error: &toml_edit::TomlError) -> anyhow::Error {
 /// What a walk of a TOML document has derived so far.
 struct Walk<'s> {
     source: &'s str,
-    /// The keys from the root of the document to the item the walk is at.
-    path: Vec<String>,
-    symbols: Vec<Symbol>,
+    builder: SymbolsBuilder,
 }
 
 /// Where the contents of a table are written.
@@ -95,91 +94,65 @@ impl<'s> Walk<'s> {
     ///
     /// # Errors
     /// Returns an error if `toml_edit` gives no position for an element of the document.
-    fn symbols_in(source: &'s str, table: &Table) -> anyhow::Result<Vec<Symbol>> {
+    fn symbols_in(source: &'s str, table: &Table) -> anyhow::Result<Symbols> {
         let mut walk = Walk {
             source,
-            path: Vec::new(),
-            symbols: Vec::new(),
+            builder: SymbolsBuilder::new(),
         };
         // The document itself is not a symbol, so where its keys are written is not needed.
-        walk.add_key_symbols(table)?;
-        let mut symbols = walk.symbols;
-        // The walk visits one table at a time, so the entries of an array of tables come together
-        // even when other tables are written between them. A stable sort keeps a table ahead of a
-        // key written at the same place.
-        symbols.sort_by_key(|symbol| symbol.def_byte_ranges[0].start);
-        Ok(symbols)
+        walk.add_key_symbols(NodeId::ROOT, table)?;
+        Ok(walk.builder.build())
     }
 
-    /// Adds a symbol at the current path, and returns where it is in `symbols`. The ranges can be
-    /// left empty, and set once the symbol's contents have been walked.
-    fn add_symbol(
-        &mut self,
-        def_byte_ranges: Vec<Range<usize>>,
-        value: Option<ScalarValue>,
-    ) -> usize {
-        self.symbols.push(Symbol {
-            path: SymbolPath::from_segments(self.path.clone()),
-            def_byte_ranges,
-            value,
-            is_sequence: false,
-        });
-        self.symbols.len() - 1
-    }
-
-    /// Adds a list symbol at the current path and returns its index in `self.symbols`.
-    fn add_sequence_symbol(&mut self, def_byte_ranges: Vec<Range<usize>>) -> usize {
-        self.symbols.push(Symbol {
-            path: SymbolPath::from_segments(self.path.clone()),
-            def_byte_ranges,
-            value: None,
-            is_sequence: true,
-        });
-        self.symbols.len() - 1
-    }
-
-    /// Adds a symbol for every key in `table`, and returns where its contents are written.
-    fn add_key_symbols(&mut self, table: &Table) -> anyhow::Result<Placement> {
+    /// Adds a symbol for every key in `table` under `parent`, and returns where its contents are
+    /// written.
+    fn add_key_symbols(&mut self, parent: NodeId, table: &Table) -> anyhow::Result<Placement> {
         let mut placement = Placement::default();
         for (name, item) in table {
-            self.path.push(name.to_string());
             match item {
                 Item::None => {}
                 Item::Value(value) => {
                     let start = require_span(table.key(name).and_then(Key::span))?.start;
-                    for range in self.add_value_symbol(start, value)? {
+                    for range in self.add_value_symbol(parent, name, start, value)? {
                         placement
                             .in_section
                             .push(extended_past_line_break(self.source, range));
                     }
                 }
                 Item::Table(inner) => {
-                    let inner = self.add_table_symbol(inner)?;
+                    let inner = self.add_table_symbol(parent, name, inner)?;
                     placement.in_section.extend(inner.in_section);
                     placement.sections.extend(inner.sections);
                 }
                 Item::ArrayOfTables(array) => {
-                    let at = self.add_sequence_symbol(Vec::new());
+                    let at = self.builder.add_empty_sequence(parent, name);
                     let mut ranges = Vec::new();
                     for (index, entry) in array.iter().enumerate() {
-                        self.path.push(index.to_string());
-                        ranges.extend(self.add_table_symbol(entry)?.into_ranges());
-                        self.path.pop();
+                        ranges.extend(
+                            self.add_table_symbol(at, &index.to_string(), entry)?
+                                .into_ranges(),
+                        );
                     }
-                    self.symbols[at].def_byte_ranges = merged(ranges.clone());
+                    self.builder.set_ranges(at, merged(ranges.clone()));
                     placement.sections.extend(ranges);
                 }
             }
-            self.path.pop();
         }
         Ok(placement)
     }
 
-    /// Adds a symbol for `table` at the current path, and one for every key in it. Returns where
-    /// the table is written.
-    fn add_table_symbol(&mut self, table: &Table) -> anyhow::Result<Placement> {
-        let at = self.add_symbol(Vec::new(), None);
-        let contents = self.add_key_symbols(table)?;
+    /// Adds a symbol for `table` named `name` under `parent`, and one for every key in it.
+    /// Returns where the table is written.
+    fn add_table_symbol(
+        &mut self,
+        parent: NodeId,
+        name: &str,
+        table: &Table,
+    ) -> anyhow::Result<Placement> {
+        let at = self
+            .builder
+            .add_symbol(parent, name, Symbol::with_ranges(Vec::new(), None));
+        let contents = self.add_key_symbols(at, table)?;
         // A table made only by a dotted key, or only by a longer header, has no section of its
         // own. Its pairs are written in the section of the header above it.
         let placement = if table.is_dotted() || table.is_implicit() {
@@ -198,28 +171,33 @@ impl<'s> Walk<'s> {
                 sections,
             }
         };
-        self.symbols[at].def_byte_ranges = merged(
-            placement
-                .in_section
-                .iter()
-                .chain(&placement.sections)
-                .cloned()
-                .collect(),
+        self.builder.set_ranges(
+            at,
+            merged(
+                placement
+                    .in_section
+                    .iter()
+                    .chain(&placement.sections)
+                    .cloned()
+                    .collect(),
+            ),
         );
         Ok(placement)
     }
 
-    /// Adds a symbol for `value` at the current path, written from `start`, and one for every
-    /// member of `value`. Returns where the symbol is written.
+    /// Adds a symbol for `value` named `name` under `parent`, written from `start`, and one for
+    /// every member of `value`. Returns where the symbol is written.
     fn add_value_symbol(
         &mut self,
+        parent: NodeId,
+        name: &str,
         start: usize,
         value: &Value,
     ) -> anyhow::Result<Vec<Range<usize>>> {
         match value {
             Value::String(string) => {
                 let written = require_span(value.span())?;
-                Ok(self.add_scalar_symbol(start, written, string.value().clone()))
+                Ok(self.add_scalar_symbol(parent, name, start, written, string.value().clone()))
             }
             Value::Integer(_) | Value::Float(_) | Value::Boolean(_) | Value::Datetime(_) => {
                 let written = require_span(value.span())?;
@@ -228,21 +206,26 @@ impl<'s> Walk<'s> {
                     reason = "`toml_edit` gives spans of whole characters"
                 )]
                 let text = self.source[written.clone()].to_string();
-                Ok(self.add_scalar_symbol(start, written, text))
+                Ok(self.add_scalar_symbol(parent, name, start, written, text))
             }
             Value::Array(array) => {
                 let range = start..require_span(value.span())?.end;
-                self.add_sequence_symbol(vec![range.clone()]);
+                let array_id = self.builder.add_sequence(parent, name, range.clone());
                 for (index, member) in array.iter().enumerate() {
-                    self.path.push(index.to_string());
-                    self.add_value_symbol(require_span(member.span())?.start, member)?;
-                    self.path.pop();
+                    self.add_value_symbol(
+                        array_id,
+                        &index.to_string(),
+                        require_span(member.span())?.start,
+                        member,
+                    )?;
                 }
                 Ok(vec![range])
             }
             Value::InlineTable(table) => {
-                let at = self.add_symbol(Vec::new(), None);
-                let members = self.add_inline_key_symbols(table)?;
+                let at =
+                    self.builder
+                        .add_symbol(parent, name, Symbol::with_ranges(Vec::new(), None));
+                let members = self.add_inline_key_symbols(at, table)?;
                 // A dotted key inside an inline table, such as `y` in `{ y.z = 1 }`, is a table
                 // written only where its members are.
                 let ranges = if table.is_dotted() {
@@ -251,16 +234,18 @@ impl<'s> Walk<'s> {
                     let range = start..require_span(value.span())?.end;
                     vec![range]
                 };
-                self.symbols[at].def_byte_ranges.clone_from(&ranges);
+                self.builder.set_ranges(at, ranges.clone());
                 Ok(ranges)
             }
         }
     }
 
-    /// Adds a symbol at the current path, written from `start`, whose value is `text`, written
-    /// at `written`. Returns where the symbol is written.
+    /// Adds a scalar symbol named `name` under `parent`, written from `start`, whose value is
+    /// `text`, written at `written`. Returns where the symbol is written.
     fn add_scalar_symbol(
         &mut self,
+        parent: NodeId,
+        name: &str,
         start: usize,
         written: Range<usize>,
         text: String,
@@ -270,19 +255,22 @@ impl<'s> Walk<'s> {
             text,
             byte_range: written,
         };
-        self.add_symbol(vec![range.clone()], Some(value));
+        self.builder
+            .add_symbol(parent, name, Symbol::new(range.clone(), Some(value)));
         vec![range]
     }
 
-    /// Adds a symbol for every key in the inline table `table`, and returns where its members are
-    /// written.
-    fn add_inline_key_symbols(&mut self, table: &InlineTable) -> anyhow::Result<Vec<Range<usize>>> {
+    /// Adds a symbol for every key in the inline table `table` under `parent`, and returns where
+    /// its members are written.
+    fn add_inline_key_symbols(
+        &mut self,
+        parent: NodeId,
+        table: &InlineTable,
+    ) -> anyhow::Result<Vec<Range<usize>>> {
         let mut ranges = Vec::new();
         for (name, member) in table {
-            self.path.push(name.to_string());
             let start = require_span(table.key(name).and_then(Key::span))?.start;
-            ranges.extend(self.add_value_symbol(start, member)?);
-            self.path.pop();
+            ranges.extend(self.add_value_symbol(parent, name, start, member)?);
         }
         Ok(ranges)
     }
@@ -313,7 +301,7 @@ fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
 mod tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::values_as_written;
-    use crate::symbols::SymbolRoot;
+    use crate::symbols::{LeafPathsError, SymbolPath, SymbolRoot};
     use crate::{languages::Comment, position::Position};
 
     #[test]
@@ -382,18 +370,18 @@ dob = 1979-05-27T07:32:00-08:00 # Date of birth with comment
 
     /// The symbols `source` derives, in the order they were derived.
     fn derived_symbols(source: &str) -> anyhow::Result<Vec<DerivedSymbol>> {
-        Ok(parser()
-            .parse_symbols(source)?
-            .symbols
+        let parsed = parser().parse_symbols(source)?;
+        Ok(parsed
+            .entries()
             .into_iter()
-            .map(|symbol| {
+            .map(|(path, symbol)| {
                 let texts = symbol
                     .def_byte_ranges
                     .iter()
                     .map(|range| source[range.clone()].to_string())
                     .collect();
-                let value = symbol.value.map(|value| value.text);
-                (symbol.path.to_string(), value, texts)
+                let value = symbol.value.as_ref().map(|value| value.text.clone());
+                (path.to_string(), value, texts)
             })
             .collect())
     }
@@ -706,20 +694,20 @@ host = "a"
             symbols.leaf_paths(SymbolRoot::File).is_ok(),
             "TOML root table has leaf paths"
         );
-        let sequence_paths: Vec<String> = symbols
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.is_sequence)
-            .map(|symbol| symbol.path.to_string())
-            .collect();
-        assert_eq!(sequence_paths, ["/ips", "/empty", "/nested", "/nested/0"]);
-        for non_sequence in ["/db", "/empty_table"] {
-            let symbol = symbols
-                .symbols
-                .iter()
-                .find(|symbol| symbol.path.to_string() == non_sequence)
-                .unwrap();
-            assert!(!symbol.is_sequence, "{non_sequence}");
+        for sequence in ["/ips", "/empty", "/nested", "/nested/0"] {
+            assert_eq!(
+                symbols.leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse(sequence)?)),
+                Err(LeafPathsError::TargetIsSequence),
+                "{sequence}"
+            );
+        }
+        for table in ["/db", "/empty_table"] {
+            assert!(
+                symbols
+                    .leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse(table)?))
+                    .is_ok(),
+                "{table}"
+            );
         }
         Ok(())
     }
@@ -732,19 +720,16 @@ host = "a"
 name = "web"
 "#,
         )?;
-        let sequence_paths: Vec<String> = symbols
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.is_sequence)
-            .map(|symbol| symbol.path.to_string())
-            .collect();
-        assert_eq!(sequence_paths, ["/services"]);
-        let entry = symbols
-            .symbols
-            .iter()
-            .find(|symbol| symbol.path.to_string() == "/services/0")
-            .unwrap();
-        assert!(!entry.is_sequence, "/services/0");
+        assert_eq!(
+            symbols.leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse("/services")?)),
+            Err(LeafPathsError::TargetIsSequence)
+        );
+        assert!(
+            symbols
+                .leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse("/services/0")?))
+                .is_ok(),
+            "/services/0 is a table, not a sequence"
+        );
         Ok(())
     }
 }

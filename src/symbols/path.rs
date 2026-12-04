@@ -73,7 +73,7 @@ impl SymbolPath {
     }
 
     /// Returns the parsed and unescaped path segments.
-    pub(crate) fn segments(&self) -> &[Segment] {
+    pub(super) fn segments(&self) -> &[Segment] {
         &self.segments
     }
 
@@ -81,7 +81,7 @@ impl SymbolPath {
     ///
     /// # Panics
     /// Panics if the path has no segment at `index`.
-    pub(crate) fn with_segment(mut self, index: usize, segment: Segment) -> Self {
+    pub(super) fn with_segment(mut self, index: usize, segment: Segment) -> Self {
         self.segments[index] = segment;
         self
     }
@@ -97,18 +97,16 @@ impl SymbolPath {
         }
     }
 
-    /// Returns the segments of this path from `start` to the end.
+    /// Creates a rooted [`SymbolPath`] from already-parsed [`Segment`]s.
     ///
     /// # Panics
-    /// Panics if `start >= self.segments.len()`.
-    pub(super) fn suffix(&self, start: usize) -> Self {
+    /// Panics if `segments` is empty.
+    pub(super) fn from_parsed_segments(segments: Vec<Segment>) -> Self {
         assert!(
-            start < self.segments.len(),
-            "a symbol path suffix needs at least one segment"
+            !segments.is_empty(),
+            "a symbol path needs at least one segment"
         );
-        Self {
-            segments: self.segments[start..].to_vec(),
-        }
+        Self { segments }
     }
 
     /// Creates a rooted [`SymbolPath`] from unescaped segments.

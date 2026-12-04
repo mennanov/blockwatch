@@ -81,7 +81,7 @@ impl LanguageParser for MdxParser {
     }
 
     fn parse_symbols(&mut self, contents: &str) -> anyhow::Result<Symbols> {
-        Ok(section_symbols(&parse_mdx(contents)?, contents).into())
+        Ok(section_symbols(&parse_mdx(contents)?, contents))
     }
 }
 
@@ -441,11 +441,11 @@ title: <3 # not a comment
 Warm.
 ";
 
-        let paths: Vec<String> = parser()
-            .parse_symbols(source)?
-            .symbols
-            .iter()
-            .map(|symbol| symbol.path.to_string())
+        let parsed = parser().parse_symbols(source)?;
+        let paths: Vec<String> = parsed
+            .entries()
+            .into_iter()
+            .map(|(path, _)| path.to_string())
             .collect();
 
         assert_eq!(paths, ["/Colors", "/Colors/Red new version"]);

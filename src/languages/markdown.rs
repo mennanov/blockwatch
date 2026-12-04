@@ -3,8 +3,7 @@ use crate::languages::{
     blank_preserving_line_breaks, xml_style_comments_parser,
 };
 use crate::position::LineIndex;
-use crate::symbols::SymbolPath;
-use crate::symbols::{ScalarValue, Symbol, Symbols, SymbolsParser};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use markdown::mdast::{Definition, Node};
 use markdown::{Constructs, ParseOptions};
 use std::ops::Range;
@@ -30,7 +29,7 @@ struct SectionsParser;
 
 impl SymbolsParser for SectionsParser {
     fn parse(&mut self, source: &str) -> anyhow::Result<Symbols> {
-        Ok(section_symbols(&parse_markdown(source), source).into())
+        Ok(section_symbols(&parse_markdown(source), source))
     }
 }
 
@@ -76,8 +75,8 @@ fn byte_range(position: Option<&markdown::unist::Position>) -> Range<usize> {
 struct OpenSection {
     /// The level of its heading, from 1 for `#` to 6 for `######`.
     depth: u8,
-    /// The text of each heading it is under, then of its own.
-    path: Vec<String>,
+    /// Its node in the [`SymbolsBuilder`] tree, created when its heading was read.
+    id: NodeId,
     /// The byte range of its heading.
     heading: Range<usize>,
     /// Where the first node after its heading starts, or `None` before that node is read.
@@ -96,22 +95,19 @@ impl OpenSection {
             reason = "markdown-rs gives offsets of whole characters"
         )]
         let text = source[body.clone()].to_string();
-        let definition = self.heading.start..end;
-        Symbol {
-            path: SymbolPath::from_segments(self.path),
-            def_byte_ranges: vec![definition],
-            value: Some(ScalarValue {
+        Symbol::new(
+            self.heading.start..end,
+            Some(ScalarValue {
                 text,
                 byte_range: body,
             }),
-            is_sequence: false,
-        }
+        )
     }
 }
 
 /// The symbols of the sections in `root`, the syntax tree of `source`, in the order of their
 /// headings. [`SectionsParser`] describes them.
-pub(super) fn section_symbols(root: &Node, source: &str) -> Vec<Symbol> {
+pub(super) fn section_symbols(root: &Node, source: &str) -> Symbols {
     let mut sections = Sections::new(source);
     for node in root.children().map_or(&[][..], Vec::as_slice) {
         sections.read(node);
@@ -124,8 +120,7 @@ pub(super) fn section_symbols(root: &Node, source: &str) -> Vec<Symbol> {
 struct Sections<'s> {
     /// The text of the file.
     source: &'s str,
-    /// The symbols of the sections that have ended, in the order they ended.
-    symbols: Vec<Symbol>,
+    builder: SymbolsBuilder,
     /// The sections that the next node is in, the outermost first.
     open: Vec<OpenSection>,
     /// Where the last node read ends.
@@ -136,7 +131,7 @@ impl<'s> Sections<'s> {
     fn new(source: &'s str) -> Self {
         Self {
             source,
-            symbols: Vec::new(),
+            builder: SymbolsBuilder::new(),
             open: Vec::new(),
             end: 0,
         }
@@ -162,8 +157,9 @@ impl<'s> Sections<'s> {
         // A section ends where the last node before the heading that ends it ends, so the blank
         // lines before that heading are not part of it.
         while let Some(section) = self.open.pop_if(|section| section.depth >= depth) {
-            self.symbols
-                .push(section.into_symbol(self.end, self.source));
+            let id = section.id;
+            let symbol = section.into_symbol(self.end, self.source);
+            self.builder.set_symbol(id, symbol);
         }
     }
 
@@ -179,27 +175,21 @@ impl<'s> Sections<'s> {
     /// Opens a section inside the innermost open one. Its heading, at `depth`, reads `text` and is
     /// written at `heading`.
     fn open(&mut self, depth: u8, text: String, heading: Range<usize>) {
-        let mut path = self
-            .open
-            .last()
-            .map_or_else(Vec::new, |parent| parent.path.clone());
-        path.push(text);
+        let parent = self.open.last().map_or(NodeId::ROOT, |section| section.id);
+        let id = self.builder.add_scope(parent, text);
         self.open.push(OpenSection {
             depth,
-            path,
+            id,
             heading,
             body_start: None,
         });
     }
 
     /// The symbols of every section, in the order of their headings.
-    fn into_symbols(mut self) -> Vec<Symbol> {
+    fn into_symbols(mut self) -> Symbols {
         // `#` is the highest level, so this ends every section.
         self.close(1);
-        // A section's symbol is made when the section ends, so a subsection's comes first.
-        self.symbols
-            .sort_by_key(|symbol| symbol.def_byte_ranges[0].start);
-        self.symbols
+        self.builder.build()
     }
 }
 
@@ -371,16 +361,22 @@ mod tests {
     use super::*;
     use crate::languages::test_utils::comment_sources;
     use crate::position::{Position, test_utils};
+    use crate::symbols::SymbolPath;
 
     /// The symbols `source` derives, as `(path, value)` pairs in the order they were derived.
     fn derived_symbols(source: &str) -> anyhow::Result<Vec<(SymbolPath, String)>> {
-        Ok(parser()
-            .parse_symbols(source)?
-            .symbols
+        let parsed = parser().parse_symbols(source)?;
+        Ok(parsed
+            .entries()
             .into_iter()
-            .map(|symbol| {
-                let value = symbol.value.expect("every section has a value").text;
-                (symbol.path, value)
+            .map(|(path, symbol)| {
+                let value = symbol
+                    .value
+                    .as_ref()
+                    .expect("every section has a value")
+                    .text
+                    .clone();
+                (path, value)
             })
             .collect())
     }
@@ -482,7 +478,8 @@ Crème.
 # Tea
 ";
 
-        let symbols = parser().parse_symbols(source)?.symbols;
+        let parsed = parser().parse_symbols(source)?;
+        let symbols: Vec<&Symbol> = parsed.entries().into_iter().map(|(_, sym)| sym).collect();
 
         assert_eq!(
             symbols[0].def_byte_ranges,

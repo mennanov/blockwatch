@@ -1,8 +1,8 @@
-use super::{ResolveError, Symbol, SymbolPath, Symbols, Unreadable, is_inside};
-use crate::symbols::path::Segment;
-use std::borrow::Borrow;
-use std::collections::{BTreeSet, HashMap};
-use std::ops::Range;
+//! Extracts relative leaf symbol paths from a [`Symbols`] tree.
+
+use super::path::{Segment, SymbolPath};
+use super::resolve::ResolveError;
+use super::tree::{Node, Symbols, Unreadable};
 
 /// The file or symbol that a block or check targets.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
@@ -87,49 +87,33 @@ impl Symbols {
         root: SymbolRoot<&SymbolPath>,
     ) -> Result<Vec<LeafPath>, LeafPathsError<'_>> {
         match root {
-            SymbolRoot::File => Ok(extract_leaves(self.whole_file_candidates()?, 0)),
+            SymbolRoot::File => {
+                if let Some(unreadable) = self.first_unreadable_in_file() {
+                    return Err(LeafPathsError::Unreadable(unreadable));
+                }
+                if self.root().is_sequence() {
+                    return Err(LeafPathsError::RootIsSequence);
+                }
+                Ok(collect_leaves(self, self.root()))
+            }
             SymbolRoot::Symbol(root_path) => {
-                let (candidates, root_depth) = self.subtree_candidates(root_path)?;
-                Ok(extract_leaves(&candidates, root_depth))
+                let target = self.resolve_container_node(root_path)?;
+                if let Some(unreadable) = self.first_skipped_under(target) {
+                    return Err(LeafPathsError::Unreadable(unreadable));
+                }
+                if !target.has_children() && target.symbol().is_some_and(|sym| sym.value.is_some())
+                {
+                    return Err(LeafPathsError::TargetIsScalar);
+                }
+                Ok(collect_leaves(self, target))
             }
         }
     }
 
-    /// Every symbol of the file when the whole file can be compared as a container.
-    fn whole_file_candidates(&self) -> Result<&[Symbol], LeafPathsError<'_>> {
-        if let Some(unreadable) = self.first_unreadable_in_file() {
-            return Err(LeafPathsError::Unreadable(unreadable));
-        }
-        if self.root_is_sequence {
-            return Err(LeafPathsError::RootIsSequence);
-        }
-        Ok(&self.symbols)
-    }
-
-    /// The symbols strictly under `root_path` and the segment depth of `root_path`.
-    fn subtree_candidates(
-        &self,
-        root_path: &SymbolPath,
-    ) -> Result<(Vec<&Symbol>, usize), LeafPathsError<'_>> {
-        let root = self.resolve_container_root(root_path)?;
-        let root_depth = root.path.segments().len();
-        let candidates = self.descendants_of(root);
-        if let Some(unreadable) = self.first_skipped_in(&candidates, root_depth) {
-            return Err(LeafPathsError::Unreadable(unreadable));
-        }
-        if candidates.is_empty() && root.value.is_some() {
-            return Err(LeafPathsError::TargetIsScalar);
-        }
-        Ok((candidates, root_depth))
-    }
-
-    /// Resolves `root_path` to a non-list symbol whose subtree has no unreadable paths.
-    fn resolve_container_root(
-        &self,
-        root_path: &SymbolPath,
-    ) -> Result<&Symbol, LeafPathsError<'_>> {
-        let symbol = match self.resolve(root_path) {
-            Ok(symbol) => symbol,
+    /// Resolves `root_path` to a non-list node whose subtree has no unreadable paths.
+    fn resolve_container_node(&self, root_path: &SymbolPath) -> Result<&Node, LeafPathsError<'_>> {
+        let (node, resolved_path) = match self.resolve_node(root_path) {
+            Ok(resolved) => resolved,
             Err(ResolveError::Unreadable(unreadable)) => {
                 return Err(LeafPathsError::Unreadable(unreadable));
             }
@@ -141,33 +125,13 @@ impl Symbols {
                 | ResolveError::AmbiguousFilter { .. }),
             ) => return Err(LeafPathsError::Resolve(error)),
         };
-        if let Some(unreadable) = self.first_unreadable_under(&symbol.path) {
+        if let Some(unreadable) = self.first_unreadable_under(&resolved_path) {
             return Err(LeafPathsError::Unreadable(unreadable));
         }
-        if symbol.is_sequence {
+        if node.is_sequence() {
             return Err(LeafPathsError::TargetIsSequence);
         }
-        Ok(symbol)
-    }
-
-    /// Symbols strictly under `root`, scoped inside `root` when siblings share its path.
-    fn descendants_of(&self, root: &Symbol) -> Vec<&Symbol> {
-        let root_segments = root.path.segments();
-        let shared_path = self
-            .symbols
-            .iter()
-            .filter(|s| s.path == root.path)
-            .nth(1)
-            .is_some();
-        self.symbols
-            .iter()
-            .filter(|symbol| {
-                let segments = symbol.path.segments();
-                segments.len() > root_segments.len()
-                    && segments.starts_with(root_segments)
-                    && (!shared_path || is_inside(symbol, root))
-            })
-            .collect()
+        Ok(node)
     }
 
     /// The first unreadable entry or skipped word in the file, ordered deterministically by name.
@@ -186,6 +150,9 @@ impl Symbols {
 
     /// The first unreadable entry at or under `root`, ordered deterministically by path.
     fn first_unreadable_under(&self, root: &SymbolPath) -> Option<Unreadable<'_>> {
+        if self.unreadable.is_empty() {
+            return None;
+        }
         self.unreadable
             .iter()
             .filter(|(path, _)| path.segments().starts_with(root.segments()))
@@ -193,267 +160,114 @@ impl Symbols {
             .map(|(_, reason)| Unreadable { reason })
     }
 
-    /// The first skipped word in any candidate symbol's segments after `root_depth`, in document
-    /// order.
-    fn first_skipped_in(
-        &self,
-        candidates: &[&Symbol],
-        root_depth: usize,
-    ) -> Option<Unreadable<'_>> {
+    /// The first skipped word in any descendant segment under `root`, in tree pre-order.
+    fn first_skipped_under(&self, root: &Node) -> Option<Unreadable<'_>> {
         if self.skipped.is_empty() {
             return None;
         }
-        candidates.iter().find_map(|symbol| {
-            symbol.path.segments()[root_depth..]
-                .iter()
-                .find_map(|segment| match segment {
-                    Segment::Key(name) => self.skipped.get(name),
-                    Segment::Filter(_) => None,
-                })
-                .map(|reason| Unreadable { reason })
-        })
-    }
-}
-
-/// Extracts leaf paths from `candidates` relative to `root_depth`, stopping at list/array symbols
-/// and keeping empty containers as leaves.
-fn extract_leaves<S: Borrow<Symbol>>(candidates: &[S], root_depth: usize) -> Vec<LeafPath> {
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let mut by_path: HashMap<&[Segment], Siblings<'_>> = HashMap::with_capacity(candidates.len());
-    let mut seq_depths = BTreeSet::new();
-    for (index, item) in candidates.iter().enumerate() {
-        let symbol = item.borrow();
-        let segments = symbol.path.segments();
-        if symbol.is_sequence {
-            seq_depths.insert(segments.len());
-        }
-        by_path
-            .entry(segments)
-            .and_modify(|siblings| siblings.push(symbol, index))
-            .or_insert(Siblings::One(symbol, index));
-    }
-
-    let mut not_leaf = vec![false; candidates.len()];
-    for (index, item) in candidates.iter().enumerate() {
-        let symbol = item.borrow();
-        if !seq_depths.is_empty() && is_under_sequence(symbol, candidates, &by_path, &seq_depths) {
-            not_leaf[index] = true;
-            continue;
-        }
-        mark_ancestors(symbol, root_depth, &by_path, &mut not_leaf);
-    }
-
-    candidates
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !not_leaf[*index])
-        .map(|(_, item)| {
-            let symbol = item.borrow();
-            LeafPath {
-                path: symbol.path.suffix(root_depth),
-                start_byte: symbol_start(symbol),
+        let mut stack: Vec<&Node> = root.children(self).rev().collect();
+        while let Some(node) = stack.pop() {
+            if let Some(reason) = self.skipped.get(node.segment()) {
+                return Some(Unreadable { reason });
             }
-        })
-        .collect()
-}
-
-/// First byte offset where `symbol` starts in its file.
-fn symbol_start(symbol: &Symbol) -> usize {
-    symbol
-        .def_byte_ranges
-        .first()
-        .expect("a symbol is written somewhere")
-        .start
-}
-
-/// Byte spans of symbols that share a path, fast-pathed with binary search when disjoint and in
-/// document order, with a linear scan fallback otherwise.
-struct SiblingSpans {
-    spans: Vec<(Range<usize>, usize)>,
-    disjoint_sorted: bool,
-}
-
-impl SiblingSpans {
-    fn new() -> Self {
-        Self {
-            spans: Vec::new(),
-            disjoint_sorted: true,
+            stack.extend(node.children(self).rev());
         }
-    }
-
-    fn push(&mut self, symbol: &Symbol, index: usize) {
-        for range in &symbol.def_byte_ranges {
-            if let Some((prev, _)) = self.spans.last()
-                && prev.end > range.start
-            {
-                self.disjoint_sorted = false;
-            }
-            self.spans.push((range.clone(), index));
-        }
-    }
-
-    /// Calls `visit` with the candidate index of every span containing `start`.
-    fn for_each_enclosing(&self, start: usize, mut visit: impl FnMut(usize)) {
-        if self.disjoint_sorted {
-            let pos = self
-                .spans
-                .partition_point(|(range, _)| range.start <= start);
-            if let Some(index) = pos.checked_sub(1) {
-                let (range, anc_index) = &self.spans[index];
-                if range.contains(&start) {
-                    visit(*anc_index);
-                }
-            }
-            return;
-        }
-        for (range, anc_index) in &self.spans {
-            if range.contains(&start) {
-                visit(*anc_index);
-            }
-        }
+        None
     }
 }
 
-/// All symbols at one path: a single symbol (tracked directly without allocation) or multiple
-/// siblings indexed by their byte spans.
-enum Siblings<'a> {
-    One(&'a Symbol, usize),
-    Many(SiblingSpans),
-}
+/// Collects leaf paths strictly under `root`, stopping recursion at sequence nodes and keeping
+/// empty containers as leaves.
+fn collect_leaves(symbols: &Symbols, root: &Node) -> Vec<LeafPath> {
+    let mut leaves = Vec::new();
+    let mut prefix: Vec<Segment> = Vec::new();
+    let mut stack: Vec<(usize, &Node)> = root
+        .children(symbols)
+        .rev()
+        .map(|child| (0, child))
+        .collect();
 
-impl<'a> Siblings<'a> {
-    fn push(&mut self, symbol: &'a Symbol, index: usize) {
-        match self {
-            Self::One(first_sym, first_index) => {
-                let mut spans = SiblingSpans::new();
-                spans.push(first_sym, *first_index);
-                spans.push(symbol, index);
-                *self = Self::Many(spans);
-            }
-            Self::Many(spans) => spans.push(symbol, index),
-        }
-    }
-}
-
-/// Whether `symbol` is nested under any sequence ancestor in `by_path`.
-fn is_under_sequence<S: Borrow<Symbol>>(
-    symbol: &Symbol,
-    candidates: &[S],
-    by_path: &HashMap<&[Segment], Siblings<'_>>,
-    seq_depths: &BTreeSet<usize>,
-) -> bool {
-    let start = symbol_start(symbol);
-    let segments = symbol.path.segments();
-    seq_depths
-        .iter()
-        .copied()
-        .take_while(|&len| len < segments.len())
-        .any(|len| {
-            let Some(ancestors) = by_path.get(&segments[..len]) else {
-                return false;
-            };
-            match ancestors {
-                Siblings::One(_, anc_index) => candidates[*anc_index].borrow().is_sequence,
-                Siblings::Many(spans) => {
-                    let mut under_sequence = false;
-                    spans.for_each_enclosing(start, |anc_index| {
-                        if candidates[anc_index].borrow().is_sequence {
-                            under_sequence = true;
-                        }
-                    });
-                    under_sequence
-                }
-            }
-        })
-}
-
-/// Marks the nearest enclosing ancestor of `symbol` above `root_depth` in `by_path` as having
-/// a child.
-fn mark_ancestors(
-    symbol: &Symbol,
-    root_depth: usize,
-    by_path: &HashMap<&[Segment], Siblings<'_>>,
-    has_child: &mut [bool],
-) {
-    let start = symbol_start(symbol);
-    let segments = symbol.path.segments();
-    for len in ((root_depth + 1)..segments.len()).rev() {
-        let Some(ancestors) = by_path.get(&segments[..len]) else {
-            continue;
-        };
-        let mut matched = false;
-        match ancestors {
-            Siblings::One(_, anc_index) => {
-                has_child[*anc_index] = true;
-                matched = true;
-            }
-            Siblings::Many(spans) => {
-                spans.for_each_enclosing(start, |anc_index| {
-                    has_child[anc_index] = true;
-                    matched = true;
+    while let Some((depth, node)) = stack.pop() {
+        prefix.truncate(depth);
+        prefix.push(Segment::Key(node.segment().to_string()));
+        if node.is_sequence() || !node.has_children() {
+            if let Some(sym) = node.symbol() {
+                leaves.push(LeafPath {
+                    path: SymbolPath::from_parsed_segments(prefix.clone()),
+                    start_byte: sym.start_byte(),
                 });
             }
-        }
-        if matched {
-            // `extract_leaves` visits every symbol, so that ancestor marks its own ancestors
-            // when visited.
-            break;
+        } else {
+            let next_depth = prefix.len();
+            stack.extend(
+                node.children(symbols)
+                    .rev()
+                    .map(|child| (next_depth, child)),
+            );
         }
     }
+
+    if !leaves.is_sorted_by_key(|leaf| leaf.start_byte) {
+        leaves.sort_by_key(|leaf| leaf.start_byte);
+    }
+    leaves
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::ScalarValue;
+    use super::super::tree::test_utils::{Spec, symbols_from_specs};
+    use super::super::tree::{ScalarValue, Symbol};
     use super::*;
+    use std::collections::HashMap;
+    use std::ops::Range;
 
     fn path(path_text: &str) -> SymbolPath {
         SymbolPath::parse(path_text).expect("the path is valid")
     }
 
-    fn container(path: SymbolPath, start: usize) -> Symbol {
-        let range = start..start + 1;
-        Symbol {
+    fn symbols_from(specs: impl IntoIterator<Item = Spec>) -> Symbols {
+        symbols_from_specs(specs, HashMap::new(), HashMap::new(), false)
+    }
+
+    fn container(path: SymbolPath, start: usize) -> Spec {
+        Spec {
             path,
-            def_byte_ranges: vec![range],
-            value: None,
+            symbol: Symbol::new(start..start + 1, None),
             is_sequence: false,
         }
     }
 
-    fn element(path_text: &str, range: Range<usize>) -> Symbol {
-        Symbol {
+    fn element(path_text: &str, range: Range<usize>) -> Spec {
+        Spec {
             path: path(path_text),
-            def_byte_ranges: vec![range],
-            value: None,
+            symbol: Symbol::new(range, None),
             is_sequence: false,
         }
     }
 
-    fn sequence(path_text: &str, start: usize) -> Symbol {
+    fn sequence(path_text: &str, start: usize) -> Spec {
         sequence_range(path_text, start..start + 1)
     }
 
-    fn sequence_range(path_text: &str, range: Range<usize>) -> Symbol {
-        Symbol {
+    fn sequence_range(path_text: &str, range: Range<usize>) -> Spec {
+        Spec {
             path: path(path_text),
-            def_byte_ranges: vec![range],
-            value: None,
+            symbol: Symbol::new(range, None),
             is_sequence: true,
         }
     }
 
-    fn scalar(path_text: &str, start: usize, value: &str) -> Symbol {
+    fn scalar(path_text: &str, start: usize, value: &str) -> Spec {
         let range = start..start + 1;
-        Symbol {
+        Spec {
             path: path(path_text),
-            def_byte_ranges: vec![range.clone()],
-            value: Some(ScalarValue {
-                text: value.to_string(),
-                byte_range: range,
-            }),
+            symbol: Symbol::new(
+                range.clone(),
+                Some(ScalarValue {
+                    text: value.to_string(),
+                    byte_range: range,
+                }),
+            ),
             is_sequence: false,
         }
     }
@@ -467,22 +281,23 @@ mod tests {
 
     #[test]
     fn whole_file_nested_mapping_leaf_paths_returns_only_leaves_in_document_order() {
-        // Whole-file extraction returns leaf paths in document order, omitting intermediate containers.
         let escaped_key = SymbolPath::from_segments(vec!["a/b~c".to_string()]);
         let escaped_range = 40..41;
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             container(path("/auth"), 0),
             container(path("/auth/signIn"), 5),
             scalar("/auth/signIn/title", 10, "Sign in"),
             scalar("/auth/signIn/desc", 20, "Enter details"),
             container(path("/auth/signUp"), 30),
-            Symbol {
+            Spec {
                 path: escaped_key,
-                def_byte_ranges: vec![escaped_range.clone()],
-                value: Some(ScalarValue {
-                    text: "v".to_string(),
-                    byte_range: escaped_range,
-                }),
+                symbol: Symbol::new(
+                    escaped_range.clone(),
+                    Some(ScalarValue {
+                        text: "v".to_string(),
+                        byte_range: escaped_range,
+                    }),
+                ),
                 is_sequence: false,
             },
         ]);
@@ -507,8 +322,7 @@ mod tests {
 
     #[test]
     fn sequence_inside_mapping_leaf_paths_stops_at_sequence() {
-        // Descent stops at a list symbol, yielding the list's own path instead of its elements.
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             sequence("/allowed_ips", 0),
             scalar("/allowed_ips/0", 1, "10.0.0.1"),
             scalar("/allowed_ips/1", 2, "10.0.0.2"),
@@ -529,15 +343,13 @@ mod tests {
 
     #[test]
     fn empty_root_mapping_leaf_paths_returns_empty_list() {
-        // An empty root mapping yields no paths so the caller can report an empty side.
         let symbols = Symbols::default();
         assert_eq!(symbols.leaf_paths(SymbolRoot::File), Ok(Vec::new()));
     }
 
     #[test]
     fn root_sequence_leaf_paths_returns_root_is_sequence() {
-        // A whole-file root list has no nested paths.
-        let empty_list = Symbols::with_sequence_root(Vec::new());
+        let empty_list = symbols_from_specs([], HashMap::new(), HashMap::new(), true);
         assert_eq!(
             empty_list.leaf_paths(SymbolRoot::File),
             Err(LeafPathsError::RootIsSequence)
@@ -547,7 +359,8 @@ mod tests {
             "file root is a list and has no nested paths"
         );
 
-        let non_empty_list = Symbols::with_sequence_root(vec![scalar("/0", 1, "a")]);
+        let non_empty_list =
+            symbols_from_specs([scalar("/0", 1, "a")], HashMap::new(), HashMap::new(), true);
         assert_eq!(
             non_empty_list.leaf_paths(SymbolRoot::File),
             Err(LeafPathsError::RootIsSequence)
@@ -556,8 +369,7 @@ mod tests {
 
     #[test]
     fn symbol_subtree_leaf_paths_returns_relative_paths() {
-        // Targeting a container symbol returns leaf paths relative to that symbol.
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             container(path("/data"), 0),
             container(path("/data/db"), 1),
             scalar("/data/db/host", 2, "localhost"),
@@ -578,8 +390,7 @@ mod tests {
 
     #[test]
     fn targeted_sequence_element_leaf_paths_descends_into_element() {
-        // Targeting one element of a list (by index or filter) returns leaf paths inside that element.
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             sequence("/services", 0),
             container(path("/services/0"), 1),
             scalar("/services/0/name", 2, "web"),
@@ -606,8 +417,7 @@ mod tests {
 
     #[test]
     fn empty_container_target_leaf_paths_returns_empty_list() {
-        // Targeting an empty container symbol returns no leaf paths.
-        let symbols = Symbols::from(vec![container(path("/empty"), 0)]);
+        let symbols = symbols_from([container(path("/empty"), 0)]);
 
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::Symbol(&path("/empty"))),
@@ -617,8 +427,7 @@ mod tests {
 
     #[test]
     fn container_with_value_and_children_leaf_paths_descends_into_children() {
-        // A container symbol that also holds a value (such as a Markdown section or JS object) still descends into its children.
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             scalar("/messages", 0, "{ title: 'Hi' }"),
             scalar("/messages/title", 5, "Hi"),
         ]);
@@ -635,8 +444,7 @@ mod tests {
 
     #[test]
     fn list_target_leaf_paths_returns_target_is_sequence() {
-        // Targeting a list symbol reports that it has no nested paths.
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             sequence("/allowed_ips", 0),
             scalar("/allowed_ips/0", 1, "10.0.0.1"),
             sequence("/empty_list", 5),
@@ -658,8 +466,7 @@ mod tests {
 
     #[test]
     fn scalar_target_leaf_paths_returns_target_is_scalar() {
-        // Targeting a scalar symbol reports that it has no nested paths.
-        let symbols = Symbols::from(vec![scalar("/title", 0, "Sign in")]);
+        let symbols = symbols_from([scalar("/title", 0, "Sign in")]);
 
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::Symbol(&path("/title"))),
@@ -673,8 +480,7 @@ mod tests {
 
     #[test]
     fn missing_target_leaf_paths_returns_resolve_error() {
-        // Targeting a path that does not exist returns the resolution error.
-        let symbols = Symbols::from(vec![scalar("/title", 0, "Sign in")]);
+        let symbols = symbols_from([scalar("/title", 0, "Sign in")]);
 
         match symbols.leaf_paths(SymbolRoot::Symbol(&path("/nope"))) {
             Err(err @ LeafPathsError::Resolve(_)) => {
@@ -686,8 +492,7 @@ mod tests {
 
     #[test]
     fn repeated_sibling_paths_leaf_paths_keeps_repeats_in_document_order() {
-        // Repeated sibling paths stay separate in document order for whole-file extraction.
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             element("/ingress", 0..30),
             scalar("/ingress/name", 10, "http"),
             scalar("/ingress/port", 21, "80"),
@@ -713,8 +518,7 @@ mod tests {
 
     #[test]
     fn filtered_repeated_sibling_leaf_paths_scopes_to_matched_sibling() {
-        // Filtering among repeated siblings extracts only the matched sibling's nested paths.
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             element("/ingress", 0..30),
             scalar("/ingress/name", 10, "http"),
             scalar("/ingress/port", 21, "80"),
@@ -735,14 +539,16 @@ mod tests {
 
     #[test]
     fn unreadable_symbol_in_compared_tree_leaf_paths_returns_unreadable() {
-        let symbols = Symbols::with_unreadable(
-            vec![
+        let symbols = symbols_from_specs(
+            [
                 container(path("/a"), 0),
                 scalar("/a/ok", 5, "1"),
                 container(path("/b"), 20),
                 scalar("/b/ok", 25, "2"),
             ],
             HashMap::from([(path("/a/bad"), "syntax error in a/bad".to_string())]),
+            HashMap::new(),
+            false,
         );
 
         assert_eq!(
@@ -761,14 +567,16 @@ mod tests {
 
     #[test]
     fn unreadable_symbol_in_unrelated_sibling_leaf_paths_succeeds() {
-        let symbols = Symbols::with_unreadable(
-            vec![
+        let symbols = symbols_from_specs(
+            [
                 container(path("/a"), 0),
                 scalar("/a/ok", 5, "1"),
                 container(path("/b"), 20),
                 scalar("/b/ok", 25, "2"),
             ],
             HashMap::from([(path("/a/bad"), "syntax error in a/bad".to_string())]),
+            HashMap::new(),
+            false,
         );
 
         assert_eq!(
@@ -779,14 +587,16 @@ mod tests {
 
     #[test]
     fn skipped_syntax_error_in_compared_tree_leaf_paths_returns_unreadable() {
-        let symbols = Symbols::with_skipped(
-            vec![
+        let symbols = symbols_from_specs(
+            [
                 container(path("/a"), 0),
                 scalar("/a/child", 5, "1"),
                 container(path("/b"), 20),
                 scalar("/b/ok", 25, "2"),
             ],
+            HashMap::new(),
             HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
+            false,
         );
 
         assert_eq!(
@@ -805,14 +615,16 @@ mod tests {
 
     #[test]
     fn skipped_syntax_error_in_unrelated_sibling_leaf_paths_succeeds() {
-        let symbols = Symbols::with_skipped(
-            vec![
+        let symbols = symbols_from_specs(
+            [
                 container(path("/a"), 0),
                 scalar("/a/child", 5, "1"),
                 container(path("/b"), 20),
                 scalar("/b/ok", 25, "2"),
             ],
+            HashMap::new(),
             HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
+            false,
         );
 
         assert_eq!(
@@ -823,7 +635,7 @@ mod tests {
 
     #[test]
     fn mixed_mapping_and_repeated_sequences_at_same_path_leaf_paths_keeps_mapping_children() {
-        let symbols = Symbols::from(vec![
+        let symbols = symbols_from([
             element("/foo", 0..10),
             scalar("/foo/a", 2, "1"),
             sequence_range("/foo", 10..20),
@@ -839,9 +651,8 @@ mod tests {
     }
 
     #[test]
-    fn out_of_order_repeated_siblings_leaf_paths_marks_enclosing_sibling() {
-        // Non-sorted ranges exercise the linear fallback in both `mark_enclosing` and `contains`.
-        let symbols = Symbols::from(vec![
+    fn out_of_order_repeated_siblings_leaf_paths_orders_leaves_by_byte_offset() {
+        let symbols = symbols_from([
             element("/foo", 20..30),
             sequence_range("/foo", 0..10),
             scalar("/foo/a", 22, "1"),
@@ -867,7 +678,7 @@ mod tests {
         let empty_base = count * 10;
         syms.push(element("/item", empty_base..empty_base + 5));
 
-        let leaves = Symbols::from(syms).leaf_paths(SymbolRoot::File).unwrap();
+        let leaves = symbols_from(syms).leaf_paths(SymbolRoot::File).unwrap();
 
         assert_eq!(leaves.len(), count * 2 + 1);
         assert_eq!(
@@ -890,7 +701,7 @@ mod tests {
             ));
         }
 
-        let leaves = Symbols::from(syms).leaf_paths(SymbolRoot::File).unwrap();
+        let leaves = symbols_from(syms).leaf_paths(SymbolRoot::File).unwrap();
 
         assert_eq!(leaves.len(), 1);
         assert_eq!(leaves[0].path.segments().len(), depth);
@@ -898,9 +709,8 @@ mod tests {
     }
 
     #[test]
-    fn missing_intermediate_container_leaf_paths_still_marks_grandparent() {
-        // Without a symbol at `/a/b`, `/a/b/c` must keep walking upward and mark `/a`.
-        let symbols = Symbols::from(vec![container(path("/a"), 0), scalar("/a/b/c", 5, "v")]);
+    fn missing_intermediate_container_leaf_paths_still_descends_to_leaf() {
+        let symbols = symbols_from([container(path("/a"), 0), scalar("/a/b/c", 5, "v")]);
 
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::File).unwrap()),
@@ -909,9 +719,8 @@ mod tests {
     }
 
     #[test]
-    fn non_enclosing_repeated_parent_leaf_paths_still_marks_grandparent() {
-        // When no `/a/b` sibling encloses `/a/b/c`, the walk continues past `/a/b` to mark `/a`.
-        let symbols = Symbols::from(vec![
+    fn non_enclosing_repeated_parent_leaf_paths_keeps_empty_siblings_and_extension_leaf() {
+        let symbols = symbols_from([
             element("/a", 0..100),
             element("/a/b", 10..20),
             element("/a/b", 30..40),
@@ -939,7 +748,7 @@ mod tests {
             ));
         }
 
-        let leaves = Symbols::from(syms).leaf_paths(SymbolRoot::File).unwrap();
+        let leaves = symbols_from(syms).leaf_paths(SymbolRoot::File).unwrap();
 
         assert_eq!(leaves.len(), 2);
         assert_eq!(leaves[0].path.to_string(), "/items");

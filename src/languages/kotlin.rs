@@ -612,7 +612,7 @@ val FINE = "ok"
 
         let symbols = kotlin(&source)?;
 
-        assert_eq!(symbols.symbols.len(), depth);
+        assert_eq!(symbols.entries().len(), depth);
         Ok(())
     }
 

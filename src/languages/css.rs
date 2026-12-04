@@ -8,8 +8,7 @@ use crate::languages::{
     c_style_multiline_comment_processor,
 };
 use crate::position::LineIndex;
-use crate::symbols::SymbolPath;
-use crate::symbols::{ScalarValue, Symbol, Symbols, SymbolsParser};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, SourcePosition, StyleSheetParser,
@@ -98,8 +97,9 @@ impl SymbolsParser for CssSymbolsParser {
         let text = source.strip_prefix('\u{feff}').unwrap_or(source);
         let mut walk = Walk {
             source: text,
-            path: Vec::new(),
-            symbols: Vec::new(),
+            bom: source.len() - text.len(),
+            parent: NodeId::ROOT,
+            builder: SymbolsBuilder::new(),
             skipped: Vec::new(),
         };
         let mut input = Parser::new(text);
@@ -108,27 +108,20 @@ impl SymbolsParser for CssSymbolsParser {
             .collect();
         walk.add_skipped(&skipped);
         let skipped = walk.skipped_words();
-        // The walk gives byte ranges in `text`, and a symbol's ranges are in `source`.
-        let bom = source.len() - text.len();
-        let mut symbols = walk.symbols;
-        for symbol in &mut symbols {
-            for range in &mut symbol.def_byte_ranges {
-                *range = range.start + bom..range.end + bom;
-            }
-            if let Some(value) = &mut symbol.value {
-                value.byte_range = value.byte_range.start + bom..value.byte_range.end + bom;
-            }
-        }
-        Ok(Symbols::with_skipped(symbols, skipped))
+        walk.builder.set_skipped(skipped);
+        Ok(walk.builder.build())
     }
 }
 
 /// What a walk of a CSS file has found so far.
 struct Walk<'s> {
     source: &'s str,
-    /// The segments from the top of the file to the rule the walk is in.
-    path: Vec<String>,
-    symbols: Vec<Symbol>,
+    /// The length of the BOM before `source`. The walk gives byte ranges in `source`, and a
+    /// symbol's ranges count the BOM too.
+    bom: usize,
+    /// The node of the rule the walk is in.
+    parent: NodeId,
+    builder: SymbolsBuilder,
     /// The byte range of each part that cssparser skipped.
     skipped: Vec<Range<usize>>,
 }
@@ -137,15 +130,9 @@ impl Walk<'_> {
     /// Adds the symbol of a rule or an at-rule, and the symbols in its block. The rule starts at
     /// `start`, `head` is its selector, or its name and prelude, and `block` holds its block.
     fn add_rule(&mut self, start: usize, head: &str, block: &mut Parser) {
-        let index = self.symbols.len();
-        self.path.push(segment(head));
-        self.symbols.push(Symbol {
-            path: SymbolPath::from_segments(self.path.clone()),
-            // Set once the block has been read, when its end is known.
-            def_byte_ranges: Vec::new(),
-            value: None,
-            is_sequence: false,
-        });
+        // The symbol is set once the block has been read, when its end is known.
+        let id = self.builder.add_scope(self.parent, segment(head));
+        let parent = std::mem::replace(&mut self.parent, id);
         let skipped: Vec<&str> = RuleBodyParser::new(block, self)
             .filter_map(|item| item.err().map(|(_, text, _)| text))
             .collect();
@@ -155,9 +142,9 @@ impl Walk<'_> {
         if self.source.as_bytes().get(end) == Some(&b'}') {
             end += 1;
         }
-        let definition = start..end;
-        self.symbols[index].def_byte_ranges = vec![definition];
-        self.path.pop();
+        let definition = start + self.bom..end + self.bom;
+        self.builder.set_symbol(id, Symbol::new(definition, None));
+        self.parent = parent;
     }
 
     /// Adds `skipped`, the parts of the file that cssparser skipped.
@@ -330,18 +317,17 @@ impl<'i> DeclarationParser<'i> for Walk<'_> {
             // Any other value, strings and all, stays as written.
             _ => input.slice(written.clone()).to_string(),
         };
-        let byte_range = written.start.byte_index()..written.end.byte_index();
+        let byte_range = written.start.byte_index() + self.bom..written.end.byte_index() + self.bom;
         let definition_end = tokens
             .last()
             .map_or(value_start, |(range, _)| range.end)
             .byte_index();
-        let definition = start.position().byte_index()..definition_end;
-        self.symbols.push(Symbol {
-            path: SymbolPath::from_segments([self.path.as_slice(), &[name.to_string()]].concat()),
-            def_byte_ranges: vec![definition],
-            value: Some(ScalarValue { text, byte_range }),
-            is_sequence: false,
-        });
+        let definition = start.position().byte_index() + self.bom..definition_end + self.bom;
+        self.builder.add_symbol(
+            self.parent,
+            name.to_string(),
+            Symbol::new(definition, Some(ScalarValue { text, byte_range })),
+        );
         Ok(())
     }
 }
@@ -707,9 +693,9 @@ h1, h2 { margin: 0 }
 "#;
 
         let paths: Vec<SymbolPath> = css(source)?
-            .symbols
+            .entries()
             .into_iter()
-            .map(|symbol| symbol.path)
+            .map(|(path, _)| path)
             .collect();
         assert_eq!(
             paths,
@@ -724,9 +710,9 @@ h1, h2 { margin: 0 }
         // CSS white space is only a space, a tab, a line break and a form feed. An NBSP is part
         // of a name.
         let paths: Vec<SymbolPath> = css(".a\u{a0}b c {}\n.d\t\r\n\u{c}e {}")?
-            .symbols
+            .entries()
             .into_iter()
-            .map(|symbol| symbol.path)
+            .map(|(path, _)| path)
             .collect();
         assert_eq!(paths, vec![path(&[".a\u{a0}b c"]), path(&[".d e"])]);
         Ok(())

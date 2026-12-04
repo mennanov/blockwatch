@@ -2,8 +2,7 @@ use crate::languages::{
     LanguageParser, LanguageParserImpl, SLASH_MARKERS, c_style_comments_parser,
     ensure_no_syntax_error, members, node_text, tree_sitter_parser,
 };
-use crate::symbols::SymbolPath;
-use crate::symbols::{ScalarValue, Symbol, Symbols, SymbolsParser};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::{Context, bail};
 use tree_sitter::Node;
 
@@ -57,13 +56,10 @@ enum Member<'tree> {
 /// The state of a walk over a JSON document.
 struct Walk<'s, 'tree> {
     source: &'s str,
-    /// The path to the last member walked. Before each member, the walk cuts it back to the path
-    /// to the value that holds the member.
-    path: Vec<String>,
-    symbols: Vec<Symbol>,
-    /// The members that still need symbols, the next one last. Each comes with the length of the
-    /// path to the value that holds it.
-    pending: Vec<(usize, Member<'tree>)>,
+    builder: SymbolsBuilder,
+    /// The members that still need symbols, the next one last. Each comes with the [`NodeId`] of
+    /// the container that holds it.
+    pending: Vec<(NodeId, Member<'tree>)>,
 }
 
 impl<'s, 'tree> Walk<'s, 'tree> {
@@ -73,51 +69,45 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     /// # Errors
     /// Returns an error if a string is not valid JSON. The error is about the first such string.
     fn symbols_in(source: &'s str, document: Node<'tree>) -> anyhow::Result<Symbols> {
-        let mut walk = Walk {
-            source,
-            path: Vec::new(),
-            symbols: Vec::new(),
-            pending: Vec::new(),
-        };
         let top_level = members(document);
         let root_is_sequence =
             !top_level.is_empty() && top_level.iter().all(|value| value.kind() == "array");
+        let builder = if root_is_sequence {
+            SymbolsBuilder::with_sequence_root()
+        } else {
+            SymbolsBuilder::new()
+        };
+        let mut walk = Walk {
+            source,
+            builder,
+            pending: Vec::new(),
+        };
         // The grammar reads several values one after the other, and a path can't say which one it
         // means, so their members all start at the root. The stack takes the last member first,
         // so the values go on it in reverse.
         for value in top_level.into_iter().rev() {
-            walk.push_members(value);
+            walk.push_members(NodeId::ROOT, value);
         }
         // The walk keeps its own stack, as deeply nested values could overflow the call stack.
-        while let Some((depth, member)) = walk.pending.pop() {
-            // Members come off the stack in document order. So every member walked since the
-            // value that holds `member` is inside that value, and the path still starts with the
-            // path to that value.
-            walk.path.truncate(depth);
-            walk.add_member_symbol(member)?;
+        while let Some((parent, member)) = walk.pending.pop() {
+            walk.add_member_symbol(parent, member)?;
         }
-        if root_is_sequence {
-            Ok(Symbols::with_sequence_root(walk.symbols))
-        } else {
-            Ok(Symbols::from(walk.symbols))
-        }
+        Ok(walk.builder.build())
     }
 
-    /// Puts the members of `value`, the value at the current path, on `pending`. A scalar has
-    /// none.
-    fn push_members(&mut self, value: Node<'tree>) {
-        let depth = self.path.len();
+    /// Puts the members of `value`, held by `parent`, on `pending`. A scalar has none.
+    fn push_members(&mut self, parent: NodeId, value: Node<'tree>) {
         let first = self.pending.len();
         let members = members(value).into_iter();
         match value.kind() {
             "object" => {
                 self.pending
-                    .extend(members.map(|pair| (depth, Member::Pair(pair))));
+                    .extend(members.map(|pair| (parent, Member::Pair(pair))));
             }
             "array" => {
                 let items = members.enumerate();
                 self.pending
-                    .extend(items.map(|(index, item)| (depth, Member::Item(item, index))));
+                    .extend(items.map(|(index, item)| (parent, Member::Item(item, index))));
             }
             _ => {}
         }
@@ -125,13 +115,12 @@ impl<'s, 'tree> Walk<'s, 'tree> {
         self.pending[first..].reverse();
     }
 
-    /// Adds the symbol of `member`. The current path is the path to the value that holds it.
-    /// The members of its value go to `pending`.
+    /// Adds the symbol of `member` under `parent`. The members of its value go to `pending`.
     ///
     /// # Errors
     /// Returns an error if its key or its value is a string that is not valid JSON.
-    fn add_member_symbol(&mut self, member: Member<'tree>) -> anyhow::Result<()> {
-        let (written, value) = match member {
+    fn add_member_symbol(&mut self, parent: NodeId, member: Member<'tree>) -> anyhow::Result<()> {
+        let (segment, written, value) = match member {
             Member::Pair(pair) => {
                 let key = pair
                     .child_by_field_name("key")
@@ -139,29 +128,32 @@ impl<'s, 'tree> Walk<'s, 'tree> {
                 let value = pair
                     .child_by_field_name("value")
                     .context("unexpected JSON pair without a value")?;
-                self.path.push(decode_node(&key, self.source)?);
-                (pair, value)
+                (decode_node(&key, self.source)?, pair, value)
             }
-            Member::Item(item, index) => {
-                self.path.push(index.to_string());
-                (item, item)
-            }
+            Member::Item(item, index) => (index.to_string(), item, item),
         };
-        let scalar = match value.kind() {
-            "object" | "array" => None,
-            "string" | "number" | "true" | "false" | "null" => Some(ScalarValue {
-                text: decode_node(&value, self.source)?,
-                byte_range: value.byte_range(),
-            }),
+        let id = match value.kind() {
+            "object" => {
+                self.builder
+                    .add_symbol(parent, segment, Symbol::new(written.byte_range(), None))
+            }
+            "array" => self
+                .builder
+                .add_sequence(parent, segment, written.byte_range()),
+            "string" | "number" | "true" | "false" | "null" => {
+                let scalar = ScalarValue {
+                    text: decode_node(&value, self.source)?,
+                    byte_range: value.byte_range(),
+                };
+                self.builder.add_symbol(
+                    parent,
+                    segment,
+                    Symbol::new(written.byte_range(), Some(scalar)),
+                )
+            }
             other => bail!("unexpected {other} in a JSON value"),
         };
-        self.symbols.push(Symbol {
-            path: SymbolPath::from_segments(self.path.clone()),
-            def_byte_ranges: vec![written.byte_range()],
-            value: scalar,
-            is_sequence: value.kind() == "array",
-        });
-        self.push_members(value);
+        self.push_members(id, value);
         Ok(())
     }
 }
@@ -185,19 +177,19 @@ mod tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::values_as_written;
     use crate::position::Position;
-    use crate::symbols::{LeafPathsError, SymbolRoot};
+    use crate::symbols::{LeafPathsError, SymbolPath, SymbolRoot};
     use std::collections::HashMap;
     use std::ops::Range;
 
     /// The symbols `source` derives, as `(path, value)` pairs in the order they were derived.
     fn derived_symbols(source: &str) -> anyhow::Result<Vec<(String, Option<String>)>> {
-        Ok(parser()
-            .parse_symbols(source)?
-            .symbols
+        let parsed = parser().parse_symbols(source)?;
+        Ok(parsed
+            .entries()
             .into_iter()
-            .map(|symbol| {
-                let value = symbol.value.map(|value| value.text);
-                (symbol.path.to_string(), value)
+            .map(|(path, symbol)| {
+                let value = symbol.value.as_ref().map(|value| value.text.clone());
+                (path.to_string(), value)
             })
             .collect())
     }
@@ -346,13 +338,13 @@ mod tests {
         let source = r#"{
   "é": [1, 22]
 }"#;
-        let ranges: Vec<PathAndRanges> = parser()
-            .parse_symbols(source)?
-            .symbols
-            .iter()
-            .map(|symbol| {
+        let parsed = parser().parse_symbols(source)?;
+        let ranges: Vec<PathAndRanges> = parsed
+            .entries()
+            .into_iter()
+            .map(|(path, symbol)| {
                 (
-                    symbol.path.to_string(),
+                    path.to_string(),
                     symbol.def_byte_ranges.clone(),
                     symbol.position_ranges(source),
                 )
@@ -401,7 +393,7 @@ mod tests {
 
         let symbols = parser().parse_symbols(&source)?;
 
-        assert_eq!(symbols.symbols.len(), 2 * depth);
+        assert_eq!(symbols.entries().len(), 2 * depth);
         Ok(())
     }
 
@@ -475,21 +467,25 @@ mod tests {
             object_symbols.leaf_paths(SymbolRoot::File).is_ok(),
             "root object has leaf paths"
         );
-        let sequence_paths: Vec<String> = object_symbols
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.is_sequence)
-            .map(|symbol| symbol.path.to_string())
-            .collect();
-        assert_eq!(sequence_paths, ["/arr", "/arr/1", "/empty_arr"]);
-        for non_sequence in ["/obj", "/empty_obj", "/arr/0", "/scalar"] {
-            let symbol = object_symbols
-                .symbols
-                .iter()
-                .find(|symbol| symbol.path.to_string() == non_sequence)
-                .unwrap();
-            assert!(!symbol.is_sequence, "{non_sequence}");
+        for sequence in ["/arr", "/arr/1", "/empty_arr"] {
+            assert_eq!(
+                object_symbols.leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse(sequence)?)),
+                Err(LeafPathsError::TargetIsSequence),
+                "{sequence}"
+            );
         }
+        for container in ["/obj", "/empty_obj", "/arr/0"] {
+            assert!(
+                object_symbols
+                    .leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse(container)?))
+                    .is_ok(),
+                "{container}"
+            );
+        }
+        assert_eq!(
+            object_symbols.leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse("/scalar")?)),
+            Err(LeafPathsError::TargetIsScalar)
+        );
         Ok(())
     }
 

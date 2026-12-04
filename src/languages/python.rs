@@ -895,7 +895,7 @@ def broken(:
                 " ".repeat(class_depth)
             )))
             .collect();
-        assert_eq!(python(&classes)?.symbols.len(), class_depth);
+        assert_eq!(python(&classes)?.entries().len(), class_depth);
 
         let dict_depth = 3_000;
         let dicts = format!(
@@ -904,7 +904,7 @@ def broken(:
             "}".repeat(dict_depth - 1)
         );
         // D plus `dict_depth - 1` "a" keys plus 1 "k" key.
-        assert_eq!(python(&dicts)?.symbols.len(), dict_depth + 1);
+        assert_eq!(python(&dicts)?.entries().len(), dict_depth + 1);
         Ok(())
     }
 

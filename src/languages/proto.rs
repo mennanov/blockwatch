@@ -304,7 +304,7 @@ extend Other {
 
         let symbols = proto(&source)?;
 
-        assert_eq!(symbols.symbols.len(), depth);
+        assert_eq!(symbols.entries().len(), depth);
         Ok(())
     }
 

@@ -8,8 +8,7 @@ use crate::languages::{
     Comment, CommentsParser, LanguageParser, LanguageParserImpl, blank_line_marker,
 };
 use crate::position::LineIndex;
-use crate::symbols::SymbolPath;
-use crate::symbols::{ScalarValue, Symbol, Symbols, SymbolsParser};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::bail;
 use makefile_lossless::{
     AssignmentOperator, Makefile, MakefileVariant, ParseErrorKind, Rule, TextRange,
@@ -69,14 +68,17 @@ impl SymbolsParser for MakefileSymbolsParser {
             bail!("line {}: {}", error.line, error.message);
         }
         let tree = parsed.tree();
-        let mut symbols: Vec<Symbol> = tree
+        let mut builder = SymbolsBuilder::new();
+        for (name, symbol) in tree
             .variable_definitions()
             .filter_map(|variable| variable_symbol(source, &variable))
-            .collect();
-        symbols.extend(tree.rules().flat_map(|rule| rule_symbols(source, &rule)));
-        // The sort is stable, so the targets of a rule keep their order.
-        symbols.sort_by_key(|symbol| symbol.def_byte_ranges.first().map(|range| range.start));
-        Ok(Symbols::from(symbols))
+        {
+            builder.add_symbol(NodeId::ROOT, name, symbol);
+        }
+        for rule in tree.rules() {
+            add_rule_symbols(source, &rule, &mut builder);
+        }
+        Ok(builder.build())
     }
 }
 
@@ -111,7 +113,7 @@ fn stops_run(kind: ParseErrorKind) -> bool {
 /// The symbol of `variable`, a variable definition in `source`, or `None` when it sets no
 /// variable for the whole file, as with `+=`, `undefine`, `export NAME`, `build: NAME = x` or a
 /// computed name such as `$(PKG)_DIR`.
-fn variable_symbol(source: &str, variable: &VariableDefinition) -> Option<Symbol> {
+fn variable_symbol(source: &str, variable: &VariableDefinition) -> Option<(String, Symbol)> {
     if variable.assignment_operator_kind() == Some(AssignmentOperator::Append)
         || variable.is_target_specific()
     {
@@ -120,37 +122,35 @@ fn variable_symbol(source: &str, variable: &VariableDefinition) -> Option<Symbol
     let name = variable.name().filter(|name| is_name(name))?;
     // `undefine NAME` and `export NAME` have no value.
     let value = variable.value_for(MakefileVariant::GNUMake)?;
-    Some(Symbol {
-        path: SymbolPath::from_segments(vec![name]),
-        def_byte_ranges: vec![trim_end(source, variable.text_range())],
-        value: Some(ScalarValue {
-            // Make keeps the white space at the end, but no one could see it fail a check.
-            text: value.trim_end().to_string(),
-            byte_range: trim_end(source, variable.value_range()?),
-        }),
-        is_sequence: false,
-    })
+    Some((
+        name,
+        Symbol::new(
+            trim_end(source, variable.text_range()),
+            Some(ScalarValue {
+                // Make keeps the white space at the end, but no one could see it fail a check.
+                text: value.trim_end().to_string(),
+                byte_range: trim_end(source, variable.value_range()?),
+            }),
+        ),
+    ))
 }
 
-/// A symbol for each target of `rule`, a rule in `source`, that a path can refer to, in the
+/// Adds a symbol for each target of `rule`, a rule in `source`, that a path can refer to, in the
 /// order the rule lists them. Each one covers the whole rule.
-fn rule_symbols(source: &str, rule: &Rule) -> Vec<Symbol> {
+fn add_rule_symbols(source: &str, rule: &Rule, builder: &mut SymbolsBuilder) {
     // A target-specific variable, such as `build: NAME = x`, adds no recipe to `build`.
     if rule.scoped_assignment().is_some() {
-        return Vec::new();
+        return;
     }
     let has_prerequisites =
         rule.prerequisites().next().is_some() || rule.order_only_prerequisites().next().is_some();
     let range = trim_end(source, rule.text_range());
-    rule.targets()
+    for target in rule
+        .targets()
         .filter(|target| is_name(target) && has_name(target, has_prerequisites))
-        .map(|target| Symbol {
-            path: SymbolPath::from_segments(vec![target]),
-            def_byte_ranges: vec![range.clone()],
-            value: None,
-            is_sequence: false,
-        })
-        .collect()
+    {
+        builder.add_symbol(NodeId::ROOT, target, Symbol::new(range.clone(), None));
+    }
 }
 
 /// Whether `name` is a name that a path can refer to. A name with white space is an error for
@@ -493,15 +493,16 @@ endef
 
         // Each value with the text of the source where it is written. The two differ only when
         // make reads the value differently from how it is written.
-        let values: Vec<(String, String, &str)> = makefile(source)?
-            .symbols
+        let parsed = makefile(source)?;
+        let values: Vec<(String, String, &str)> = parsed
+            .entries()
             .into_iter()
-            .map(|symbol| {
-                let value = symbol.value.expect("a variable has a value");
+            .map(|(path, symbol)| {
+                let value = symbol.value.as_ref().expect("a variable has a value");
                 (
-                    symbol.path.to_string(),
-                    value.text,
-                    &source[value.byte_range],
+                    path.to_string(),
+                    value.text.clone(),
+                    &source[value.byte_range.clone()],
                 )
             })
             .collect();

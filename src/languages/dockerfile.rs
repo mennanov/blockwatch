@@ -3,7 +3,7 @@ use crate::languages::{
     self, CommentsParser, LanguageParser, LanguageParserImpl, node_text, tree_sitter_parser,
     walk_tree,
 };
-use crate::symbols::{ScalarValue, Symbol, SymbolPath, Symbols, SymbolsParser};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::Context;
 use tree_sitter::Node;
 
@@ -29,16 +29,15 @@ impl SymbolsParser for DockerfileSymbolsParser {
             .parse(source, None)
             .context("failed to parse syntax tree")?;
         let (definitions, stages) = collect_instructions(tree.root_node(), source);
-        let mut parsed = code_symbols::symbols(
+        Ok(code_symbols::symbols(
+            stages.builder,
             &tree,
             source,
             &definitions,
             &decode_string,
             Some('"'),
             &['-', '.'],
-        );
-        stages.merge_into(&mut parsed);
-        Ok(parsed)
+        ))
     }
 }
 
@@ -48,28 +47,25 @@ impl SymbolsParser for DockerfileSymbolsParser {
 struct StageIndices {
     next_index: usize,
     broken_reason: Option<String>,
-    symbols: Vec<Symbol>,
-    unreadable: Vec<(SymbolPath, String)>,
+    /// The stage symbols, and the indexes of stages that can't be read.
+    builder: SymbolsBuilder,
 }
 
 impl StageIndices {
     /// Records a parsed `FROM` instruction as the next 0-based stage symbol, or marks its index
     /// unreadable when it or an earlier skipped `FROM` has a syntax error.
     fn record_stage(&mut self, from: Node<'_>, source: &str) {
-        let path = SymbolPath::from_segments(vec![self.next_index.to_string()]);
+        let index = self.next_index.to_string();
         self.next_index += 1;
         if let Some(reason) = self.stage_error(from, source) {
-            self.unreadable.push((path, reason));
+            self.builder.add_unreadable(NodeId::ROOT, index, reason);
         } else {
-            self.symbols.push(Symbol {
-                path,
-                def_byte_ranges: vec![from.byte_range()],
-                value: stage_image(from).map(|image| ScalarValue {
-                    text: node_text(&image, source).to_string(),
-                    byte_range: image.byte_range(),
-                }),
-                is_sequence: false,
+            let image = stage_image(from).map(|image| ScalarValue {
+                text: node_text(&image, source).to_string(),
+                byte_range: image.byte_range(),
             });
+            self.builder
+                .add_symbol(NodeId::ROOT, index, Symbol::new(from.byte_range(), image));
         }
     }
 
@@ -93,23 +89,9 @@ impl StageIndices {
                     )
                 })
                 .clone();
-            let path = SymbolPath::from_segments(vec![self.next_index.to_string()]);
+            let index = self.next_index.to_string();
             self.next_index += 1;
-            self.unreadable.push((path, reason));
-        }
-    }
-
-    /// Merges the collected stage symbols and unreadable indices into `parsed`, keeping document
-    /// order with each `/<index>` ahead of its named alias.
-    fn merge_into(mut self, parsed: &mut Symbols) {
-        if !self.symbols.is_empty() {
-            self.symbols.extend(std::mem::take(&mut parsed.symbols));
-            self.symbols
-                .sort_by_key(|symbol| symbol.def_byte_ranges[0].start);
-            parsed.symbols = self.symbols;
-        }
-        for (path, reason) in self.unreadable {
-            parsed.unreadable.entry(path).or_insert(reason);
+            self.builder.add_unreadable(NodeId::ROOT, index, reason);
         }
     }
 
@@ -657,7 +639,7 @@ mod symbols_tests {
     use crate::languages::code_symbols::test_utils::{
         decode_error, symbol, symbols, syntax_error, unresolved,
     };
-    use crate::symbols::{Symbols, SymbolsParser};
+    use crate::symbols::{SymbolPath, Symbols, SymbolsParser};
 
     /// The symbols of `source`, a Dockerfile.
     fn dockerfile(source: &str) -> anyhow::Result<Symbols> {

@@ -402,17 +402,11 @@ impl BlockWithContext {
 #[cfg(test)]
 mod content_tests {
     use super::*;
-    use crate::symbols::SymbolPath;
 
     #[test]
     fn symbol_with_several_ranges_of_symbol_puts_each_line_at_the_first_range() {
         let source = "first\nunrelated\nsecond\n";
-        let symbol = Symbol {
-            path: SymbolPath::parse("/a").expect("the path is valid"),
-            def_byte_ranges: vec![0..6, 16..23],
-            value: None,
-            is_sequence: false,
-        };
+        let symbol = Symbol::with_ranges(vec![0..6, 16..23], None);
 
         let content = Content::of_symbol(&symbol, source, &LineIndex::new(source));
 

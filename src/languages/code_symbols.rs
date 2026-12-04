@@ -3,8 +3,7 @@
 
 use super::{node_text, tree_sitter_parser, walk_tree};
 use crate::position::{Position, character_column_at};
-use crate::symbols::SymbolPath;
-use crate::symbols::{ScalarValue, Symbol, Symbols, SymbolsParser};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::{Context, anyhow};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -118,15 +117,23 @@ impl<L: CodeLanguage> SymbolsParser for CodeSymbolsParser<L> {
             .parse(source, None)
             .context("failed to parse syntax tree")?;
         let definitions = self.language.definitions(tree.root_node(), source);
-        Ok(build_symbols(
-            &tree,
+        let errors = syntax_errors(&tree);
+        let mut builder = SymbolsBuilder::new();
+        add_definitions(
+            &mut builder,
             source,
             &definitions,
+            &errors,
             &|node, source| self.language.decode_string(node, source),
             &|name, source| self.language.name_segment(name, source),
+        );
+        builder.set_skipped(skipped_names(
+            &errors,
+            source,
             L::NAME_QUOTES,
             L::NAME_PUNCTUATION,
-        ))
+        ));
+        Ok(builder.build())
     }
 }
 
@@ -148,8 +155,11 @@ impl<L: CodeLanguage> SymbolsParser for CodeSymbolsParser<L> {
 ///
 /// A definition with a problem of its own gives no symbol. Another definition at the same path
 /// keeps its symbol, and so does a clean definition whose name a skipped span holds.
+///
+/// `builder` holds the symbols that `definitions` don't give, such as the stages of a Dockerfile.
 // <block name="code-symbol-rules" affects="docs/symbols.md:code-files">
 pub(crate) fn symbols(
+    mut builder: SymbolsBuilder,
     tree: &Tree,
     source: &str,
     definitions: &[Definition],
@@ -158,67 +168,77 @@ pub(crate) fn symbols(
     name_punctuation: &[char],
 ) -> Symbols {
     let quotes = name_quote.as_slice();
-    build_symbols(
-        tree,
+    let errors = syntax_errors(tree);
+    add_definitions(
+        &mut builder,
         source,
         definitions,
+        &errors,
         decode_string,
         &|name, source| Cow::Borrowed(segment(node_text(name, source), quotes)),
-        quotes,
-        name_punctuation,
-    )
+    );
+    builder.set_skipped(skipped_names(&errors, source, quotes, name_punctuation));
+    builder.build()
 }
 
-/// Builds the [`Symbols`] of `source` from `definitions`, turning each name node into a segment
-/// with `name_segment`. `name_quotes` and `name_punctuation` tell [`names_in`] which names a
-/// skipped syntax error could hold.
-fn build_symbols(
-    tree: &Tree,
+/// Adds to `builder` a symbol for each name of `definitions`, the definitions of `source`,
+/// turning each name node into a segment with `name_segment`. `errors` are the syntax errors of
+/// the file. A name whose definition has a problem is unreadable instead.
+fn add_definitions(
+    builder: &mut SymbolsBuilder,
     source: &str,
     definitions: &[Definition],
+    errors: &[Node],
     decode_string: StringDecoder<'_>,
     name_segment: NameSegmenter<'_>,
-    name_quotes: &[char],
-    name_punctuation: &[char],
-) -> Symbols {
-    let errors = syntax_errors(tree);
-    let mut symbols = Vec::new();
-    let mut unreadable = HashMap::new();
-    let mut parent_segments = HashMap::new();
+) {
+    // The node of each name node under each parent, by the parent and the name's id in the syntax
+    // tree. One name node can sit under several parents, as the keys of the dict in Python's
+    // `A = B = {...}` do. A name that only scopes other names, such as an HCL label or the type of
+    // a Swift extension, gets a node without a symbol.
+    let mut nodes: HashMap<(NodeId, usize), NodeId> = HashMap::new();
     for definition in definitions {
-        for parent in &definition.parents {
-            parent_segments
-                .entry(parent.id())
-                .or_insert_with(|| name_segment(parent, source).into_owned());
-        }
-        let paths = definition.names.iter().map(|name| {
-            let name = name_segment(name, source);
-            let mut segments = Vec::with_capacity(definition.parents.len() + 1);
-            segments.extend(
-                definition
-                    .parents
-                    .iter()
-                    .map(|parent| parent_segments[&parent.id()].clone()),
-            );
-            segments.push(name.to_string());
-            (name, SymbolPath::from_segments(segments))
-        });
-        match read_value(definition, source, &errors, decode_string) {
-            Ok(value) => symbols.extend(paths.map(|(_, path)| Symbol {
-                path,
-                def_byte_ranges: vec![definition.range.clone()],
-                value: value.clone(),
-                is_sequence: false,
-            })),
-            Err(problem) => {
-                for (name, path) in paths {
-                    unreadable
-                        .entry(path)
-                        .or_insert_with(|| problem.reason(&name, source));
+        let parent = definition
+            .parents
+            .iter()
+            .fold(NodeId::ROOT, |parent, name| {
+                *nodes
+                    .entry((parent, name.id()))
+                    .or_insert_with(|| builder.add_scope(parent, name_segment(name, source)))
+            });
+        let value = read_value(definition, source, errors, decode_string);
+        for name in &definition.names {
+            let segment = name_segment(name, source);
+            let id = match &value {
+                Ok(value) => builder.add_symbol(
+                    parent,
+                    segment,
+                    Symbol::new(definition.range.clone(), value.clone()),
+                ),
+                Err(problem) => {
+                    builder.add_unreadable(
+                        parent,
+                        segment.as_ref(),
+                        problem.reason(&segment, source),
+                    );
+                    // The members of a definition with a problem can still be read.
+                    builder.add_scope(parent, segment)
                 }
-            }
+            };
+            nodes.insert((parent, name.id()), id);
         }
     }
+}
+
+/// Each name in the spans that the parser skipped among `errors`, the syntax errors of `source`,
+/// with the reason to report for it. `name_quotes` and `name_punctuation` tell [`names_in`] which
+/// names a span could hold.
+fn skipped_names(
+    errors: &[Node],
+    source: &str,
+    name_quotes: &[char],
+    name_punctuation: &[char],
+) -> HashMap<String, String> {
     // A skipped span can hold a definition that the walk never saw, so every name in it is
     // unreadable, defined or not.
     let mut skipped = HashMap::new();
@@ -229,7 +249,7 @@ fn build_symbols(
                 .or_insert_with(|| Problem::SyntaxError(*error).reason(name, source));
         }
     }
-    Symbols::new(symbols, unreadable, skipped)
+    skipped
 }
 
 /// The path segment of `name`, a name as the file writes it, without any of `quotes` around it.
@@ -727,14 +747,14 @@ pub(crate) mod test_utils {
         source: &str,
     ) -> Vec<(String, String, Option<String>)> {
         symbols
-            .symbols
-            .iter()
-            .map(|symbol| {
+            .entries()
+            .into_iter()
+            .map(|(path, symbol)| {
                 let [range] = symbol.def_byte_ranges.as_slice() else {
                     panic!("a code symbol is written in one place");
                 };
                 (
-                    symbol.path.to_string(),
+                    path.to_string(),
                     source[range.clone()].to_string(),
                     symbol.value.as_ref().map(|value| value.text.clone()),
                 )
@@ -762,14 +782,14 @@ pub(crate) mod test_utils {
         source: &'a str,
     ) -> Vec<(String, Option<&'a str>)> {
         symbols
-            .symbols
-            .iter()
-            .map(|symbol| {
+            .entries()
+            .into_iter()
+            .map(|(path, symbol)| {
                 let written = symbol
                     .value
                     .as_ref()
                     .map(|value| &source[value.byte_range.clone()]);
-                (symbol.path.to_string(), written)
+                (path.to_string(), written)
             })
             .collect()
     }
@@ -829,6 +849,7 @@ mod tests {
     use super::test_utils::{self, decode_error, symbol, syntax_error};
     use super::*;
     use crate::languages::tree_sitter_parser;
+    use crate::symbols::SymbolPath;
     use anyhow::{Context, bail};
     use std::collections::HashMap;
 
@@ -839,6 +860,7 @@ mod tests {
             .context("failed to parse syntax tree")?;
         let definitions = python_definitions(&tree);
         Ok(symbols(
+            SymbolsBuilder::new(),
             &tree,
             source,
             &definitions,
@@ -846,6 +868,18 @@ mod tests {
             None,
             &[],
         ))
+    }
+
+    /// The smallest node of `tree`, the syntax tree of `source`, that holds the first `text` in
+    /// `source`.
+    ///
+    /// # Errors
+    /// Returns an error if `source` holds no `text`.
+    fn node_of<'tree>(tree: &'tree Tree, source: &str, text: &str) -> anyhow::Result<Node<'tree>> {
+        let start = source.find(text).context("the text is in the source")?;
+        tree.root_node()
+            .descendant_for_byte_range(start, start + text.len())
+            .context("the text has a node")
     }
 
     /// The definitions of a Python file that the tests use: assignments to names, chained ones
@@ -957,13 +991,14 @@ def function():
 
         // Each value with the text of the source where it is written.
         let values: Vec<(String, Option<(String, &str)>)> = symbols
-            .symbols
+            .entries()
             .into_iter()
-            .map(|symbol| {
+            .map(|(path, symbol)| {
                 let value = symbol
                     .value
-                    .map(|value| (value.text, &source[value.byte_range]));
-                (symbol.path.to_string(), value)
+                    .as_ref()
+                    .map(|value| (value.text.clone(), &source[value.byte_range.clone()]));
+                (path.to_string(), value)
             })
             .collect();
         let value = |text: &str, written: &'static str| Some((text.to_string(), written));
@@ -1129,6 +1164,52 @@ B = "plain"
                 symbol("/Outer/Inner", "class Inner:\n        X = 1", None),
                 symbol("/Outer/Inner/X", "X = 1", Some("1")),
                 symbol("/Outer/Y", "Y = 2", Some("2")),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn name_under_two_parents_symbols_returns_a_copy_of_it_and_its_members_under_each()
+    -> anyhow::Result<()> {
+        // A walk can read one body under several names, as Python does for the dict in
+        // `A = B = {...}`. So the same name nodes come in the definitions under each name. The
+        // definitions here are made by hand, so no language's walk decides the result.
+        let source = "red\nblue\nitems\nname\n";
+        let tree = tree_sitter_parser(&tree_sitter_python::LANGUAGE.into())
+            .parse(source, None)
+            .context("failed to parse syntax tree")?;
+        let [red, blue, items, name] =
+            ["red", "blue", "items", "name"].map(|text| node_of(&tree, source, text));
+        let (red, blue, items, name) = (red?, blue?, items?, name?);
+        let definitions = [
+            Definition::new(vec![], red, red.byte_range(), None),
+            Definition::new(vec![], blue, blue.byte_range(), None),
+            Definition::new(vec![red], items, items.byte_range(), None),
+            Definition::new(vec![blue], items, items.byte_range(), None),
+            Definition::new(vec![red, items], name, name.byte_range(), None),
+            Definition::new(vec![blue, items], name, name.byte_range(), None),
+        ];
+
+        let symbols = symbols(
+            SymbolsBuilder::new(),
+            &tree,
+            source,
+            &definitions,
+            &decode_plain_string,
+            None,
+            &[],
+        );
+
+        assert_eq!(
+            test_utils::symbols(&symbols, source),
+            vec![
+                symbol("/red", "red", None),
+                symbol("/blue", "blue", None),
+                symbol("/red/items", "items", None),
+                symbol("/blue/items", "items", None),
+                symbol("/red/items/name", "name", None),
+                symbol("/blue/items/name", "name", None),
             ]
         );
         Ok(())

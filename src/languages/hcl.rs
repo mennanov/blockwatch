@@ -742,7 +742,7 @@ c = ( /* three */ 3 )
 
         let symbols = hcl(&source)?;
 
-        assert_eq!(symbols.symbols.len(), depth);
+        assert_eq!(symbols.entries().len(), depth);
         Ok(())
     }
 
@@ -757,7 +757,7 @@ c = ( /* three */ 3 )
 
         let symbols = hcl(&source)?;
 
-        assert_eq!(symbols.symbols.len(), depth);
+        assert_eq!(symbols.entries().len(), depth);
         Ok(())
     }
 

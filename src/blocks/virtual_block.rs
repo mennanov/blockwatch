@@ -421,8 +421,7 @@ mod tests {
     use super::*;
     use crate::diff::{LineChange, LineChangeKind};
     use crate::languages::LanguageParsers;
-    use crate::symbols::ResolveError;
-    use std::collections::HashMap;
+    use crate::symbols::{NodeId, ResolveError, SymbolsBuilder};
     use std::path::Path;
 
     /// The block that a [`virtual_block`] around `path` in `file` declares in `source`, the text of
@@ -978,10 +977,9 @@ items:
 
     #[test]
     fn target_if_with_unreadable_symbol_resolve_returns_error() -> anyhow::Result<()> {
-        let symbols = Symbols::with_unreadable(
-            Vec::new(),
-            HashMap::from([(SymbolPath::parse("/flag")?, "cannot read".to_string())]),
-        );
+        let mut builder = SymbolsBuilder::new();
+        builder.add_unreadable(NodeId::ROOT, "flag", "cannot read".to_string());
+        let symbols = builder.build();
 
         let error = virtual_block_with_target_if("a.yml", &[], &["#/flag"], &[])?
             .resolve(&symbols, "flag: true\n", &LineChanges::default())

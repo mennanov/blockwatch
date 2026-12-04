@@ -876,7 +876,7 @@ class Unknown
 
         let symbols = c_sharp(&source)?;
 
-        assert_eq!(symbols.symbols.len(), depth);
+        assert_eq!(symbols.entries().len(), depth);
         Ok(())
     }
 

@@ -2,7 +2,7 @@
 
 use crate::languages::{Comment, LanguageParser, blank_line_marker};
 use crate::position::LineIndex;
-use crate::symbols::{ScalarValue, Symbol, SymbolPath, Symbols};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder};
 use anyhow::bail;
 use std::ops::Range;
 use winnow::Result as PResult;
@@ -55,7 +55,7 @@ impl LanguageParser for DotenvParser {
     /// invalid key, an unterminated quoted value, text after a closing quote, or a bare `\r`.
     fn parse_symbols(&mut self, contents: &str) -> anyhow::Result<Symbols> {
         let parsed = scan(contents, ScanMode::Symbols)?;
-        Ok(Symbols::from(parsed.symbols))
+        Ok(parsed.symbols.build())
     }
 }
 
@@ -102,7 +102,7 @@ struct ParseError {
 
 struct ScanResult {
     comments: Vec<Range<usize>>,
-    symbols: Vec<Symbol>,
+    symbols: SymbolsBuilder,
 }
 
 /// Scans `source` once, collecting `#` comment ranges or `KEY=VALUE` symbols.
@@ -111,7 +111,7 @@ fn scan(source: &str, mode: ScanMode) -> anyhow::Result<ScanResult> {
     try_parse(&mut input, '\u{feff}');
     let mut result = ScanResult {
         comments: Vec::new(),
-        symbols: Vec::new(),
+        symbols: SymbolsBuilder::new(),
     };
     while input.eof_offset() > 0 {
         if let Err(err) = parse_line(&mut input, mode, &mut result) {
@@ -172,16 +172,11 @@ fn parse_line(
     }
 
     if let Some((value, def_end)) = read_value(input, mode, result)? {
-        result.symbols.push(Symbol {
-            path: SymbolPath::from_segments(vec![key.to_string()]),
-            #[expect(
-                clippy::single_range_in_vec_init,
-                reason = "each assignment is written in one range"
-            )]
-            def_byte_ranges: vec![def_start..def_end],
-            value: Some(value),
-            is_sequence: false,
-        });
+        result.symbols.add_symbol(
+            NodeId::ROOT,
+            key,
+            Symbol::new(def_start..def_end, Some(value)),
+        );
     }
     Ok(())
 }
@@ -730,8 +725,8 @@ export export=3
 
     #[test]
     fn empty_and_comment_only_files_parse_symbols_returns_empty() -> anyhow::Result<()> {
-        assert_eq!(dotenv("")?.symbols, []);
-        assert_eq!(dotenv("\u{feff}\n   \n# just a comment\n")?.symbols, []);
+        assert_eq!(dotenv("")?.entries(), []);
+        assert_eq!(dotenv("\u{feff}\n   \n# just a comment\n")?.entries(), []);
         Ok(())
     }
 

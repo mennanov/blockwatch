@@ -3,10 +3,8 @@ use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, ensure_no_syntax_error, node_text,
     tree_sitter_parser, xml_style_comments_parser,
 };
-use crate::symbols::SymbolPath;
-use crate::symbols::{ScalarValue, Symbol, Symbols, SymbolsParser};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::{Context, bail};
-use std::collections::HashMap;
 use std::ops::Range;
 use tree_sitter::Node;
 
@@ -63,15 +61,10 @@ impl SymbolsParser for XmlSymbolsParser {
 /// The state of a walk over the elements of an XML document.
 struct Walk<'s, 'tree> {
     source: &'s str,
-    /// The path to the last element walked. Before each element, the walk cuts it back to the
-    /// path to the element that holds it.
-    path: Vec<String>,
-    symbols: Vec<Symbol>,
-    /// The paths whose value can't be decoded, each with the reason to report.
-    unreadable: HashMap<SymbolPath, String>,
-    /// The elements that still need symbols, the next one last. Each comes with the length of the
-    /// path to the element that holds it.
-    pending: Vec<(usize, Node<'tree>)>,
+    builder: SymbolsBuilder,
+    /// The elements that still need symbols, the next one last. Each comes with the [`NodeId`] of
+    /// the element that holds it.
+    pending: Vec<(NodeId, Node<'tree>)>,
 }
 
 impl<'s, 'tree> Walk<'s, 'tree> {
@@ -83,56 +76,57 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     fn symbols_in(source: &'s str, root: Node<'tree>) -> anyhow::Result<Symbols> {
         let mut walk = Walk {
             source,
-            path: Vec::new(),
-            symbols: Vec::new(),
-            unreadable: HashMap::new(),
-            pending: vec![(0, root)],
+            builder: SymbolsBuilder::new(),
+            pending: vec![(NodeId::ROOT, root)],
         };
         // The walk keeps its own stack, as the walks of other languages do. The grammar reads no
         // file deep enough to overflow the call stack today, but a newer one may.
-        while let Some((depth, element)) = walk.pending.pop() {
-            // Elements come off the stack in document order. So every element walked since the
-            // one that holds `element` is inside it, and the path still starts with the path to
-            // that element.
-            walk.path.truncate(depth);
-            walk.add_element_symbols(element)?;
+        while let Some((parent, element)) = walk.pending.pop() {
+            walk.add_element_symbols(parent, element)?;
         }
-        Ok(Symbols::with_unreadable(walk.symbols, walk.unreadable))
+        Ok(walk.builder.build())
     }
 
-    /// Adds the symbols of `element` and of its attributes. Its child elements go to `pending`.
-    /// The current path is the path to the element that holds it.
+    /// Adds the symbols of `element` and of its attributes under `parent`. Its child elements go
+    /// to `pending`.
     ///
     /// # Errors
     /// Returns an error if the element has a shape the XML grammar doesn't give.
-    fn add_element_symbols(&mut self, element: Node<'tree>) -> anyhow::Result<()> {
+    fn add_element_symbols(&mut self, parent: NodeId, element: Node<'tree>) -> anyhow::Result<()> {
         let (tag, content) = tag_and_content(element)?;
-        let name = child(tag, "Name").context("unexpected XML tag without a name")?;
-        self.path.push(node_text(&name, self.source).to_string());
+        let name_node = child(tag, "Name").context("unexpected XML tag without a name")?;
+        let name = node_text(&name_node, self.source);
         let children = child_elements(content);
-        if children.is_empty() {
-            self.add_text_symbol(element, tag, content);
+        let element_id = if children.is_empty() {
+            self.add_text_symbol(parent, name, element, tag, content)
         } else {
-            self.add_symbol(self.path.clone(), element, None);
-        }
+            self.builder
+                .add_symbol(parent, name, Symbol::new(element.byte_range(), None))
+        };
         let mut cursor = tag.walk();
         for attribute in tag.named_children(&mut cursor) {
             match attribute.kind() {
-                "Attribute" => self.add_attribute_symbol(attribute)?,
+                "Attribute" => self.add_attribute_symbol(element_id, attribute)?,
                 "Name" => {}
                 other => bail!("unexpected {other} in an XML tag"),
             }
         }
         // The stack takes the last element first, so the children go on it in reverse.
-        let depth = self.path.len();
         self.pending
-            .extend(children.into_iter().rev().map(|child| (depth, child)));
+            .extend(children.into_iter().rev().map(|child| (element_id, child)));
         Ok(())
     }
 
-    /// Adds the symbol of `element`, an element without child elements, at the current path. Its
-    /// value is the text of `content`, or empty when it has no content. `tag` is its start tag.
-    fn add_text_symbol(&mut self, element: Node, tag: Node, content: Option<Node>) {
+    /// Adds the symbol of `element`, an element without child elements, named `name` under
+    /// `parent`, and returns its [`NodeId`] (a phantom scope if its text could not be decoded).
+    fn add_text_symbol(
+        &mut self,
+        parent: NodeId,
+        name: &str,
+        element: Node,
+        tag: Node,
+        content: Option<Node>,
+    ) -> NodeId {
         match content {
             Some(content) => {
                 let text = element_text(content, self.source);
@@ -142,13 +136,8 @@ impl<'s, 'tree> Walk<'s, 'tree> {
                 let start = content.start_byte() + written.len()
                     - written.trim_start_matches(WHITE_SPACE).len();
                 let length = written.trim_matches(WHITE_SPACE).len();
-                self.add_value_symbol(
-                    self.path.clone(),
-                    element,
-                    content,
-                    text,
-                    start..start + length,
-                );
+                self.add_value_symbol(parent, name, element, content, text, start..start + length)
+                    .unwrap_or_else(|| self.builder.add_scope(parent, name))
             }
             // Nothing is written between the tags, so the value is the point where the start tag
             // ends: right after `<a/>`, or between the tags of `<a></a>`.
@@ -157,16 +146,24 @@ impl<'s, 'tree> Walk<'s, 'tree> {
                     text: String::new(),
                     byte_range: tag.end_byte()..tag.end_byte(),
                 };
-                self.add_symbol(self.path.clone(), element, Some(value));
+                self.builder.add_symbol(
+                    parent,
+                    name,
+                    Symbol::new(element.byte_range(), Some(value)),
+                )
             }
         }
     }
 
-    /// Adds the symbol of `attribute`, an attribute of the element at the current path.
+    /// Adds the symbol of `attribute` under `element_id`.
     ///
     /// # Errors
     /// Returns an error if the attribute has a shape the XML grammar doesn't give.
-    fn add_attribute_symbol(&mut self, attribute: Node<'tree>) -> anyhow::Result<()> {
+    fn add_attribute_symbol(
+        &mut self,
+        element_id: NodeId,
+        attribute: Node<'tree>,
+    ) -> anyhow::Result<()> {
         let name = child(attribute, "Name").context("unexpected XML attribute without a name")?;
         let name = node_text(&name, self.source);
         // A name keeps its prefix as written, and the namespace a prefix stands for plays no part
@@ -176,49 +173,49 @@ impl<'s, 'tree> Walk<'s, 'tree> {
         }
         let value =
             child(attribute, "AttValue").context("unexpected XML attribute without a value")?;
-        let mut path = self.path.clone();
-        path.push(format!("@{name}"));
         let text = attribute_text(node_text(&value, self.source));
-        self.add_value_symbol(path, attribute, value, text, value.byte_range());
+        self.add_value_symbol(
+            element_id,
+            &format!("@{name}"),
+            attribute,
+            value,
+            text,
+            value.byte_range(),
+        );
         Ok(())
     }
 
-    /// Adds the symbol of `written`, at `path`, with `text` as its value, written at `range`
-    /// inside `value`. When `text` is an error, the path is unreadable instead.
+    /// Adds the symbol of `written` named `segment` under `parent`, with `text` as its value,
+    /// written at `range` inside `value`. When `text` is an error, marks the path unreadable and
+    /// returns `None`.
     fn add_value_symbol(
         &mut self,
-        path: Vec<String>,
+        parent: NodeId,
+        segment: &str,
         written: Node,
         value: Node,
         text: anyhow::Result<String>,
         range: Range<usize>,
-    ) {
+    ) -> Option<NodeId> {
         match text {
             Ok(text) => {
                 let value = ScalarValue {
                     text,
                     byte_range: range,
                 };
-                self.add_symbol(path, written, Some(value));
+                Some(self.builder.add_symbol(
+                    parent,
+                    segment,
+                    Symbol::new(written.byte_range(), Some(value)),
+                ))
             }
             Err(error) => {
                 let reason =
                     undecodable_reason(position(&value, self.source), &format!("{error:#}"));
-                self.unreadable
-                    .entry(SymbolPath::from_segments(path))
-                    .or_insert(reason);
+                self.builder.add_unreadable(parent, segment, reason);
+                None
             }
         }
-    }
-
-    /// Adds the symbol at `path`, defined where `written` is, with `value`.
-    fn add_symbol(&mut self, path: Vec<String>, written: Node, value: Option<ScalarValue>) {
-        self.symbols.push(Symbol {
-            path: SymbolPath::from_segments(path),
-            def_byte_ranges: vec![written.byte_range()],
-            value,
-            is_sequence: false,
-        });
     }
 }
 
@@ -408,9 +405,9 @@ mod symbols_tests {
     /// before the value's range and `]` after it.
     fn marked_values(symbols: &Symbols, source: &str) -> Vec<String> {
         symbols
-            .symbols
-            .iter()
-            .filter_map(|symbol| {
+            .entries()
+            .into_iter()
+            .filter_map(|(_, symbol)| {
                 let definition = symbol.def_byte_ranges[0].clone();
                 let value = symbol.value.as_ref()?.byte_range.clone();
                 Some(format!(
@@ -559,7 +556,7 @@ mod symbols_tests {
         // and a test that the walk doesn't overflow the call stack should replace it.
         let nested = |depth| format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth));
 
-        assert_eq!(xml(&nested(507))?.symbols.len(), 507);
+        assert_eq!(xml(&nested(507))?.entries().len(), 507);
         assert!(xml(&nested(508)).is_err());
         Ok(())
     }

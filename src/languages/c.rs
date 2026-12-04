@@ -4,7 +4,7 @@ use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, node_text, tree_sitter_parser,
 };
 use crate::position::{Position, character_column_at};
-use crate::symbols::{ScalarValue, Symbols, SymbolsParser};
+use crate::symbols::{ScalarValue, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::{Context, anyhow};
 use std::borrow::Cow;
 use tree_sitter::{Language, Node};
@@ -37,6 +37,7 @@ impl SymbolsParser for CSymbolsParser {
             .context("failed to parse syntax tree")?;
         let definitions = definitions(tree.root_node(), source, &mut self.parser)?;
         Ok(code_symbols::symbols(
+            SymbolsBuilder::new(),
             &tree,
             source,
             &definitions,
@@ -756,17 +757,19 @@ void stop [[noreturn]] (void);
 
         // Each value with the text of the source where it is written. The two differ only when
         // the value is not written as is.
-        let values: Vec<(String, String, &str)> = c(source)?
-            .symbols
+        let symbols = c(source)?;
+        let values: Vec<(String, String, &str)> = symbols
+            .entries()
             .into_iter()
-            .map(|symbol| {
+            .map(|(path, symbol)| {
                 let value = symbol
                     .value
+                    .as_ref()
                     .expect("a macro without parameters has a value");
                 (
-                    symbol.path.to_string(),
-                    value.text,
-                    &source[value.byte_range],
+                    path.to_string(),
+                    value.text.clone(),
+                    &source[value.byte_range.clone()],
                 )
             })
             .collect();

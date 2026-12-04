@@ -1025,7 +1025,7 @@ let rawSign = #"\#u{+41}"#
 
         let symbols = swift(&source)?;
 
-        assert_eq!(symbols.symbols.len(), depth);
+        assert_eq!(symbols.entries().len(), depth);
         Ok(())
     }
 

@@ -3,8 +3,9 @@ use crate::languages::{
     python_style_comments_parser, tree_sitter_parser,
 };
 use crate::position::LineIndex;
-use crate::symbols::SymbolPath;
-use crate::symbols::{ScalarValue, Symbol, Symbols, SymbolsParser, extended_past_line_break};
+use crate::symbols::{
+    NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser, extended_past_line_break,
+};
 use anyhow::{Context, bail};
 use std::ops::Range;
 use tree_sitter::Node;
@@ -58,7 +59,7 @@ impl SymbolsParser for YamlSymbolsParser {
         match contents.as_slice() {
             [] => Ok(Symbols::default()),
             [content] => Walk::symbols_in(source, *content),
-            documents => Ok(Walk::symbols_in_documents(source, documents)?.into()),
+            documents => Walk::symbols_in_documents(source, documents),
         }
     }
 }
@@ -123,13 +124,10 @@ enum Member<'tree> {
 /// The state of a walk over a YAML document.
 struct Walk<'s, 'tree> {
     source: &'s str,
-    /// The path to the last member walked. Before each member, the walk cuts it back to the path
-    /// to the value that holds the member.
-    path: Vec<String>,
-    symbols: Vec<Symbol>,
-    /// The members that still need symbols, the next one last. Each comes with the length of the
-    /// path to the value that holds it.
-    pending: Vec<(usize, Member<'tree>)>,
+    builder: SymbolsBuilder,
+    /// The members that still need symbols, the next one last. Each comes with the [`NodeId`] of
+    /// the container that holds it.
+    pending: Vec<(NodeId, Member<'tree>)>,
 }
 
 impl<'s, 'tree> Walk<'s, 'tree> {
@@ -139,24 +137,21 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     /// # Errors
     /// Returns an error if a string can't be decoded. The error is about the first such string.
     fn symbols_in(source: &'s str, content: Node<'tree>) -> anyhow::Result<Symbols> {
+        let root_content = Content::of(content)?;
+        let builder = match root_content {
+            Content::Sequence(_) => SymbolsBuilder::with_sequence_root(),
+            Content::Mapping(_) | Content::Scalar(..) | Content::Alias | Content::Empty => {
+                SymbolsBuilder::new()
+            }
+        };
         let mut walk = Walk {
             source,
-            path: Vec::new(),
-            symbols: Vec::new(),
+            builder,
             pending: Vec::new(),
         };
-        let root_content = Content::of(content)?;
-        let root_is_sequence = match root_content {
-            Content::Sequence(_) => true,
-            Content::Mapping(_) | Content::Scalar(..) | Content::Alias | Content::Empty => false,
-        };
-        walk.push_members(root_content);
+        walk.push_members(NodeId::ROOT, root_content);
         walk.drain()?;
-        if root_is_sequence {
-            Ok(Symbols::with_sequence_root(walk.symbols))
-        } else {
-            Ok(Symbols::from(walk.symbols))
-        }
+        Ok(walk.builder.build())
     }
 
     /// The symbols of `documents`, the values of a multi-document file in `source`, indexed from
@@ -164,51 +159,40 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     ///
     /// # Errors
     /// Returns an error if a string can't be decoded. The error is about the first such string.
-    fn symbols_in_documents(
-        source: &'s str,
-        documents: &[Node<'tree>],
-    ) -> anyhow::Result<Vec<Symbol>> {
+    fn symbols_in_documents(source: &'s str, documents: &[Node<'tree>]) -> anyhow::Result<Symbols> {
         let mut walk = Walk {
             source,
-            path: Vec::new(),
-            symbols: Vec::new(),
+            builder: SymbolsBuilder::new(),
             pending: Vec::new(),
         };
         for (index, &document) in documents.iter().enumerate() {
-            walk.path.clear();
-            walk.path.push(index.to_string());
-            walk.add_value_symbol(document, Some(document))?;
+            walk.add_value_symbol(NodeId::ROOT, index.to_string(), document, Some(document))?;
             walk.drain()?;
         }
-        Ok(walk.symbols)
+        Ok(walk.builder.build())
     }
 
     /// Walks every queued member in document order.
     fn drain(&mut self) -> anyhow::Result<()> {
         // The walk keeps its own stack, as deeply nested values could overflow the call stack.
-        while let Some((depth, member)) = self.pending.pop() {
-            // Members come off the stack in document order. So every member walked since the
-            // value that holds `member` is inside that value, and the path still starts with the
-            // path to that value.
-            self.path.truncate(depth);
-            self.add_member_symbols(member)?;
+        while let Some((parent, member)) = self.pending.pop() {
+            self.add_member_symbols(parent, member)?;
         }
         Ok(())
     }
 
-    /// Puts the members of `content`, the value at the current path, on `pending`.
-    fn push_members(&mut self, content: Content<'tree>) {
-        let depth = self.path.len();
+    /// Puts the members of `content`, held by `parent`, on `pending`.
+    fn push_members(&mut self, parent: NodeId, content: Content<'tree>) {
         let first = self.pending.len();
         match content {
             Content::Mapping(mapping) => {
                 for entry in members(mapping) {
-                    self.pending.push((depth, Member::Entry(entry)));
+                    self.pending.push((parent, Member::Entry(entry)));
                 }
             }
             Content::Sequence(sequence) => {
                 for (index, item) in members(sequence).into_iter().enumerate() {
-                    self.pending.push((depth, Member::Item(item, index)));
+                    self.pending.push((parent, Member::Item(item, index)));
                 }
             }
             Content::Scalar(..) | Content::Alias | Content::Empty => {}
@@ -217,28 +201,29 @@ impl<'s, 'tree> Walk<'s, 'tree> {
         self.pending[first..].reverse();
     }
 
-    /// Adds the symbols of `member`. The current path is the path to the value that holds it.
-    /// The members of its value go to `pending`.
-    fn add_member_symbols(&mut self, member: Member<'tree>) -> anyhow::Result<()> {
+    /// Adds the symbols of `member` under `parent`. The members of its value go to `pending`.
+    fn add_member_symbols(&mut self, parent: NodeId, member: Member<'tree>) -> anyhow::Result<()> {
         match member {
             Member::Entry(entry) => match entry.kind() {
-                "block_mapping_pair" | "flow_pair" => self.add_pair_symbol(entry),
+                "block_mapping_pair" | "flow_pair" => self.add_pair_symbol(parent, entry),
                 // A key without a value, such as `a` in `{a, b}`.
-                "flow_node" => self.add_key_symbol(entry, Some(entry), None),
+                "flow_node" => self.add_key_symbol(parent, entry, Some(entry), None),
                 other => bail!("unexpected {other} in a YAML mapping"),
             },
             Member::Item(item, index) => {
-                self.path.push(index.to_string());
+                let segment = index.to_string();
                 match item.kind() {
                     "block_sequence_item" => {
-                        self.add_value_symbol(item, members(item).first().copied())
+                        self.add_value_symbol(parent, segment, item, members(item).first().copied())
                     }
-                    "flow_node" => self.add_value_symbol(item, Some(item)),
+                    "flow_node" => self.add_value_symbol(parent, segment, item, Some(item)),
                     // `[a: 1]` holds a mapping with one pair.
                     "flow_pair" => {
                         let range = self.written_range(item);
-                        self.add_symbol(range, None);
-                        self.add_pair_symbol(item)
+                        let item_id =
+                            self.builder
+                                .add_symbol(parent, segment, Symbol::new(range, None));
+                        self.add_pair_symbol(item_id, item)
                     }
                     other => bail!("unexpected {other} in a YAML list"),
                 }
@@ -246,18 +231,20 @@ impl<'s, 'tree> Walk<'s, 'tree> {
         }
     }
 
-    /// Adds a symbol for `pair`. Its value's members go to `pending`.
-    fn add_pair_symbol(&mut self, pair: Node<'tree>) -> anyhow::Result<()> {
+    /// Adds a symbol for `pair` under `parent`. Its value's members go to `pending`.
+    fn add_pair_symbol(&mut self, parent: NodeId, pair: Node<'tree>) -> anyhow::Result<()> {
         self.add_key_symbol(
+            parent,
             pair,
             pair.child_by_field_name("key"),
             pair.child_by_field_name("value"),
         )
     }
 
-    /// Adds a symbol for the entry `entry`. Its value's members go to `pending`.
+    /// Adds a symbol for `entry` under `parent`. Its value's members go to `pending`.
     fn add_key_symbol(
         &mut self,
+        parent: NodeId,
         entry: Node<'tree>,
         key: Option<Node<'tree>>,
         value: Option<Node<'tree>>,
@@ -274,14 +261,15 @@ impl<'s, 'tree> Walk<'s, 'tree> {
                 return Ok(());
             }
         };
-        self.path.push(name);
-        self.add_value_symbol(entry, value)
+        self.add_value_symbol(parent, name, entry, value)
     }
 
-    /// Adds a symbol for `written` at the current path. The members of `value` go to `pending`.
-    /// `value` is `None` when nothing follows the key or `-`.
+    /// Adds a symbol for `written` at `segment` under `parent`. The members of `value` go to
+    /// `pending`. `value` is `None` when nothing follows the key or `-`.
     fn add_value_symbol(
         &mut self,
+        parent: NodeId,
+        segment: String,
         written: Node<'tree>,
         value: Option<Node<'tree>>,
     ) -> anyhow::Result<()> {
@@ -290,16 +278,20 @@ impl<'s, 'tree> Walk<'s, 'tree> {
             None => Content::Empty,
         };
         let range = self.written_range(written);
-        match &content {
+        let id = match &content {
             Content::Scalar(scalar, style) => {
                 let value = ScalarValue {
                     text: self.decoded(*scalar, *style)?,
                     byte_range: scalar.byte_range(),
                 };
-                self.add_symbol(range, Some(value));
+                self.builder
+                    .add_symbol(parent, segment, Symbol::new(range, Some(value)))
             }
-            Content::Mapping(_) => self.add_symbol(range, None),
-            Content::Sequence(_) => self.add_sequence_symbol(range),
+            Content::Mapping(_) => {
+                self.builder
+                    .add_symbol(parent, segment, Symbol::new(range, None))
+            }
+            Content::Sequence(_) => self.builder.add_sequence(parent, segment, range),
             Content::Empty => {
                 // A value that is left out has no text to point at, so its range is the point
                 // where `written` ends. That is before the line break that `written_range` can add.
@@ -308,31 +300,14 @@ impl<'s, 'tree> Walk<'s, 'tree> {
                     text: String::new(),
                     byte_range: end..end,
                 };
-                self.add_symbol(range, Some(value));
+                self.builder
+                    .add_symbol(parent, segment, Symbol::new(range, Some(value)))
             }
             // An alias only points at content elsewhere, so it gets no symbol.
             Content::Alias => return Ok(()),
-        }
-        self.push_members(content);
+        };
+        self.push_members(id, content);
         Ok(())
-    }
-
-    fn add_symbol(&mut self, def_byte_range: Range<usize>, value: Option<ScalarValue>) {
-        self.symbols.push(Symbol {
-            path: SymbolPath::from_segments(self.path.clone()),
-            def_byte_ranges: vec![def_byte_range],
-            value,
-            is_sequence: false,
-        });
-    }
-
-    fn add_sequence_symbol(&mut self, def_byte_range: Range<usize>) {
-        self.symbols.push(Symbol {
-            path: SymbolPath::from_segments(self.path.clone()),
-            def_byte_ranges: vec![def_byte_range],
-            value: None,
-            is_sequence: true,
-        });
     }
 
     /// Where `node` is written. A node on several lines also covers its last line break.
@@ -732,7 +707,7 @@ fn folded_block_lines(lines: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::symbols::{LeafPathsError, SymbolRoot};
+    use crate::symbols::{LeafPathsError, SymbolPath, SymbolRoot};
     use crate::{languages::Comment, position::Position};
 
     #[test]
@@ -799,21 +774,17 @@ list:
 
     /// The symbols `source` derives, in order.
     fn derived_symbols(source: &str) -> anyhow::Result<Vec<DerivedSymbol>> {
-        Ok(parser()
-            .parse_symbols(source)?
-            .symbols
+        let parsed = parser().parse_symbols(source)?;
+        Ok(parsed
+            .entries()
             .into_iter()
-            .map(|symbol| {
+            .map(|(path, symbol)| {
                 let [range] = symbol.def_byte_ranges.as_slice() else {
-                    panic!(
-                        "{} has {} ranges",
-                        symbol.path,
-                        symbol.def_byte_ranges.len()
-                    );
+                    panic!("{path} has {} ranges", symbol.def_byte_ranges.len());
                 };
                 (
-                    symbol.path.to_string(),
-                    symbol.value.map(|value| value.text),
+                    path.to_string(),
+                    symbol.value.as_ref().map(|value| value.text.clone()),
                     source[range.clone()].to_string(),
                 )
             })
@@ -844,13 +815,13 @@ list:
 
     /// Where `source` writes the value of each symbol it derives, in order.
     fn value_ranges(source: &str) -> anyhow::Result<Vec<(String, Option<Range<usize>>)>> {
-        Ok(parser()
-            .parse_symbols(source)?
-            .symbols
+        let parsed = parser().parse_symbols(source)?;
+        Ok(parsed
+            .entries()
             .into_iter()
-            .map(|symbol| {
-                let range = symbol.value.map(|value| value.byte_range);
-                (symbol.path.to_string(), range)
+            .map(|(path, symbol)| {
+                let range = symbol.value.as_ref().map(|value| value.byte_range.clone());
+                (path.to_string(), range)
             })
             .collect())
     }
@@ -1133,7 +1104,7 @@ list:
 
         let symbols = parser().parse_symbols(&source)?;
 
-        assert_eq!(symbols.symbols.len(), 2 * depth);
+        assert_eq!(symbols.entries().len(), 2 * depth);
         Ok(())
     }
 
@@ -1409,16 +1380,21 @@ empty_map: {}
             mapping_symbols.leaf_paths(SymbolRoot::File).is_ok(),
             "root mapping has leaf paths"
         );
-        let sequence_paths: Vec<String> = mapping_symbols
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.is_sequence)
-            .map(|symbol| symbol.path.to_string())
-            .collect();
-        assert_eq!(
-            sequence_paths,
-            ["/arr", "/empty_arr", "/block_arr", "/block_arr/1"]
-        );
+        for sequence in ["/arr", "/empty_arr", "/block_arr", "/block_arr/1"] {
+            assert_eq!(
+                mapping_symbols.leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse(sequence)?)),
+                Err(LeafPathsError::TargetIsSequence),
+                "{sequence}"
+            );
+        }
+        for mapping in ["/map", "/empty_map", "/block_arr/0"] {
+            assert!(
+                mapping_symbols
+                    .leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse(mapping)?))
+                    .is_ok(),
+                "{mapping}"
+            );
+        }
         Ok(())
     }
 
@@ -1441,15 +1417,15 @@ empty_map: {}
             multi_doc.leaf_paths(SymbolRoot::File).is_ok(),
             "multi-document YAML has indexed document paths"
         );
-        let doc_flags: Vec<(String, bool)> = multi_doc
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.path.segments().len() == 1)
-            .map(|symbol| (symbol.path.to_string(), symbol.is_sequence))
-            .collect();
+        assert!(
+            multi_doc
+                .leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse("/0")?))
+                .is_ok(),
+            "mapping document has nested paths"
+        );
         assert_eq!(
-            doc_flags,
-            vec![("/0".to_string(), false), ("/1".to_string(), true)]
+            multi_doc.leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse("/1")?)),
+            Err(LeafPathsError::TargetIsSequence)
         );
         Ok(())
     }
