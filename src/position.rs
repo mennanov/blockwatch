@@ -41,15 +41,22 @@ impl<'a> LineIndex<'a> {
         Self { text, line_starts }
     }
 
+    /// The 1-based line number of `byte_offset` in the text, found in `O(log(lines))` time
+    /// without scanning the line for its column.
+    pub(crate) fn line(&self, byte_offset: usize) -> usize {
+        self.line_starts
+            .partition_point(|&start| start <= byte_offset)
+    }
+
     /// The position of `byte_offset` in the text.
     ///
     /// # Panics
     /// Panics if `byte_offset` is past the end of the text or not on a character boundary.
     pub(crate) fn position(&self, byte_offset: usize) -> Position {
-        let line = self
-            .line_starts
-            .partition_point(|&start| start <= byte_offset);
-        Position::new(line, character_column_at(self.text, byte_offset))
+        Position::new(
+            self.line(byte_offset),
+            character_column_at(self.text, byte_offset),
+        )
     }
 
     /// The positions of the start and the end of `byte_range`.
@@ -75,6 +82,38 @@ pub(crate) fn character_column_at(text: &str, byte_offset: usize) -> usize {
     )]
     let before = &text[line_start..byte_offset];
     before.chars().count() + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_line_text_line_returns_one_for_every_offset() {
+        let text = r#"{"clé":"val","nested":{"k":1}}"#;
+        let index = LineIndex::new(text);
+
+        assert_eq!(index.line(0), 1);
+        assert_eq!(index.line(4), 1);
+        assert_eq!(index.line(text.len() / 2), 1);
+        assert_eq!(index.line(text.len()), 1);
+    }
+
+    #[test]
+    fn multiline_text_line_returns_one_based_line_number() {
+        assert_eq!(LineIndex::new("").line(0), 1);
+
+        let text = "first\ncafé\nlast";
+        let index = LineIndex::new(text);
+
+        assert_eq!(index.line(0), 1);
+        assert_eq!(index.line(5), 1); // `\n` ending line 1
+        assert_eq!(index.line(6), 2); // start of line 2
+        assert_eq!(index.line(9), 2); // inside multibyte `é` line
+        assert_eq!(index.line(11), 2); // `\n` ending line 2
+        assert_eq!(index.line(12), 3); // start of line 3
+        assert_eq!(index.line(text.len()), 3); // EOF
+    }
 }
 
 #[cfg(test)]

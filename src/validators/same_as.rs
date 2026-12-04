@@ -143,7 +143,7 @@ fn block_violations<Fs: FileSystem>(
     block: &Block,
     traced: bool,
 ) -> anyhow::Result<(Vec<Violation>, Option<SameAsTrace>)> {
-    let raw_records = source_records(&mut targets.files, file_path, file_content, block)?;
+    let raw_records = source_records(targets, file_path, file_content, block)?;
     let comparison = Comparison::new(block, raw_records);
     let mut trace = traced.then(|| SameAsTrace {
         mode: comparison.mode,
@@ -289,18 +289,12 @@ fn resolve_target<Fs: FileSystem>(
     target: &ResolvedTarget,
 ) -> anyhow::Result<TargetResult<Vec<Record>>> {
     match (comparison.symbols, &target.kind) {
-        (Some(SameAsSymbols::Paths), TargetKind::WholeFile) => symbol_path_records(
-            &mut targets.files,
-            &target.file,
-            SymbolRoot::File,
-            comparison.pattern,
-        ),
-        (Some(SameAsSymbols::Paths), TargetKind::Symbol(path)) => symbol_path_records(
-            &mut targets.files,
-            &target.file,
-            SymbolRoot::Symbol(path),
-            comparison.pattern,
-        ),
+        (Some(SameAsSymbols::Paths), TargetKind::WholeFile) => {
+            targets.symbol_path_records(&target.file, SymbolRoot::File, comparison.pattern)
+        }
+        (Some(SameAsSymbols::Paths), TargetKind::Symbol(path)) => {
+            targets.symbol_path_records(&target.file, SymbolRoot::Symbol(path), comparison.pattern)
+        }
         (Some(SameAsSymbols::Paths), TargetKind::Block(_)) => {
             bail!("`same-as-symbols` cannot target a named block (`{target}`)")
         }
@@ -317,7 +311,7 @@ fn resolve_target<Fs: FileSystem>(
 /// Extracts the block's own records: leaf symbol paths under its root when `same-as-symbols` is
 /// set, or regex/line records from its content otherwise.
 fn source_records<Fs: FileSystem>(
-    files: &mut TargetFiles<'_, Fs>,
+    targets: &mut TargetRecords<'_, Fs>,
     file_path: &RepoPath,
     file_content: &str,
     block: &Block,
@@ -330,8 +324,7 @@ fn source_records<Fs: FileSystem>(
                     block.label(file_path)
                 )
             })?;
-            symbol_path_records(
-                files,
+            targets.symbol_path_records(
                 file_path,
                 root.as_ref(),
                 block.attributes.same_as_pattern(),
@@ -339,41 +332,6 @@ fn source_records<Fs: FileSystem>(
         }
         None => Ok(Ok(extract_records(block, file_content))),
     }
-}
-
-/// Extracts leaf symbol-path records from `file`, relative to `root`, filtered and split by
-/// `pattern` when given. Each record carries the 1-based line where the leaf symbol starts.
-fn symbol_path_records<Fs: FileSystem>(
-    files: &mut TargetFiles<'_, Fs>,
-    file: &RepoPath,
-    root: SymbolRoot<&SymbolPath>,
-    pattern: Option<&Regex>,
-) -> anyhow::Result<TargetResult<Vec<Record>>> {
-    let (content, leaves) = files.leaf_paths(file, root)?;
-    Ok(leaves.map(|leaves| {
-        let lines = LineIndex::new(content);
-        let Some(regex) = pattern else {
-            return leaves
-                .into_iter()
-                .map(|leaf| {
-                    let line = lines.position(leaf.start_byte).line;
-                    Record::whole(leaf.path.to_string(), Some(line))
-                })
-                .collect();
-        };
-        let groups: Vec<&str> = regex.capture_names().flatten().collect();
-        let mut records = Vec::new();
-        for leaf in leaves {
-            let line = Some(lines.position(leaf.start_byte).line);
-            let path = leaf.path.to_string();
-            records.extend(
-                regex
-                    .captures_iter(&path)
-                    .filter_map(|captures| record(&groups, &captures, line)),
-            );
-        }
-        records
-    }))
 }
 
 /// One match of a `same-as-pattern`: the text of each of its named groups.
@@ -634,6 +592,43 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
             }
             Err(reason) => Ok(Err(reason)),
         }
+    }
+
+    /// Extracts leaf symbol-path records from `file`, relative to `root`, filtered and split by
+    /// `pattern` when given. Each record carries the 1-based line where the leaf symbol starts
+    /// when traces are requested, or `None` otherwise.
+    fn symbol_path_records(
+        &mut self,
+        file: &RepoPath,
+        root: SymbolRoot<&SymbolPath>,
+        pattern: Option<&Regex>,
+    ) -> anyhow::Result<TargetResult<Vec<Record>>> {
+        let (content, leaves) = self.files.leaf_paths(file, root)?;
+        let traces_requested = self.context.traces_requested;
+        Ok(leaves.map(|leaves| {
+            let lines = (traces_requested && !leaves.is_empty()).then(|| LineIndex::new(content));
+            let Some(regex) = pattern else {
+                return leaves
+                    .into_iter()
+                    .map(|leaf| {
+                        let line = lines.as_ref().map(|index| index.line(leaf.start_byte));
+                        Record::whole(leaf.path.to_string(), line)
+                    })
+                    .collect();
+            };
+            let groups: Vec<&str> = regex.capture_names().flatten().collect();
+            let mut records = Vec::new();
+            for leaf in leaves {
+                let line = lines.as_ref().map(|index| index.line(leaf.start_byte));
+                let path = leaf.path.to_string();
+                records.extend(
+                    regex
+                        .captures_iter(&path)
+                        .filter_map(|captures| record(&groups, &captures, line)),
+                );
+            }
+            records
+        }))
     }
 }
 
@@ -3593,6 +3588,49 @@ ten
                     {
                         "records": [
                             { "groups": { "value": "/auth/sign_in/title" }, "line": 3, "match": "/auth/signIn/title" }
+                        ],
+                        "reason": null,
+                        "target": "en.json"
+                    }
+                ]
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn minified_json_same_as_symbols_traces_line_one_for_every_leaf() -> anyhow::Result<()> {
+        let files = [
+            (
+                "fr.json",
+                r#"{"auth":{"signIn":{"title":"Connexion"},"signUp":{"title":"Inscription"}}}"#,
+            ),
+            (
+                "en.json",
+                r#"{"auth":{"signIn":{"title":"Sign in"},"signUp":{"title":"Sign up"}}}"#,
+            ),
+        ];
+        let block = virtual_block(
+            "fr.json",
+            &[("same-as", "en.json"), ("same-as-symbols", "paths")],
+        )?;
+        let context = with_traces(virtual_block_context(&files, vec![block])?);
+
+        let report = validator(&files).validate(&context)?;
+
+        assert_eq!(
+            trace_json(&report),
+            json!({
+                "mode": "set",
+                "records": [
+                    { "groups": { "value": "/auth/signIn/title" }, "line": 1, "match": "/auth/signIn/title" },
+                    { "groups": { "value": "/auth/signUp/title" }, "line": 1, "match": "/auth/signUp/title" }
+                ],
+                "targets": [
+                    {
+                        "records": [
+                            { "groups": { "value": "/auth/signIn/title" }, "line": 1, "match": "/auth/signIn/title" },
+                            { "groups": { "value": "/auth/signUp/title" }, "line": 1, "match": "/auth/signUp/title" }
                         ],
                         "reason": null,
                         "target": "en.json"
