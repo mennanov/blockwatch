@@ -15,8 +15,8 @@ use std::collections::hash_map::Entry;
 /// ends the run is the `Err` of an enclosing `anyhow::Result` instead.
 pub(super) type TargetResult<T> = Result<T, String>;
 
-/// The text and the symbols of the files that references point into, each read and derived at most
-/// once.
+/// The text, symbols, and leaf paths of the files that references point into, each read and
+/// derived at most once.
 pub(super) struct TargetFiles<'a, Fs: FileSystem> {
     context: &'a ValidationContext,
     /// Reads the target files that are not in `context`.
@@ -25,6 +25,8 @@ pub(super) struct TargetFiles<'a, Fs: FileSystem> {
     contents: HashMap<RepoPath, String>,
     /// The symbols of every file a symbol reference points into.
     symbols: HashMap<RepoPath, Symbols>,
+    /// Extracted leaf paths (or why extraction failed) for each `(file, root)`.
+    leaf_paths: HashMap<(RepoPath, SymbolRoot), TargetResult<Vec<LeafPath>>>,
 }
 
 impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
@@ -34,6 +36,7 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
             file_system,
             contents: HashMap::new(),
             symbols: HashMap::new(),
+            leaf_paths: HashMap::new(),
         }
     }
 
@@ -89,23 +92,36 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
         &mut self,
         file: &RepoPath,
         root: SymbolRoot<&SymbolPath>,
-    ) -> anyhow::Result<(&str, TargetResult<Vec<LeafPath>>)> {
+    ) -> anyhow::Result<(&str, Result<&[LeafPath], &str>)> {
         let context = || match root {
             SymbolRoot::File => format!("failed to read symbol paths from {file}"),
             SymbolRoot::Symbol(path) => format!("failed to read symbol paths from {file}#{path}"),
         };
-        let (content, symbols) = self.content_and_symbols(file).with_context(context)?;
-        let result = match symbols.leaf_paths(root) {
-            Ok(leaves) => Ok(leaves),
-            Err(LeafPathsError::Unreadable(unreadable)) => {
-                return Err(anyhow!("{unreadable}").context(context()));
+        let content = file_content(self.context, self.file_system, &mut self.contents, file)
+            .with_context(context)?;
+        let cached = match self.leaf_paths.entry((file.clone(), root.to_owned())) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let symbols = file_symbols(self.context, &mut self.symbols, file, content)
+                    .with_context(context)?;
+                let result = match symbols.leaf_paths(root) {
+                    Ok(leaves) => Ok(leaves),
+                    Err(LeafPathsError::Unreadable(unreadable)) => {
+                        return Err(anyhow!("{unreadable}").context(context()));
+                    }
+                    Err(
+                        error @ (LeafPathsError::RootIsSequence
+                        | LeafPathsError::TargetIsSequence
+                        | LeafPathsError::TargetIsScalar
+                        | LeafPathsError::Resolve(_)),
+                    ) => Err(error.reason(content)),
+                };
+                entry.insert(result)
             }
-            Err(
-                error @ (LeafPathsError::RootIsSequence
-                | LeafPathsError::TargetIsSequence
-                | LeafPathsError::TargetIsScalar
-                | LeafPathsError::Resolve(_)),
-            ) => Err(error.reason(content)),
+        };
+        let result = match cached {
+            Ok(leaves) => Ok(leaves.as_slice()),
+            Err(reason) => Err(reason.as_str()),
         };
         Ok((content, result))
     }
@@ -113,22 +129,34 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
     /// The text of `file` and the symbols derived from it.
     fn content_and_symbols(&mut self, file: &RepoPath) -> anyhow::Result<(&str, &Symbols)> {
         let content = file_content(self.context, self.file_system, &mut self.contents, file)?;
-        let symbols = match self.symbols.entry(file.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let parser = self
-                    .context
-                    .parsers
-                    .parser_for(file.as_path())
-                    .context("file format is unsupported")?;
-                let symbols = parser
-                    .lock()
-                    .expect("a thread panicked while it held the parser")
-                    .parse_symbols(content)?;
-                entry.insert(symbols)
-            }
-        };
+        let symbols = file_symbols(self.context, &mut self.symbols, file, content)?;
         Ok((content, symbols))
+    }
+}
+
+/// Derives and caches the symbols of `file` from `content`.
+///
+/// # Errors
+/// Returns an error if `file` has no grammar, is in a language without symbols, or does not parse.
+fn file_symbols<'c>(
+    context: &ValidationContext,
+    symbols: &'c mut HashMap<RepoPath, Symbols>,
+    file: &RepoPath,
+    content: &str,
+) -> anyhow::Result<&'c Symbols> {
+    match symbols.entry(file.clone()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let parser = context
+                .parsers
+                .parser_for(file.as_path())
+                .context("file format is unsupported")?;
+            let parsed = parser
+                .lock()
+                .expect("a thread panicked while it held the parser")
+                .parse_symbols(content)?;
+            Ok(entry.insert(parsed))
+        }
     }
 }
 
@@ -220,6 +248,51 @@ mod tests {
             &SymbolPath::parse("/itms/~[name=red]")?,
         )?;
         assert_eq!(missing_parent, Err("/itms not found".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_leaf_paths_returns_cached_leaves() -> anyhow::Result<()> {
+        let context = validation_context("referencing.py", "");
+        let file_system = FakeFileSystem::new(HashMap::from([(
+            "en.json".to_string(),
+            r#"{"auth": {"title": "Hi"}}"#.to_string(),
+        )]));
+        let mut files = TargetFiles::new(&context, &file_system);
+        let repo_path = RepoPath::from_reference("en.json")?;
+
+        let first_ptr = {
+            let (_, leaves) = files.leaf_paths(&repo_path, SymbolRoot::File)?;
+            let leaves = leaves.expect("root mapping extracts");
+            assert_eq!(leaves.len(), 1);
+            leaves.as_ptr()
+        };
+        let (_, second) = files.leaf_paths(&repo_path, SymbolRoot::File)?;
+        let second = second.expect("cached leaves extract");
+        assert!(std::ptr::eq(first_ptr, second.as_ptr()));
+        assert_eq!(second[0].path.to_string(), "/auth/title");
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_leaf_paths_returns_cached_error_reason() -> anyhow::Result<()> {
+        let context = validation_context("referencing.py", "");
+        let file_system = FakeFileSystem::new(HashMap::from([(
+            "list.json".to_string(),
+            "[1, 2]".to_string(),
+        )]));
+        let mut files = TargetFiles::new(&context, &file_system);
+        let repo_path = RepoPath::from_reference("list.json")?;
+
+        let first_ptr = {
+            let (_, result) = files.leaf_paths(&repo_path, SymbolRoot::File)?;
+            let reason = result.expect_err("root list returns reason");
+            assert_eq!(reason, "file root is a list and has no nested paths");
+            reason.as_ptr()
+        };
+        let (_, second) = files.leaf_paths(&repo_path, SymbolRoot::File)?;
+        let second_reason = second.expect_err("cached reason");
+        assert!(std::ptr::eq(first_ptr, second_reason.as_ptr()));
         Ok(())
     }
 }

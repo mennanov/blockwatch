@@ -605,30 +605,37 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
     ) -> anyhow::Result<TargetResult<Vec<Record>>> {
         let (content, leaves) = self.files.leaf_paths(file, root)?;
         let traces_requested = self.context.traces_requested;
-        Ok(leaves.map(|leaves| {
-            let lines = (traces_requested && !leaves.is_empty()).then(|| LineIndex::new(content));
-            let Some(regex) = pattern else {
-                return leaves
-                    .into_iter()
-                    .map(|leaf| {
-                        let line = lines.as_ref().map(|index| index.line(leaf.start_byte));
-                        Record::whole(leaf.path.to_string(), line)
-                    })
-                    .collect();
-            };
-            let groups: Vec<&str> = regex.capture_names().flatten().collect();
-            let mut records = Vec::new();
-            for leaf in leaves {
-                let line = lines.as_ref().map(|index| index.line(leaf.start_byte));
-                let path = leaf.path.to_string();
-                records.extend(
-                    regex
-                        .captures_iter(&path)
-                        .filter_map(|captures| record(&groups, &captures, line)),
-                );
+        Ok(match leaves {
+            Err(reason) => Err(reason.to_string()),
+            Ok(leaves) => {
+                let lines =
+                    (traces_requested && !leaves.is_empty()).then(|| LineIndex::new(content));
+                let records = match pattern {
+                    None => leaves
+                        .iter()
+                        .map(|leaf| {
+                            let line = lines.as_ref().map(|index| index.line(leaf.start_byte));
+                            Record::whole(leaf.path.to_string(), line)
+                        })
+                        .collect(),
+                    Some(regex) => {
+                        let groups: Vec<&str> = regex.capture_names().flatten().collect();
+                        let mut records = Vec::new();
+                        for leaf in leaves {
+                            let line = lines.as_ref().map(|index| index.line(leaf.start_byte));
+                            let path = leaf.path.to_string();
+                            records.extend(
+                                regex
+                                    .captures_iter(&path)
+                                    .filter_map(|captures| record(&groups, &captures, line)),
+                            );
+                        }
+                        records
+                    }
+                };
+                Ok(records)
             }
-            records
-        }))
+        })
     }
 }
 
