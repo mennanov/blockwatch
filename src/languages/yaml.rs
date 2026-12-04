@@ -327,11 +327,12 @@ impl<'s, 'tree> Walk<'s, 'tree> {
     }
 
     fn add_sequence_symbol(&mut self, def_byte_range: Range<usize>) {
-        self.add_symbol(def_byte_range, None);
-        self.symbols
-            .last_mut()
-            .expect("add_symbol pushes a symbol")
-            .is_sequence = true;
+        self.symbols.push(Symbol {
+            path: SymbolPath::from_segments(self.path.clone()),
+            def_byte_ranges: vec![def_byte_range],
+            value: None,
+            is_sequence: true,
+        });
     }
 
     /// Where `node` is written. A node on several lines also covers its last line break.

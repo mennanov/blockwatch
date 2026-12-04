@@ -129,9 +129,13 @@ impl<'s> Walk<'s> {
 
     /// Adds a list symbol at the current path and returns its index in `self.symbols`.
     fn add_sequence_symbol(&mut self, def_byte_ranges: Vec<Range<usize>>) -> usize {
-        let at = self.add_symbol(def_byte_ranges, None);
-        self.symbols[at].is_sequence = true;
-        at
+        self.symbols.push(Symbol {
+            path: SymbolPath::from_segments(self.path.clone()),
+            def_byte_ranges,
+            value: None,
+            is_sequence: true,
+        });
+        self.symbols.len() - 1
     }
 
     /// Adds a symbol for every key in `table`, and returns where its contents are written.
