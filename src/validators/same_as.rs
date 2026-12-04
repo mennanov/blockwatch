@@ -32,6 +32,9 @@ use std::sync::Arc;
 ///
 /// A `same-as-paths` glob compares the block with the repository paths that match it, so a list in
 /// the docs can't miss a directory that was added later.
+///
+/// Adding `same-as-symbols="paths"` compares the leaf symbol paths of each file or symbol root
+/// instead of its text, so two config or locale files stay in sync by key structure.
 pub(super) struct SameAsValidator<Fs: FileSystem> {
     /// Reads files containing referenced target blocks that are not already parsed into the
     /// validation context.

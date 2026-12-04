@@ -1,4 +1,4 @@
-//! Attribute values for `same-as-format`, `same-as-mode`, and `same-as-paths`.
+//! Attribute values for `same-as-format`, `same-as-mode`, `same-as-paths`, and `same-as-symbols`.
 
 use super::parse_keyword_value;
 use crate::fs::{FileSystem, PathsGlob};
