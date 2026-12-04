@@ -34,7 +34,7 @@ impl SymbolRoot<&SymbolPath> {
 }
 
 /// One leaf symbol path extracted relative to a file or symbol root.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct LeafPath {
     /// The path relative to the root, starting with `/`.
     pub(crate) path: SymbolPath,

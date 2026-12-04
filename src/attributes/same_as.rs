@@ -179,7 +179,9 @@ impl Mode {
 }
 
 /// What structured symbols a `same-as` comparison extracts from each side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, EnumIter, Display)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, EnumString, EnumIter, Display,
+)]
 #[strum(ascii_case_insensitive, serialize_all = "kebab-case")]
 pub(crate) enum SameAsSymbols {
     /// Leaf symbol paths relative to each side's root, stopping at lists.
