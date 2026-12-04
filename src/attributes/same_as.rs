@@ -104,6 +104,17 @@ impl Formats {
         }
     }
 
+    /// Whether every group is compared as written, without formatting.
+    pub(crate) fn is_verbatim(&self) -> bool {
+        match &self.0 {
+            FormatsKind::All(format) => match format {
+                Format::Verbatim => true,
+                Format::Numeric | Format::Identifier | Format::Flat => false,
+            },
+            FormatsKind::ByGroup(_) => false,
+        }
+    }
+
     /// Checks that every named group in a per-group `same-as-format` exists in `pattern`.
     ///
     /// # Errors
@@ -317,6 +328,15 @@ mod tests {
 
         let error = SameAsSymbols::parse("keys").unwrap_err();
         assert_eq!(format!("{error:#}"), "\"keys\" (expected paths)");
+        Ok(())
+    }
+
+    #[test]
+    fn verbatim_format_is_verbatim_returns_true_only_for_default() -> anyhow::Result<()> {
+        assert!(Formats::VERBATIM.is_verbatim());
+        for raw in ["numeric", "identifier", "flat", "value:numeric"] {
+            assert!(!Formats::parse(raw)?.is_verbatim(), "{raw}");
+        }
         Ok(())
     }
 }

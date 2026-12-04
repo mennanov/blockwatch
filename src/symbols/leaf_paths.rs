@@ -150,7 +150,12 @@ impl Symbols {
     /// Symbols strictly under `root`, scoped inside `root` when siblings share its path.
     fn descendants_of(&self, root: &Symbol) -> Vec<&Symbol> {
         let root_segments = root.path.segments();
-        let shared_path = self.symbols.iter().filter(|s| s.path == root.path).count() > 1;
+        let shared_path = self
+            .symbols
+            .iter()
+            .filter(|s| s.path == root.path)
+            .nth(1)
+            .is_some();
         self.symbols
             .iter()
             .filter(|symbol| {

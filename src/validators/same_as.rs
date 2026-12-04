@@ -630,6 +630,9 @@ fn canonicalize(
     formats: &Formats,
     symbols: Option<SameAsSymbols>,
 ) -> Result<Vec<Record>, String> {
+    if formats.is_verbatim() {
+        return Ok(records);
+    }
     records
         .into_iter()
         .map(|record| {
@@ -772,6 +775,9 @@ fn sequence_disagreement(source: &[Record], target: &[Record]) -> Option<String>
 fn set_disagreement(source: &[Record], target: &[Record]) -> Option<String> {
     let source_set: HashSet<&Record> = source.iter().collect();
     let target_set: HashSet<&Record> = target.iter().collect();
+    if source_set == target_set {
+        return None;
+    }
     let missing = missing_from(target, &source_set);
     let missing_from_target = missing_from(source, &target_set);
     match (missing.is_empty(), missing_from_target.is_empty()) {
