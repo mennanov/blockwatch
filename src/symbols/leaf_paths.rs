@@ -1,6 +1,6 @@
 use super::{ResolveError, Symbol, SymbolPath, Symbols, Unreadable, is_inside};
 use crate::symbols::path::Segment;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 /// The file or symbol that a block or check targets.
@@ -213,7 +213,7 @@ fn extract_leaves(candidates: &[&Symbol], root_depth: usize) -> Vec<LeafPath> {
     if candidates.is_empty() {
         return Vec::new();
     }
-    let kept = prune_under_sequences(candidates, root_depth);
+    let kept = prune_under_sequences(candidates);
     let has_child = container_has_child(&kept, root_depth);
     kept.iter()
         .enumerate()
@@ -323,16 +323,18 @@ impl<'a, T: Copy> Siblings<'a, T> {
 }
 
 /// Drops symbols nested under any list/array ancestor while keeping the list symbol itself.
-fn prune_under_sequences<'a>(candidates: &[&'a Symbol], root_depth: usize) -> Vec<&'a Symbol> {
+fn prune_under_sequences<'a>(candidates: &[&'a Symbol]) -> Vec<&'a Symbol> {
     if !candidates.iter().any(|symbol| symbol.is_sequence) {
         return candidates.to_vec();
     }
     let mut path_counts: HashMap<&[Segment], usize> = HashMap::new();
     let mut sequences_by_path: HashMap<&[Segment], SiblingSpans<()>> = HashMap::new();
+    let mut seq_depths = BTreeSet::new();
     for &symbol in candidates {
         let segments = symbol.path.segments();
         *path_counts.entry(segments).or_insert(0) += 1;
         if symbol.is_sequence {
+            seq_depths.insert(segments.len());
             sequences_by_path
                 .entry(segments)
                 .or_insert_with(SiblingSpans::new)
@@ -346,12 +348,16 @@ fn prune_under_sequences<'a>(candidates: &[&'a Symbol], root_depth: usize) -> Ve
         .filter(|symbol| {
             let segments = symbol.path.segments();
             let start = symbol_start(symbol);
-            !((root_depth + 1)..segments.len()).any(|len| {
-                let prefix = &segments[..len];
-                sequences_by_path
-                    .get(prefix)
-                    .is_some_and(|seqs| path_counts[prefix] == 1 || seqs.contains(start))
-            })
+            !seq_depths
+                .iter()
+                .copied()
+                .take_while(|&len| len < segments.len())
+                .any(|len| {
+                    let prefix = &segments[..len];
+                    sequences_by_path
+                        .get(prefix)
+                        .is_some_and(|seqs| path_counts[prefix] == 1 || seqs.contains(start))
+                })
         })
         .collect()
 }
@@ -373,7 +379,8 @@ fn container_has_child(symbols: &[&Symbol], root_depth: usize) -> Vec<bool> {
     has_child
 }
 
-/// Marks each ancestor of `symbol` above `root_depth` in `by_path` as having a child.
+/// Marks the nearest enclosing ancestor of `symbol` above `root_depth` in `by_path` as having
+/// a child.
 fn mark_ancestors(
     symbol: &Symbol,
     root_depth: usize,
@@ -382,15 +389,21 @@ fn mark_ancestors(
 ) {
     let start = symbol_start(symbol);
     let segments = symbol.path.segments();
-    for len in (root_depth + 1)..segments.len() {
+    for len in ((root_depth + 1)..segments.len()).rev() {
         let Some(ancestors) = by_path.get(&segments[..len]) else {
             continue;
         };
-        match ancestors {
-            Siblings::One(_, anc_index) => has_child[*anc_index] = true,
-            Siblings::Many(spans) => {
-                spans.mark_enclosing(start, has_child);
+        let matched = match ancestors {
+            Siblings::One(_, anc_index) => {
+                has_child[*anc_index] = true;
+                true
             }
+            Siblings::Many(spans) => spans.mark_enclosing(start, has_child),
+        };
+        if matched {
+            // `container_has_child` visits every symbol, so that ancestor marks its own
+            // ancestors when visited.
+            break;
         }
     }
 }
@@ -840,5 +853,74 @@ mod tests {
             "/item/id"
         );
         assert_eq!(leaves.last().expect("non-empty").path.to_string(), "/item");
+    }
+
+    #[test]
+    fn deeply_nested_containers_leaf_paths_returns_only_deepest_leaf() {
+        let depth = 1_000;
+        let mut syms = Vec::with_capacity(depth);
+        let mut segments = Vec::with_capacity(depth);
+        for level in 0..depth {
+            segments.push("k".to_string());
+            syms.push(container(
+                SymbolPath::from_segments(segments.clone()),
+                level,
+            ));
+        }
+
+        let leaves = Symbols::from(syms).leaf_paths(SymbolRoot::File).unwrap();
+
+        assert_eq!(leaves.len(), 1);
+        assert_eq!(leaves[0].path.segments().len(), depth);
+        assert_eq!(leaves[0].start_byte, depth - 1);
+    }
+
+    #[test]
+    fn missing_intermediate_container_leaf_paths_still_marks_grandparent() {
+        // Without a symbol at `/a/b`, `/a/b/c` must keep walking upward and mark `/a`.
+        let symbols = Symbols::from(vec![container(path("/a"), 0), scalar("/a/b/c", 5, "v")]);
+
+        assert_eq!(
+            leaf_strings(symbols.leaf_paths(SymbolRoot::File).unwrap()),
+            vec!["/a/b/c"]
+        );
+    }
+
+    #[test]
+    fn non_enclosing_repeated_parent_leaf_paths_still_marks_grandparent() {
+        // When no `/a/b` sibling encloses `/a/b/c`, the walk continues past `/a/b` to mark `/a`.
+        let symbols = Symbols::from(vec![
+            element("/a", 0..100),
+            element("/a/b", 10..20),
+            element("/a/b", 30..40),
+            scalar("/a/b/c", 50, "v"),
+        ]);
+
+        assert_eq!(
+            leaf_strings(symbols.leaf_paths(SymbolRoot::File).unwrap()),
+            vec!["/a/b", "/a/b", "/a/b/c"]
+        );
+    }
+
+    #[test]
+    fn deeply_nested_containers_with_top_level_sequence_leaf_paths_returns_both_leaves() {
+        let depth = 1_000;
+        let mut syms = Vec::with_capacity(depth + 2);
+        syms.push(sequence("/items", 0));
+        syms.push(scalar("/items/0", 1, "x"));
+        let mut segments = Vec::with_capacity(depth);
+        for level in 0..depth {
+            segments.push("k".to_string());
+            syms.push(container(
+                SymbolPath::from_segments(segments.clone()),
+                10 + level,
+            ));
+        }
+
+        let leaves = Symbols::from(syms).leaf_paths(SymbolRoot::File).unwrap();
+
+        assert_eq!(leaves.len(), 2);
+        assert_eq!(leaves[0].path.to_string(), "/items");
+        assert_eq!(leaves[1].path.segments().len(), depth);
     }
 }
