@@ -11,12 +11,13 @@ use crate::validators::{
     self, SyncValidator, TargetFiles, TargetResult, ValidationReport, Validator, Violation,
 };
 use anyhow::{Context, anyhow, bail};
-use heck::ToSnakeCase;
+use heck::AsSnakeCase;
 use regex::Regex;
 use serde::Serialize;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -659,15 +660,21 @@ fn canonicalize_path(value: String, format: Format) -> Result<String, String> {
     match format {
         Format::Verbatim => Ok(value),
         Format::Numeric | Format::Identifier | Format::Flat => {
-            let (prefix, rest) = match value.strip_prefix('/') {
-                Some(rest) => ("/", rest),
-                None => ("", value.as_str()),
+            let mut out = String::with_capacity(value.len());
+            let rest = match value.strip_prefix('/') {
+                Some(rest) => {
+                    out.push('/');
+                    rest
+                }
+                None => value.as_str(),
             };
-            let segments = rest
-                .split('/')
-                .map(|segment| canonicalize_value(segment.to_string(), format))
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(format!("{prefix}{}", segments.join("/")))
+            for (index, segment) in rest.split('/').enumerate() {
+                if index > 0 {
+                    out.push('/');
+                }
+                append_formatted(&mut out, segment, format)?;
+            }
+            Ok(out)
         }
     }
 }
@@ -687,18 +694,38 @@ fn canonicalize_path(value: String, format: Format) -> Result<String, String> {
 fn canonicalize_value(value: String, format: Format) -> Result<String, String> {
     match format {
         Format::Verbatim => Ok(value),
-        Format::Numeric => parse_number(&value)
-            .map(|number| number.normalized().to_string())
-            .ok_or_else(|| format!("same-as-format=numeric but \"{value}\" is not a number")),
+        Format::Numeric | Format::Identifier | Format::Flat => {
+            let mut out = String::with_capacity(value.len());
+            append_formatted(&mut out, &value, format)?;
+            Ok(out)
+        }
+    }
+}
+
+/// Formats `value` according to `format` and appends the result to `out`.
+fn append_formatted(out: &mut String, value: &str, format: Format) -> Result<(), String> {
+    match format {
+        Format::Verbatim => out.push_str(value),
+        Format::Numeric => {
+            let number = parse_number(value)
+                .ok_or_else(|| format!("same-as-format=numeric but \"{value}\" is not a number"))?;
+            write!(out, "{}", number.normalized()).expect("writing to a String is infallible");
+        }
         // snake_case keeps the word breaks, so a violation message stays readable, and two names
         // that only split the same letters differently still differ.
-        Format::Identifier => Ok(value.to_snake_case()),
-        Format::Flat => Ok(value
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()),
+        Format::Identifier => {
+            write!(out, "{}", AsSnakeCase(value)).expect("writing to a String is infallible");
+        }
+        Format::Flat => {
+            out.extend(
+                value
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(char::to_lowercase),
+            );
+        }
     }
+    Ok(())
 }
 
 /// Returns `None` when the two sides agree under `mode`, or `Some(reason)` describing the mismatch.

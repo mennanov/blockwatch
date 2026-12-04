@@ -1,5 +1,6 @@
 use super::{ResolveError, Symbol, SymbolPath, Symbols, Unreadable, is_inside};
 use crate::symbols::path::Segment;
+use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -85,22 +86,24 @@ impl Symbols {
         &self,
         root: SymbolRoot<&SymbolPath>,
     ) -> Result<Vec<LeafPath>, LeafPathsError<'_>> {
-        let (candidates, root_depth) = match root {
-            SymbolRoot::File => (self.whole_file_candidates()?, 0),
-            SymbolRoot::Symbol(root_path) => self.subtree_candidates(root_path)?,
-        };
-        Ok(extract_leaves(&candidates, root_depth))
+        match root {
+            SymbolRoot::File => Ok(extract_leaves(self.whole_file_candidates()?, 0)),
+            SymbolRoot::Symbol(root_path) => {
+                let (candidates, root_depth) = self.subtree_candidates(root_path)?;
+                Ok(extract_leaves(&candidates, root_depth))
+            }
+        }
     }
 
     /// Every symbol of the file when the whole file can be compared as a container.
-    fn whole_file_candidates(&self) -> Result<Vec<&Symbol>, LeafPathsError<'_>> {
+    fn whole_file_candidates(&self) -> Result<&[Symbol], LeafPathsError<'_>> {
         if let Some(unreadable) = self.first_unreadable_in_file() {
             return Err(LeafPathsError::Unreadable(unreadable));
         }
         if self.root_is_sequence {
             return Err(LeafPathsError::RootIsSequence);
         }
-        Ok(self.symbols.iter().collect())
+        Ok(&self.symbols)
     }
 
     /// The symbols strictly under `root_path` and the segment depth of `root_path`.
@@ -214,13 +217,14 @@ impl Symbols {
 
 /// Extracts leaf paths from `candidates` relative to `root_depth`, stopping at list/array symbols
 /// and keeping empty containers as leaves.
-fn extract_leaves(candidates: &[&Symbol], root_depth: usize) -> Vec<LeafPath> {
+fn extract_leaves<S: Borrow<Symbol>>(candidates: &[S], root_depth: usize) -> Vec<LeafPath> {
     if candidates.is_empty() {
         return Vec::new();
     }
     let mut by_path: HashMap<&[Segment], Siblings<'_>> = HashMap::with_capacity(candidates.len());
     let mut seq_depths = BTreeSet::new();
-    for (index, &symbol) in candidates.iter().enumerate() {
+    for (index, item) in candidates.iter().enumerate() {
+        let symbol = item.borrow();
         let segments = symbol.path.segments();
         if symbol.is_sequence {
             seq_depths.insert(segments.len());
@@ -232,7 +236,8 @@ fn extract_leaves(candidates: &[&Symbol], root_depth: usize) -> Vec<LeafPath> {
     }
 
     let mut not_leaf = vec![false; candidates.len()];
-    for (index, &symbol) in candidates.iter().enumerate() {
+    for (index, item) in candidates.iter().enumerate() {
+        let symbol = item.borrow();
         if !seq_depths.is_empty() && is_under_sequence(symbol, candidates, &by_path, &seq_depths) {
             not_leaf[index] = true;
             continue;
@@ -244,9 +249,12 @@ fn extract_leaves(candidates: &[&Symbol], root_depth: usize) -> Vec<LeafPath> {
         .iter()
         .enumerate()
         .filter(|(index, _)| !not_leaf[*index])
-        .map(|(_, symbol)| LeafPath {
-            path: symbol.path.suffix(root_depth),
-            start_byte: symbol_start(symbol),
+        .map(|(_, item)| {
+            let symbol = item.borrow();
+            LeafPath {
+                path: symbol.path.suffix(root_depth),
+                start_byte: symbol_start(symbol),
+            }
         })
         .collect()
 }
@@ -330,9 +338,9 @@ impl<'a> Siblings<'a> {
 }
 
 /// Whether `symbol` is nested under any sequence ancestor in `by_path`.
-fn is_under_sequence(
+fn is_under_sequence<S: Borrow<Symbol>>(
     symbol: &Symbol,
-    candidates: &[&Symbol],
+    candidates: &[S],
     by_path: &HashMap<&[Segment], Siblings<'_>>,
     seq_depths: &BTreeSet<usize>,
 ) -> bool {
@@ -347,11 +355,11 @@ fn is_under_sequence(
                 return false;
             };
             match ancestors {
-                Siblings::One(_, anc_index) => candidates[*anc_index].is_sequence,
+                Siblings::One(_, anc_index) => candidates[*anc_index].borrow().is_sequence,
                 Siblings::Many(spans) => {
                     let mut under_sequence = false;
                     spans.for_each_enclosing(start, |anc_index| {
-                        if candidates[anc_index].is_sequence {
+                        if candidates[anc_index].borrow().is_sequence {
                             under_sequence = true;
                         }
                     });
