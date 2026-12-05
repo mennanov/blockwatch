@@ -99,22 +99,6 @@ impl SymbolPath {
         );
         Self { segments }
     }
-
-    /// Creates a rooted [`SymbolPath`] from unescaped segments.
-    ///
-    /// # Panics
-    /// Panics if `segments` is empty. A rooted path has at least one segment: `/` is the path of
-    /// the empty name.
-    #[cfg(test)]
-    pub(crate) fn from_segments(segments: Vec<String>) -> Self {
-        assert!(
-            !segments.is_empty(),
-            "a symbol path needs at least one segment"
-        );
-        Self {
-            segments: segments.into_iter().map(Segment::Key).collect(),
-        }
-    }
 }
 
 /// The ASCII characters that must be percent-encoded when formatting a symbol path segment.
@@ -457,7 +441,20 @@ fn unescape_rfc6901(segment: &str) -> anyhow::Result<String> {
 
 #[cfg(test)]
 pub(super) mod test_utils {
-    use super::{FilterCondition, Segment};
+    use super::{FilterCondition, Segment, SymbolPath};
+
+    /// The path with these key `segments`, written without escapes.
+    ///
+    /// # Panics
+    /// Panics if `segments` is empty.
+    pub(crate) fn key_path(segments: &[&str]) -> SymbolPath {
+        SymbolPath::from_parsed_segments(
+            segments
+                .iter()
+                .map(|segment| Segment::Key((*segment).to_string()))
+                .collect(),
+        )
+    }
 
     /// The filter `~[key_path=value]`.
     pub(in crate::symbols) fn filter(key_path: &[&str], value: &str) -> Segment {
@@ -480,7 +477,7 @@ pub(super) mod test_utils {
 
 #[cfg(test)]
 mod tests {
-    use super::test_utils::{compound_filter, filter};
+    use super::test_utils::{compound_filter, filter, key_path};
     use super::*;
 
     fn key(key: &str) -> Segment {
@@ -943,11 +940,7 @@ mod tests {
 
     #[test]
     fn non_ascii_key_displays_as_written_except_whitespace_and_controls() -> anyhow::Result<()> {
-        let path = SymbolPath::from_segments(vec![
-            "café".to_string(),
-            "\u{9b}".to_string(),
-            "end\u{a0}".to_string(),
-        ]);
+        let path = key_path(&["café", "\u{9b}", "end\u{a0}"]);
         assert_eq!(path.to_string(), "/café/%C2%9B/end%C2%A0");
 
         let reparsed = SymbolPath::parse(&path.to_string())?;
@@ -957,31 +950,12 @@ mod tests {
 
     #[test]
     fn key_with_spaces_display_encodes_only_those_at_its_ends() -> anyhow::Result<()> {
-        let path = SymbolPath::from_segments(vec![
-            "Dark red".to_string(),
-            " start".to_string(),
-            "end  ".to_string(),
-            " ".to_string(),
-        ]);
+        let path = key_path(&["Dark red", " start", "end  ", " "]);
         assert_eq!(path.to_string(), "/Dark red/%20start/end%20%20/%20");
 
         let reparsed = SymbolPath::parse(&path.to_string())?;
         assert_eq!(reparsed, path);
         Ok(())
-    }
-
-    #[test]
-    fn valid_segments_provided_from_segments_constructs_rooted_path() {
-        let path =
-            SymbolPath::from_segments(vec!["dependencies".to_string(), "inngest".to_string()]);
-        assert_eq!(path.to_string(), "/dependencies/inngest");
-        assert_eq!(path.segments(), keys(&["dependencies", "inngest"]));
-    }
-
-    #[test]
-    #[should_panic(expected = "a symbol path needs at least one segment")]
-    fn empty_segments_provided_from_segments_panics() {
-        SymbolPath::from_segments(vec![]);
     }
 
     #[test]

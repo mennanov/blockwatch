@@ -74,8 +74,7 @@ fn positions(symbols: &[&Symbol], lines: &LineIndex) -> String {
     let positions: Vec<String> = symbols
         .iter()
         .map(|symbol| {
-            let ranges = symbol.position_ranges(lines);
-            let start = &ranges.first().expect("a symbol is written somewhere").start;
+            let start = lines.position(symbol.start_byte());
             format!("{}:{}", start.line, start.character)
         })
         .collect();
@@ -122,12 +121,7 @@ impl Symbols {
 
         for (index, segment) in path.segments().iter().enumerate() {
             match segment {
-                Segment::Key(name) => {
-                    frontier = frontier
-                        .into_iter()
-                        .flat_map(|node| node.named(self, name))
-                        .collect();
-                }
+                Segment::Key(name) => frontier = self.named_children(&frontier, name),
                 Segment::Filter(conditions) => {
                     // Report a missing parent before blaming the filter, so a typo earlier in the
                     // path does not point at the filter value.
@@ -200,10 +194,7 @@ impl Symbols {
         let mut nodes: Vec<&Node> = vec![self.root()];
         for segment in path.segments() {
             nodes = match segment {
-                Segment::Key(name) => nodes
-                    .into_iter()
-                    .flat_map(|node| node.named(self, name))
-                    .collect(),
+                Segment::Key(name) => self.named_children(&nodes, name),
                 Segment::Filter(conditions) => {
                     // Matched children with one name can expand to the same siblings.
                     let mut seen = HashSet::new();
@@ -299,10 +290,7 @@ fn first_matching_key<'a>(
 ) -> Result<Option<&'a Symbol>, Unreadable<'a>> {
     let mut frontier = vec![child];
     for step in &condition.key_path {
-        frontier = frontier
-            .into_iter()
-            .flat_map(|node| node.named(symbols, step))
-            .collect();
+        frontier = symbols.named_children(&frontier, step);
         if let Some(unreadable) = frontier.iter().find_map(|node| node.unreadable()) {
             return Err(unreadable);
         }
@@ -1746,58 +1734,79 @@ mod resolve_tests {
         );
     }
 
-    /// The list `/items` with an item `0` whose `metadata` `add_red_metadata` adds, and an item
-    /// `1` whose `metadata/name` is `blue` and whose `spec` is written at byte 5. Each item has
-    /// a `spec`. `add_red_metadata` takes the tree, the `/items` node and the item `0` node.
-    fn red_and_blue_items(add_red_metadata: fn(&mut SymbolsBuilder, NodeId, NodeId)) -> Symbols {
+    #[test]
+    fn nested_filter_key_unreadable_in_another_child_returns_its_reason() {
+        // The red item could hold a second `metadata/name` that is `blue`.
         let mut tree = SymbolsBuilder::new();
         let items = tree.add_scope(NodeId::ROOT, "items");
         let red = tree.add_scope(items, "0");
-        add_red_metadata(&mut tree, items, red);
+        let red_metadata = tree.add_scope(red, "metadata");
+        tree.add_symbol(red_metadata, "name", value(1, "red"));
+        tree.add_unreadable(red_metadata, "name", "can't decode".to_string());
         tree.add_symbol(red, "spec", key(2));
         let blue = tree.add_scope(items, "1");
         let blue_metadata = tree.add_scope(blue, "metadata");
         tree.add_symbol(blue_metadata, "name", value(4, "blue"));
         tree.add_symbol(blue, "spec", key(5));
-        tree.build()
+        let symbols = tree.build();
+
+        assert_eq!(
+            symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
+            Err(ResolveError::Unreadable(Unreadable {
+                reason: "can't decode"
+            }))
+        );
     }
 
     #[test]
-    fn nested_filter_key_with_unreadable_path_at_or_above_key_returns_its_reason() {
-        let unreadable_name = red_and_blue_items(|tree, _, red| {
-            let metadata = tree.add_scope(red, "metadata");
-            tree.add_symbol(metadata, "name", value(1, "red"));
-            tree.add_unreadable(metadata, "name", "can't decode".to_string());
-        });
-        let unreadable_metadata = red_and_blue_items(|tree, _, red| {
-            let metadata = tree.add_unreadable(red, "metadata", "can't decode".to_string());
-            tree.add_symbol(metadata, "name", value(1, "red"));
-        });
-        for symbols in [unreadable_name, unreadable_metadata] {
-            assert_eq!(
-                symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
-                Err(ResolveError::Unreadable(Unreadable {
-                    reason: "can't decode"
-                }))
-            );
-        }
+    fn nested_filter_key_under_an_unreadable_parent_in_another_child_returns_its_reason() {
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_scope(items, "0");
+        let red_metadata = tree.add_unreadable(red, "metadata", "can't decode".to_string());
+        tree.add_symbol(red_metadata, "name", value(1, "red"));
+        tree.add_symbol(red, "spec", key(2));
+        let blue = tree.add_scope(items, "1");
+        let blue_metadata = tree.add_scope(blue, "metadata");
+        tree.add_symbol(blue_metadata, "name", value(4, "blue"));
+        tree.add_symbol(blue, "spec", key(5));
+        let symbols = tree.build();
 
-        let unrelated = red_and_blue_items(|tree, items, red| {
-            let metadata = tree.add_scope(red, "metadata");
-            let name = tree.add_symbol(metadata, "name", value(1, "red"));
-            tree.add_unreadable(name, "sub", "can't decode".to_string());
-            let red_other = tree.add_scope(red, "other");
-            tree.add_unreadable(red_other, "metadata", "can't decode".to_string());
-            let items_metadata = tree.add_unreadable(items, "metadata", "can't decode".to_string());
-            tree.add_unreadable(items_metadata, "name", "can't decode".to_string());
-            let other = tree.add_scope(NodeId::ROOT, "other");
-            let other_item = tree.add_scope(other, "0");
-            let other_metadata = tree.add_scope(other_item, "metadata");
-            tree.add_unreadable(other_metadata, "name", "can't decode".to_string());
-        });
         assert_eq!(
-            unrelated.resolve(&path("/items/~[metadata/name=blue]/spec")),
-            Ok(&key(5))
+            symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
+            Err(ResolveError::Unreadable(Unreadable {
+                reason: "can't decode"
+            }))
+        );
+    }
+
+    #[test]
+    fn nested_filter_with_unreadable_paths_off_its_key_path_resolves() {
+        let blue_spec = key(5);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_scope(items, "0");
+        let red_metadata = tree.add_scope(red, "metadata");
+        let red_name = tree.add_symbol(red_metadata, "name", value(1, "red"));
+        tree.add_unreadable(red_name, "sub", "can't decode".to_string());
+        let red_other = tree.add_scope(red, "other");
+        tree.add_unreadable(red_other, "metadata", "can't decode".to_string());
+        tree.add_symbol(red, "spec", key(2));
+        let blue = tree.add_scope(items, "1");
+        let blue_metadata = tree.add_scope(blue, "metadata");
+        tree.add_symbol(blue_metadata, "name", value(4, "blue"));
+        tree.add_symbol(blue, "spec", blue_spec.clone());
+        let items_metadata = tree.add_unreadable(items, "metadata", "can't decode".to_string());
+        tree.add_unreadable(items_metadata, "name", "can't decode".to_string());
+        let other = tree.add_scope(NodeId::ROOT, "other");
+        let other_item = tree.add_scope(other, "0");
+        let other_metadata = tree.add_scope(other_item, "metadata");
+        tree.add_unreadable(other_metadata, "name", "can't decode".to_string());
+        let symbols = tree.build();
+
+        assert_eq!(
+            symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
+            Ok(&blue_spec)
         );
     }
 
@@ -2035,43 +2044,55 @@ mod resolve_tests {
         );
     }
 
-    /// The list `/items` with a `Service` item `0` whose `metadata` `add_service_metadata` adds,
-    /// and a `Rollout` item `1` whose `metadata/name` is `api`. Each item has a `spec`.
-    fn service_and_rollout(add_service_metadata: fn(&mut SymbolsBuilder, NodeId)) -> Symbols {
+    #[test]
+    fn compound_filter_key_unreadable_in_another_child_returns_its_reason() {
+        // The `Service` item could hold a second `metadata/name`, and the filter compares every
+        // condition in every item.
         let mut tree = SymbolsBuilder::new();
         let items = tree.add_scope(NodeId::ROOT, "items");
         let service = tree.add_scope(items, "0");
         tree.add_symbol(service, "kind", value(0, "Service"));
-        add_service_metadata(&mut tree, service);
+        let service_metadata = tree.add_scope(service, "metadata");
+        tree.add_symbol(service_metadata, "name", value(1, "api"));
+        tree.add_unreadable(service_metadata, "name", "can't decode".to_string());
         tree.add_symbol(service, "spec", key(2));
         let rollout = tree.add_scope(items, "1");
         tree.add_symbol(rollout, "kind", value(3, "Rollout"));
         let rollout_metadata = tree.add_scope(rollout, "metadata");
         tree.add_symbol(rollout_metadata, "name", value(4, "api"));
         tree.add_symbol(rollout, "spec", key(5));
-        tree.build()
+        let symbols = tree.build();
+
+        assert_eq!(
+            symbols.resolve(&path("/items/~[kind=Rollout][metadata/name=api]/spec")),
+            Err(ResolveError::Unreadable(Unreadable {
+                reason: "can't decode"
+            }))
+        );
     }
 
     #[test]
-    fn compound_filter_with_unreadable_path_at_or_above_any_condition_key_returns_its_reason() {
-        let unreadable_name = service_and_rollout(|tree, service| {
-            let metadata = tree.add_scope(service, "metadata");
-            tree.add_symbol(metadata, "name", value(1, "api"));
-            tree.add_unreadable(metadata, "name", "can't decode".to_string());
-        });
-        let unreadable_metadata = service_and_rollout(|tree, service| {
-            let metadata = tree.add_unreadable(service, "metadata", "can't decode".to_string());
-            tree.add_symbol(metadata, "name", value(1, "api"));
-        });
+    fn compound_filter_key_under_an_unreadable_parent_in_another_child_returns_its_reason() {
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let service = tree.add_scope(items, "0");
+        tree.add_symbol(service, "kind", value(0, "Service"));
+        let service_metadata = tree.add_unreadable(service, "metadata", "can't decode".to_string());
+        tree.add_symbol(service_metadata, "name", value(1, "api"));
+        tree.add_symbol(service, "spec", key(2));
+        let rollout = tree.add_scope(items, "1");
+        tree.add_symbol(rollout, "kind", value(3, "Rollout"));
+        let rollout_metadata = tree.add_scope(rollout, "metadata");
+        tree.add_symbol(rollout_metadata, "name", value(4, "api"));
+        tree.add_symbol(rollout, "spec", key(5));
+        let symbols = tree.build();
 
-        for symbols in [unreadable_name, unreadable_metadata] {
-            assert_eq!(
-                symbols.resolve(&path("/items/~[kind=Rollout][metadata/name=api]/spec")),
-                Err(ResolveError::Unreadable(Unreadable {
-                    reason: "can't decode"
-                }))
-            );
-        }
+        assert_eq!(
+            symbols.resolve(&path("/items/~[kind=Rollout][metadata/name=api]/spec")),
+            Err(ResolveError::Unreadable(Unreadable {
+                reason: "can't decode"
+            }))
+        );
     }
 
     #[test]

@@ -295,12 +295,7 @@ impl Symbols {
             .segments()
             .iter()
             .try_fold(vec![self.root()], |nodes, segment| match segment {
-                Segment::Key(name) => Some(
-                    nodes
-                        .into_iter()
-                        .flat_map(|node| node.named(self, name))
-                        .collect::<Vec<_>>(),
-                ),
+                Segment::Key(name) => Some(self.named_children(&nodes, name)),
                 Segment::Filter(_) => None,
             });
         nodes
@@ -309,9 +304,18 @@ impl Symbols {
             .find_map(Node::unreadable)
             .or(Some(Unreadable { reason: skipped }))
     }
+
+    /// The children named `name` of each of `nodes`, in the order of `nodes` and then in document
+    /// order.
+    pub(super) fn named_children<'a>(&'a self, nodes: &[&'a Node], name: &str) -> Vec<&'a Node> {
+        nodes
+            .iter()
+            .flat_map(|node| node.named(self, name))
+            .collect()
+    }
 }
 
-/// Builds a file's [`Symbols`] tree incrementally without cloning ancestor paths onto each node.
+/// Builds the [`Symbols`] tree of a file one node at a time, each under a parent added before it.
 pub(crate) struct SymbolsBuilder {
     nodes: Vec<Node>,
     skipped: HashMap<String, String>,
@@ -393,10 +397,19 @@ impl SymbolsBuilder {
         self.push_node(parent, segment.into(), NodeKind::Scope, false)
     }
 
-    /// Sets the [`Symbol`] of `id` once its closing span and value are known (as in Markdown
-    /// sections).
+    /// Turns `id`, a scope, into a definition of `symbol`, for a definition whose end is known only
+    /// after its members have been added.
+    ///
+    /// # Panics
+    /// Panics if `id` is not a scope.
     pub(crate) fn set_symbol(&mut self, id: NodeId, symbol: Symbol) {
-        self.nodes[id.index()].kind = NodeKind::Symbol(symbol);
+        let node = &mut self.nodes[id.index()];
+        match node.kind {
+            NodeKind::Scope => node.kind = NodeKind::Symbol(symbol),
+            NodeKind::Symbol(_) | NodeKind::Unreadable(_) => {
+                panic!("set_symbol requires a scope node")
+            }
+        }
     }
 
     /// Replaces `def_byte_ranges` on `id`'s symbol once its full body has been walked.
@@ -446,11 +459,11 @@ impl SymbolsBuilder {
         id
     }
 
-    /// Finalizes phantom scopes, child document ordering, and per-node name indexes into
-    /// [`Symbols`].
+    /// The [`Symbols`] tree, with the empty scopes removed, each scope merged with the siblings that
+    /// share its segment, and the children of every node in document order.
     pub(crate) fn build(mut self) -> Symbols {
-        self.prune_empty_phantoms();
-        self.merge_phantom_scopes();
+        self.prune_empty_scopes();
+        self.merge_scopes();
 
         let order = reachable_post_order(&self.nodes);
         let mut first_byte = vec![usize::MAX; self.nodes.len()];
@@ -482,7 +495,7 @@ impl SymbolsBuilder {
     }
 
     /// Removes the scopes whose subtrees hold no definitions.
-    fn prune_empty_phantoms(&mut self) {
+    fn prune_empty_scopes(&mut self) {
         for id in reachable_post_order(&self.nodes) {
             let mut children = std::mem::take(&mut self.nodes[id.index()].children);
             children.retain(|&child| {
@@ -500,14 +513,14 @@ impl SymbolsBuilder {
     /// - into the single definition, readable or not, when exactly one sibling is a definition;
     /// - into a single shared scope otherwise (for namespaces, HCL prefixes, or Swift extensions
     ///   over multiply-defined `#if`/`#else` types).
-    fn merge_phantom_scopes(&mut self) {
+    fn merge_scopes(&mut self) {
         let mut stack = vec![NodeId::ROOT];
         while let Some(id) = stack.pop() {
-            let has_phantom = self.nodes[id.index()]
+            let has_scope = self.nodes[id.index()]
                 .children
                 .iter()
                 .any(|&child| self.nodes[child.index()].is_scope());
-            if has_phantom {
+            if has_scope {
                 self.merge_children_of(id);
             }
             for &child in self.nodes[id.index()].children.iter().rev() {
@@ -528,14 +541,14 @@ impl SymbolsBuilder {
         }
 
         let mut dropped = BTreeSet::new();
-        for (_, (defined, phantoms)) in groups {
-            let Some(&first_phantom) = phantoms.first() else {
+        for (_, (defined, scopes)) in groups {
+            let Some(&first_scope) = scopes.first() else {
                 continue;
             };
             let (target, sources) = if let [only_defined] = defined.as_slice() {
-                (*only_defined, &phantoms[..])
+                (*only_defined, &scopes[..])
             } else {
-                (first_phantom, &phantoms[1..])
+                (first_scope, &scopes[1..])
             };
             for &src in sources {
                 let moved = std::mem::take(&mut self.nodes[src.index()].children);
@@ -627,7 +640,7 @@ mod symbol_tests {
     }
 
     #[test]
-    fn phantom_extension_before_single_type_definition_merges_in_document_order() {
+    fn scope_before_single_type_definition_merges_in_document_order() {
         let mut builder = SymbolsBuilder::new();
         let ext = builder.add_scope(NodeId::ROOT, "Config");
         builder.add_symbol(ext, "early", Symbol::new(0..5, None));
@@ -649,8 +662,26 @@ mod symbol_tests {
                 .named(&symbols, "EmptyExtension")
                 .next()
                 .is_none(),
-            "empty phantom scope should be pruned"
+            "empty scope should be pruned"
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "set_symbol requires a scope node")]
+    fn symbol_node_set_symbol_panics() {
+        let mut builder = SymbolsBuilder::new();
+        let id = builder.add_symbol(NodeId::ROOT, "a", Symbol::new(0..1, None));
+
+        builder.set_symbol(id, Symbol::new(0..2, None));
+    }
+
+    #[test]
+    #[should_panic(expected = "set_symbol requires a scope node")]
+    fn unreadable_node_set_symbol_panics() {
+        let mut builder = SymbolsBuilder::new();
+        let id = builder.add_unreadable(NodeId::ROOT, "a", "syntax error".to_string());
+
+        builder.set_symbol(id, Symbol::new(0..2, None));
     }
 
     #[test]

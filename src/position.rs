@@ -78,7 +78,7 @@ impl<'a> LineIndex<'a> {
 
 /// Where each line of a text starts, without the text. It can be stored next to a text that is
 /// owned elsewhere, so that the text is scanned for line breaks only once.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LineStarts {
     /// The byte offset where each line starts, in order.
     starts: Vec<usize>,

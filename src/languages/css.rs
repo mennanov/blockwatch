@@ -532,21 +532,12 @@ mod symbols_tests {
         symbol, symbols, syntax_error, text_of, unresolved, value, values,
     };
     use crate::symbols::SymbolPath;
+    use crate::symbols::test_utils::key_path;
     use anyhow::Context;
 
     /// The symbols of `source`, a CSS file.
     fn css(source: &str) -> anyhow::Result<Symbols> {
         CssSymbolsParser.parse(source)
-    }
-
-    /// The path with these `segments`, written without escapes.
-    fn path(segments: &[&str]) -> SymbolPath {
-        SymbolPath::from_segments(
-            segments
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect(),
-        )
     }
 
     #[test]
@@ -700,10 +691,10 @@ h1, h2 { margin: 0 }
         assert_eq!(
             paths,
             vec![
-                path(&[".card > a"]),
-                path(&[r#"[title="a\"  b"] > b"#]),
-                path(&[r#"[data-glob="src/*"]"#]),
-                path(&["@media screen and (min-width: 1px)"]),
+                key_path(&[".card > a"]),
+                key_path(&[r#"[title="a\"  b"] > b"#]),
+                key_path(&[r#"[data-glob="src/*"]"#]),
+                key_path(&["@media screen and (min-width: 1px)"]),
             ]
         );
 
@@ -714,7 +705,7 @@ h1, h2 { margin: 0 }
             .into_iter()
             .map(|(path, _)| path)
             .collect();
-        assert_eq!(paths, vec![path(&[".a\u{a0}b c"]), path(&[".d e"])]);
+        assert_eq!(paths, vec![key_path(&[".a\u{a0}b c"]), key_path(&[".d e"])]);
         Ok(())
     }
 
@@ -756,7 +747,7 @@ gap: 0; .card { padding: 0; }
             unresolved(&symbols, source, "/.nav/margin")?,
             syntax_error(3, 1, "margin")
         );
-        assert!(symbols.resolve(&path(&[".btn", "display"])).is_ok());
+        assert!(symbols.resolve(&key_path(&[".btn", "display"])).is_ok());
         assert_eq!(unresolved(&symbols, source, "/")?, "symbol not found");
         Ok(())
     }
@@ -768,7 +759,7 @@ gap: 0; .card { padding: 0; }
         let symbols = css(source)?;
 
         let value = symbols
-            .resolve(&path(&[".a", "color"]))
+            .resolve(&key_path(&[".a", "color"]))
             .map_err(|error| anyhow::anyhow!("{error:?}"))?
             .value
             .clone()
@@ -895,7 +886,7 @@ b";
             ]
         );
         let empty = parsed
-            .resolve(&path(&[".a", "--y"]))
+            .resolve(&key_path(&[".a", "--y"]))
             .map_err(|error| anyhow::anyhow!("{error:?}"))?
             .value
             .clone()
@@ -917,7 +908,7 @@ b";
             ]
         );
         let value = parsed
-            .resolve(&path(&[":root", "--brand"]))
+            .resolve(&key_path(&[":root", "--brand"]))
             .map_err(|error| anyhow::anyhow!("{error:?}"))?
             .value
             .clone()

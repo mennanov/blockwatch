@@ -193,16 +193,15 @@ impl VirtualBlock {
         lines: &LineIndex,
         line_changes: &LineChanges,
     ) -> anyhow::Result<Option<BlockWithContext>> {
-        let source = lines.text();
         // A file that fails `target-if` may lack the target, so `target-if` is checked first.
-        let Some(target_if_ranges) = self.target_if_ranges(symbols, source)? else {
+        let Some(target_if_ranges) = self.target_if_ranges(symbols, lines.text())? else {
             return Ok(None);
         };
-        let (definition, content) = self.locate(symbols, source, lines)?;
+        let (definition, content) = self.locate(symbols, lines)?;
         let definition_positions = lines.range(&definition);
         let block = Block {
             attributes: self.attributes.clone(),
-            start_tag_position_range: first_line_positions(source, &definition, lines),
+            start_tag_position_range: first_line_positions(&definition, lines),
             content,
             declaration: Declaration::ConfigEntry(self.entry.clone()),
             symbol_root: self.locator.symbol_root().map(SymbolRoot::cloned),
@@ -218,19 +217,18 @@ impl VirtualBlock {
         }))
     }
 
-    /// Finds the byte range and content that `self.locator` wraps in `source`, which `lines`
+    /// Finds the byte range and content that `self.locator` wraps in the text that `lines`
     /// indexes.
     fn locate(
         &self,
         symbols: &Symbols,
-        source: &str,
         lines: &LineIndex,
     ) -> anyhow::Result<(Range<usize>, Content)> {
         match &self.locator {
             Locator::Symbol(path) => self.symbol_definition(path, symbols, lines),
-            Locator::Pattern(pattern) => self.pattern_match(pattern, source, lines),
+            Locator::Pattern(pattern) => self.pattern_match(pattern, lines),
             Locator::File => {
-                let file = 0..source.len();
+                let file = 0..lines.text().len();
                 let content = Content::source(file.clone(), lines.range(&file));
                 Ok((file, content))
             }
@@ -296,19 +294,18 @@ impl VirtualBlock {
         Ok((definition.clone(), Content::of_symbol(symbol, lines)))
     }
 
-    /// Finds the one place in `source` that `pattern` matches, with `lines` indexing `source`.
-    /// Returns the byte range of the whole match, and the block's content.
+    /// Finds the one place in the text that `lines` indexes that `pattern` matches. Returns the
+    /// byte range of the whole match, and the block's content.
     ///
     /// # Errors
-    /// Returns an error when `pattern` matches no text in `source`, or more than once.
+    /// Returns an error when `pattern` matches no text, or more than once.
     fn pattern_match(
         &self,
         pattern: &TargetPattern,
-        source: &str,
         lines: &LineIndex,
     ) -> anyhow::Result<(Range<usize>, Content)> {
         let (whole_match, value) = pattern
-            .find_once(source)
+            .find_once(lines.text())
             .map_err(|error| self.unresolved(error))?;
         Ok((
             whole_match,
@@ -393,15 +390,15 @@ impl VirtualBlock {
     }
 }
 
-/// Position range of the first line of `range` in `source`, which `lines` indexes.
-fn first_line_positions(source: &str, range: &Range<usize>, lines: &LineIndex) -> Range<Position> {
+/// Position range of the first line of `range` in the text that `lines` indexes.
+fn first_line_positions(range: &Range<usize>, lines: &LineIndex) -> Range<Position> {
     // A violation of the whole block is shown on this range. Its first line is enough to find
     // the block, and it keeps a violation from covering a whole object or file.
     #[expect(
         clippy::string_slice,
         reason = "`range` is a symbol, a match or the file"
     )]
-    let first_line_end = source[range.clone()]
+    let first_line_end = lines.text()[range.clone()]
         .find('\n')
         .map_or(range.end, |offset| range.start + offset);
     lines.position(range.start)..lines.position(first_line_end)

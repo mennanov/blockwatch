@@ -41,3 +41,8 @@ pub(crate) trait SymbolsParser: Send + Sync {
     /// has a syntax error. The error mentions the position of the problem when there is one.
     fn parse(&mut self, source: &str) -> anyhow::Result<Symbols>;
 }
+
+#[cfg(test)]
+pub(crate) mod test_utils {
+    pub(crate) use super::path::test_utils::key_path;
+}
