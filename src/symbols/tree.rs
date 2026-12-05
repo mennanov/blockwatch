@@ -577,111 +577,25 @@ fn reachable_post_order(nodes: &[Node]) -> Vec<NodeId> {
 pub(super) mod test_utils {
     use super::*;
 
-    /// One symbol specification for concise unit-test fixtures inside `src/symbols/`.
-    #[derive(Clone)]
-    pub(in crate::symbols) struct Spec {
-        pub(in crate::symbols) path: SymbolPath,
-        pub(in crate::symbols) symbol: Symbol,
-        pub(in crate::symbols) is_sequence: bool,
+    /// A symbol without a value, written in the one byte at `start`.
+    pub(in crate::symbols) fn key(start: usize) -> Symbol {
+        Symbol::new(start..start + 1, None)
     }
 
-    /// Builds [`Symbols`] from flat test [`Spec`]s and from `unreadable` specs, each with the
-    /// reason to report for it. When several specs share an ancestor's path, a spec goes under the
-    /// one whose ranges hold the spec's start.
-    pub(in crate::symbols) fn symbols_from_specs(
-        specs: impl IntoIterator<Item = Spec>,
-        unreadable: impl IntoIterator<Item = (Spec, &'static str)>,
-        skipped: HashMap<String, String>,
-        sequence_root: bool,
-    ) -> Symbols {
-        let mut sorted: Vec<(Spec, Option<&str>)> = specs
-            .into_iter()
-            .map(|spec| (spec, None))
-            .chain(
-                unreadable
-                    .into_iter()
-                    .map(|(spec, reason)| (spec, Some(reason))),
-            )
-            .collect();
-        sorted.sort_by_key(|(spec, _)| spec.path.segments().len());
-
-        let mut builder = if sequence_root {
-            SymbolsBuilder::with_sequence_root()
-        } else {
-            SymbolsBuilder::new()
-        };
-        // Where each node that a spec added is written, to find the parent of a deeper spec.
-        let mut ranges: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
-
-        for (spec, reason) in sorted {
-            let segments = spec.path.segments();
-            let (leaf, ancestors) = segments
-                .split_last()
-                .expect("a symbol path has at least one segment");
-            let start = spec.symbol.start_byte();
-            let mut parent = NodeId::ROOT;
-            for seg in ancestors {
-                parent = select_or_create_ancestor(&mut builder, &ranges, parent, key(seg), start);
-            }
-            let leaf_name = key(leaf).to_string();
-            let spec_ranges = spec.symbol.def_byte_ranges.clone();
-            let id = match reason {
-                Some(reason) => builder.add_unreadable(parent, leaf_name, reason.to_string()),
-                None if spec.is_sequence => {
-                    let id = builder.add_empty_sequence(parent, leaf_name);
-                    builder.set_ranges(id, spec.symbol.def_byte_ranges);
-                    id
-                }
-                None => builder.add_symbol(parent, leaf_name, spec.symbol),
-            };
-            ranges.insert(id, spec_ranges);
-        }
-
-        builder.set_skipped(skipped);
-        builder.build()
+    /// A symbol without a value written at `range`, such as an object around its keys.
+    pub(in crate::symbols) fn element(range: Range<usize>) -> Symbol {
+        Symbol::new(range, None)
     }
 
-    /// The name in `segment`, which a test path writes as a key.
-    fn key(segment: &Segment) -> &str {
-        match segment {
-            Segment::Key(name) => name,
-            Segment::Filter(_) => panic!("test symbol path cannot contain a filter"),
-        }
-    }
-
-    /// The child named `name` of `parent` that a spec written at `start` goes under: the only one
-    /// that a spec added, the one of several whose `ranges` hold `start`, or else a scope.
-    fn select_or_create_ancestor(
-        builder: &mut SymbolsBuilder,
-        ranges: &HashMap<NodeId, Vec<Range<usize>>>,
-        parent: NodeId,
-        name: &str,
-        start: usize,
-    ) -> NodeId {
-        let matching: Vec<NodeId> = builder.nodes[parent.index()]
-            .children
-            .iter()
-            .copied()
-            .filter(|&child| builder.nodes[child.index()].segment == name)
-            .collect();
-        let added: Vec<(NodeId, &Vec<Range<usize>>)> = matching
-            .iter()
-            .filter_map(|child| ranges.get(child).map(|child_ranges| (*child, child_ranges)))
-            .collect();
-        match added.as_slice() {
-            [(only, _)] => *only,
-            many => many
-                .iter()
-                .find(|(_, child_ranges)| child_ranges.iter().any(|range| range.contains(&start)))
-                .map(|(child, _)| *child)
-                .or_else(|| {
-                    matching
-                        .iter()
-                        .copied()
-                        .find(|child| !ranges.contains_key(child))
-                })
-                .unwrap_or_else(|| builder.add_scope(parent, name)),
-        }
+    /// A symbol whose value is `text`, written in the one byte at `start`.
+    pub(in crate::symbols) fn value(start: usize, text: &str) -> Symbol {
+        Symbol::new(
+            start..start + 1,
+            Some(ScalarValue {
+                text: text.to_string(),
+                byte_range: start..start + 1,
+            }),
+        )
     }
 }
 

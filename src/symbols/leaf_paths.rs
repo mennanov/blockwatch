@@ -198,61 +198,13 @@ fn collect_leaves(symbols: &Symbols, root: &Node) -> Vec<LeafPath> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tree::test_utils::{Spec, symbols_from_specs};
-    use super::super::tree::{ScalarValue, Symbol};
+    use super::super::tree::test_utils::{element, key, value};
+    use super::super::tree::{NodeId, SymbolsBuilder};
     use super::*;
     use std::collections::HashMap;
-    use std::ops::Range;
 
     fn path(path_text: &str) -> SymbolPath {
         SymbolPath::parse(path_text).expect("the path is valid")
-    }
-
-    fn symbols_from(specs: impl IntoIterator<Item = Spec>) -> Symbols {
-        symbols_from_specs(specs, [], HashMap::new(), false)
-    }
-
-    fn container(path: SymbolPath, start: usize) -> Spec {
-        Spec {
-            path,
-            symbol: Symbol::new(start..start + 1, None),
-            is_sequence: false,
-        }
-    }
-
-    fn element(path_text: &str, range: Range<usize>) -> Spec {
-        Spec {
-            path: path(path_text),
-            symbol: Symbol::new(range, None),
-            is_sequence: false,
-        }
-    }
-
-    fn sequence(path_text: &str, start: usize) -> Spec {
-        sequence_range(path_text, start..start + 1)
-    }
-
-    fn sequence_range(path_text: &str, range: Range<usize>) -> Spec {
-        Spec {
-            path: path(path_text),
-            symbol: Symbol::new(range, None),
-            is_sequence: true,
-        }
-    }
-
-    fn scalar(path_text: &str, start: usize, value: &str) -> Spec {
-        let range = start..start + 1;
-        Spec {
-            path: path(path_text),
-            symbol: Symbol::new(
-                range.clone(),
-                Some(ScalarValue {
-                    text: value.to_string(),
-                    byte_range: range,
-                }),
-            ),
-            is_sequence: false,
-        }
     }
 
     fn leaf_strings(leaves: Vec<LeafPath>) -> Vec<String> {
@@ -264,26 +216,14 @@ mod tests {
 
     #[test]
     fn whole_file_nested_mapping_leaf_paths_returns_only_leaves_in_document_order() {
-        let escaped_key = SymbolPath::from_segments(vec!["a/b~c".to_string()]);
-        let escaped_range = 40..41;
-        let symbols = symbols_from([
-            container(path("/auth"), 0),
-            container(path("/auth/signIn"), 5),
-            scalar("/auth/signIn/title", 10, "Sign in"),
-            scalar("/auth/signIn/desc", 20, "Enter details"),
-            container(path("/auth/signUp"), 30),
-            Spec {
-                path: escaped_key,
-                symbol: Symbol::new(
-                    escaped_range.clone(),
-                    Some(ScalarValue {
-                        text: "v".to_string(),
-                        byte_range: escaped_range,
-                    }),
-                ),
-                is_sequence: false,
-            },
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let auth = tree.add_symbol(NodeId::ROOT, "auth", key(0));
+        let sign_in = tree.add_symbol(auth, "signIn", key(5));
+        tree.add_symbol(sign_in, "title", value(10, "Sign in"));
+        tree.add_symbol(sign_in, "desc", value(20, "Enter details"));
+        tree.add_symbol(auth, "signUp", key(30));
+        tree.add_symbol(NodeId::ROOT, "a/b~c", value(40, "v"));
+        let symbols = tree.build();
 
         let leaves = symbols
             .leaf_paths(SymbolRoot::File)
@@ -305,15 +245,15 @@ mod tests {
 
     #[test]
     fn sequence_inside_mapping_leaf_paths_stops_at_sequence() {
-        let symbols = symbols_from([
-            sequence("/allowed_ips", 0),
-            scalar("/allowed_ips/0", 1, "10.0.0.1"),
-            scalar("/allowed_ips/1", 2, "10.0.0.2"),
-            sequence("/services", 10),
-            container(path("/services/0"), 11),
-            scalar("/services/0/name", 12, "web"),
-            scalar("/port", 20, "8080"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let allowed_ips = tree.add_sequence(NodeId::ROOT, "allowed_ips", 0..1);
+        tree.add_symbol(allowed_ips, "0", value(1, "10.0.0.1"));
+        tree.add_symbol(allowed_ips, "1", value(2, "10.0.0.2"));
+        let services = tree.add_sequence(NodeId::ROOT, "services", 10..11);
+        let service = tree.add_symbol(services, "0", key(11));
+        tree.add_symbol(service, "name", value(12, "web"));
+        tree.add_symbol(NodeId::ROOT, "port", value(20, "8080"));
+        let symbols = tree.build();
 
         let leaves = symbols
             .leaf_paths(SymbolRoot::File)
@@ -332,7 +272,7 @@ mod tests {
 
     #[test]
     fn root_sequence_leaf_paths_returns_root_is_sequence() {
-        let empty_list = symbols_from_specs([], [], HashMap::new(), true);
+        let empty_list = SymbolsBuilder::with_sequence_root().build();
         assert_eq!(
             empty_list.leaf_paths(SymbolRoot::File),
             Err(LeafPathsError::RootIsSequence)
@@ -342,23 +282,25 @@ mod tests {
             "file root is a list and has no nested paths"
         );
 
-        let non_empty_list = symbols_from_specs([scalar("/0", 1, "a")], [], HashMap::new(), true);
+        let mut non_empty_list = SymbolsBuilder::with_sequence_root();
+        non_empty_list.add_symbol(NodeId::ROOT, "0", value(1, "a"));
         assert_eq!(
-            non_empty_list.leaf_paths(SymbolRoot::File),
+            non_empty_list.build().leaf_paths(SymbolRoot::File),
             Err(LeafPathsError::RootIsSequence)
         );
     }
 
     #[test]
     fn symbol_subtree_leaf_paths_returns_relative_paths() {
-        let symbols = symbols_from([
-            container(path("/data"), 0),
-            container(path("/data/db"), 1),
-            scalar("/data/db/host", 2, "localhost"),
-            sequence("/data/tags", 3),
-            scalar("/data/tags/0", 4, "prod"),
-            scalar("/other/k", 10, "v"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let data = tree.add_symbol(NodeId::ROOT, "data", key(0));
+        let db = tree.add_symbol(data, "db", key(1));
+        tree.add_symbol(db, "host", value(2, "localhost"));
+        let tags = tree.add_sequence(data, "tags", 3..4);
+        tree.add_symbol(tags, "0", value(4, "prod"));
+        let other = tree.add_scope(NodeId::ROOT, "other");
+        tree.add_symbol(other, "k", value(10, "v"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(
@@ -372,12 +314,12 @@ mod tests {
 
     #[test]
     fn targeted_sequence_element_leaf_paths_descends_into_element() {
-        let symbols = symbols_from([
-            sequence("/services", 0),
-            container(path("/services/0"), 1),
-            scalar("/services/0/name", 2, "web"),
-            scalar("/services/0/port", 3, "80"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let services = tree.add_sequence(NodeId::ROOT, "services", 0..1);
+        let service = tree.add_symbol(services, "0", key(1));
+        tree.add_symbol(service, "name", value(2, "web"));
+        tree.add_symbol(service, "port", value(3, "80"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(
@@ -399,7 +341,9 @@ mod tests {
 
     #[test]
     fn empty_container_target_leaf_paths_returns_empty_list() {
-        let symbols = symbols_from([container(path("/empty"), 0)]);
+        let mut tree = SymbolsBuilder::new();
+        tree.add_symbol(NodeId::ROOT, "empty", key(0));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::Symbol(&path("/empty"))),
@@ -409,10 +353,10 @@ mod tests {
 
     #[test]
     fn container_with_value_and_children_leaf_paths_descends_into_children() {
-        let symbols = symbols_from([
-            scalar("/messages", 0, "{ title: 'Hi' }"),
-            scalar("/messages/title", 5, "Hi"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let messages = tree.add_symbol(NodeId::ROOT, "messages", value(0, "{ title: 'Hi' }"));
+        tree.add_symbol(messages, "title", value(5, "Hi"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(
@@ -426,11 +370,11 @@ mod tests {
 
     #[test]
     fn list_target_leaf_paths_returns_target_is_sequence() {
-        let symbols = symbols_from([
-            sequence("/allowed_ips", 0),
-            scalar("/allowed_ips/0", 1, "10.0.0.1"),
-            sequence("/empty_list", 5),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let allowed_ips = tree.add_sequence(NodeId::ROOT, "allowed_ips", 0..1);
+        tree.add_symbol(allowed_ips, "0", value(1, "10.0.0.1"));
+        tree.add_sequence(NodeId::ROOT, "empty_list", 5..6);
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::Symbol(&path("/allowed_ips"))),
@@ -446,9 +390,16 @@ mod tests {
         );
     }
 
+    /// A tree with only the scalar `/title`.
+    fn title_only() -> Symbols {
+        let mut tree = SymbolsBuilder::new();
+        tree.add_symbol(NodeId::ROOT, "title", value(0, "Sign in"));
+        tree.build()
+    }
+
     #[test]
     fn scalar_target_leaf_paths_returns_target_is_scalar() {
-        let symbols = symbols_from([scalar("/title", 0, "Sign in")]);
+        let symbols = title_only();
 
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::Symbol(&path("/title"))),
@@ -462,7 +413,7 @@ mod tests {
 
     #[test]
     fn missing_target_leaf_paths_returns_resolve_error() {
-        let symbols = symbols_from([scalar("/title", 0, "Sign in")]);
+        let symbols = title_only();
 
         match symbols.leaf_paths(SymbolRoot::Symbol(&path("/nope"))) {
             Err(err @ LeafPathsError::Resolve(_)) => {
@@ -474,16 +425,16 @@ mod tests {
 
     #[test]
     fn repeated_sibling_paths_leaf_paths_keeps_repeats_in_document_order() {
-        let symbols = symbols_from([
-            element("/ingress", 0..30),
-            scalar("/ingress/name", 10, "http"),
-            scalar("/ingress/port", 21, "80"),
-            element("/ingress", 31..70),
-            scalar("/ingress/name", 40, "https"),
-            scalar("/ingress/port", 51, "443"),
-            scalar("/ingress/tls", 60, "true"),
-            element("/ingress", 71..80),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let http = tree.add_symbol(NodeId::ROOT, "ingress", element(0..30));
+        tree.add_symbol(http, "name", value(10, "http"));
+        tree.add_symbol(http, "port", value(21, "80"));
+        let https = tree.add_symbol(NodeId::ROOT, "ingress", element(31..70));
+        tree.add_symbol(https, "name", value(40, "https"));
+        tree.add_symbol(https, "port", value(51, "443"));
+        tree.add_symbol(https, "tls", value(60, "true"));
+        tree.add_symbol(NodeId::ROOT, "ingress", element(71..80));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::File).unwrap()),
@@ -500,14 +451,14 @@ mod tests {
 
     #[test]
     fn filtered_repeated_sibling_leaf_paths_scopes_to_matched_sibling() {
-        let symbols = symbols_from([
-            element("/ingress", 0..30),
-            scalar("/ingress/name", 10, "http"),
-            scalar("/ingress/port", 21, "80"),
-            element("/ingress", 31..70),
-            scalar("/ingress/name", 40, "https"),
-            scalar("/ingress/port", 51, "443"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let http = tree.add_symbol(NodeId::ROOT, "ingress", element(0..30));
+        tree.add_symbol(http, "name", value(10, "http"));
+        tree.add_symbol(http, "port", value(21, "80"));
+        let https = tree.add_symbol(NodeId::ROOT, "ingress", element(31..70));
+        tree.add_symbol(https, "name", value(40, "https"));
+        tree.add_symbol(https, "port", value(51, "443"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(
@@ -519,19 +470,20 @@ mod tests {
         );
     }
 
+    /// The keys `/a` and `/b`, each with a scalar `ok`, where `/a` also has an unreadable `bad`.
+    fn unreadable_under_a() -> Symbols {
+        let mut tree = SymbolsBuilder::new();
+        let a = tree.add_symbol(NodeId::ROOT, "a", key(0));
+        tree.add_symbol(a, "ok", value(5, "1"));
+        tree.add_unreadable(a, "bad", "syntax error in a/bad".to_string());
+        let b = tree.add_symbol(NodeId::ROOT, "b", key(20));
+        tree.add_symbol(b, "ok", value(25, "2"));
+        tree.build()
+    }
+
     #[test]
     fn unreadable_symbol_in_compared_tree_leaf_paths_returns_unreadable() {
-        let symbols = symbols_from_specs(
-            [
-                container(path("/a"), 0),
-                scalar("/a/ok", 5, "1"),
-                container(path("/b"), 20),
-                scalar("/b/ok", 25, "2"),
-            ],
-            [(container(path("/a/bad"), 6), "syntax error in a/bad")],
-            HashMap::new(),
-            false,
-        );
+        let symbols = unreadable_under_a();
 
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::File),
@@ -549,17 +501,7 @@ mod tests {
 
     #[test]
     fn unreadable_symbol_in_unrelated_sibling_leaf_paths_succeeds() {
-        let symbols = symbols_from_specs(
-            [
-                container(path("/a"), 0),
-                scalar("/a/ok", 5, "1"),
-                container(path("/b"), 20),
-                scalar("/b/ok", 25, "2"),
-            ],
-            [(container(path("/a/bad"), 6), "syntax error in a/bad")],
-            HashMap::new(),
-            false,
-        );
+        let symbols = unreadable_under_a();
 
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::Symbol(&path("/b"))).unwrap()),
@@ -569,18 +511,15 @@ mod tests {
 
     #[test]
     fn unreadable_symbol_in_another_item_at_the_same_path_leaf_paths_succeeds() {
-        let symbols = symbols_from_specs(
-            [
-                element("/items/item", 0..10),
-                scalar("/items/item/name", 1, "red"),
-                element("/items/item", 10..20),
-                scalar("/items/item/name", 11, "blue"),
-                scalar("/items/item/ok", 12, "1"),
-            ],
-            [(scalar("/items/item/bad", 2, "1"), "syntax error in bad")],
-            HashMap::new(),
-            false,
-        );
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(red, "name", value(1, "red"));
+        tree.add_unreadable(red, "bad", "syntax error in bad".to_string());
+        let blue = tree.add_symbol(items, "item", element(10..20));
+        tree.add_symbol(blue, "name", value(11, "blue"));
+        tree.add_symbol(blue, "ok", value(12, "1"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(
@@ -594,12 +533,11 @@ mod tests {
 
     #[test]
     fn list_target_with_an_unreadable_item_leaf_paths_returns_target_is_sequence() {
-        let symbols = symbols_from_specs(
-            [sequence("/items", 0), scalar("/items/0", 1, "a")],
-            [(scalar("/items/1", 2, "b"), "syntax error in b")],
-            HashMap::new(),
-            false,
-        );
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_sequence(NodeId::ROOT, "items", 0..1);
+        tree.add_symbol(items, "0", value(1, "a"));
+        tree.add_unreadable(items, "1", "syntax error in b".to_string());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::Symbol(&path("/items"))),
@@ -607,19 +545,24 @@ mod tests {
         );
     }
 
+    /// The keys `/a` and `/b`, where `/a` has the scalar `child` and the word `child` was skipped
+    /// over a syntax error, and `/b` has the scalar `ok`.
+    fn skipped_child_under_a() -> Symbols {
+        let mut tree = SymbolsBuilder::new();
+        let a = tree.add_symbol(NodeId::ROOT, "a", key(0));
+        tree.add_symbol(a, "child", value(5, "1"));
+        let b = tree.add_symbol(NodeId::ROOT, "b", key(20));
+        tree.add_symbol(b, "ok", value(25, "2"));
+        tree.set_skipped(HashMap::from([(
+            "child".to_string(),
+            "syntax error near child".to_string(),
+        )]));
+        tree.build()
+    }
+
     #[test]
     fn skipped_syntax_error_in_compared_tree_leaf_paths_returns_unreadable() {
-        let symbols = symbols_from_specs(
-            [
-                container(path("/a"), 0),
-                scalar("/a/child", 5, "1"),
-                container(path("/b"), 20),
-                scalar("/b/ok", 25, "2"),
-            ],
-            [],
-            HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
-            false,
-        );
+        let symbols = skipped_child_under_a();
 
         assert_eq!(
             symbols.leaf_paths(SymbolRoot::File),
@@ -637,17 +580,7 @@ mod tests {
 
     #[test]
     fn skipped_syntax_error_in_unrelated_sibling_leaf_paths_succeeds() {
-        let symbols = symbols_from_specs(
-            [
-                container(path("/a"), 0),
-                scalar("/a/child", 5, "1"),
-                container(path("/b"), 20),
-                scalar("/b/ok", 25, "2"),
-            ],
-            [],
-            HashMap::from([("child".to_string(), "syntax error near child".to_string())]),
-            false,
-        );
+        let symbols = skipped_child_under_a();
 
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::Symbol(&path("/b"))).unwrap()),
@@ -657,14 +590,14 @@ mod tests {
 
     #[test]
     fn mixed_mapping_and_repeated_sequences_at_same_path_leaf_paths_keeps_mapping_children() {
-        let symbols = symbols_from([
-            element("/foo", 0..10),
-            scalar("/foo/a", 2, "1"),
-            sequence_range("/foo", 10..20),
-            scalar("/foo/0", 12, "x"),
-            sequence_range("/foo", 20..30),
-            scalar("/foo/0", 22, "y"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let mapping = tree.add_symbol(NodeId::ROOT, "foo", element(0..10));
+        tree.add_symbol(mapping, "a", value(2, "1"));
+        let first_list = tree.add_sequence(NodeId::ROOT, "foo", 10..20);
+        tree.add_symbol(first_list, "0", value(12, "x"));
+        let second_list = tree.add_sequence(NodeId::ROOT, "foo", 20..30);
+        tree.add_symbol(second_list, "0", value(22, "y"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::File).unwrap()),
@@ -674,12 +607,12 @@ mod tests {
 
     #[test]
     fn out_of_order_repeated_siblings_leaf_paths_orders_leaves_by_byte_offset() {
-        let symbols = symbols_from([
-            element("/foo", 20..30),
-            sequence_range("/foo", 0..10),
-            scalar("/foo/a", 22, "1"),
-            scalar("/foo/0", 2, "x"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let mapping = tree.add_symbol(NodeId::ROOT, "foo", element(20..30));
+        tree.add_symbol(mapping, "a", value(22, "1"));
+        let list = tree.add_sequence(NodeId::ROOT, "foo", 0..10);
+        tree.add_symbol(list, "0", value(2, "x"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::File).unwrap()),
@@ -690,17 +623,17 @@ mod tests {
     #[test]
     fn many_repeated_sibling_containers_leaf_paths_extracts_all_leaves() {
         let count = 2_000;
-        let mut syms = Vec::with_capacity(count * 3 + 1);
+        let mut tree = SymbolsBuilder::new();
         for i in 0..count {
             let base = i * 10;
-            syms.push(element("/item", base..base + 10));
-            syms.push(scalar("/item/id", base + 2, "id"));
-            syms.push(scalar("/item/name", base + 5, "name"));
+            let item = tree.add_symbol(NodeId::ROOT, "item", element(base..base + 10));
+            tree.add_symbol(item, "id", value(base + 2, "id"));
+            tree.add_symbol(item, "name", value(base + 5, "name"));
         }
         let empty_base = count * 10;
-        syms.push(element("/item", empty_base..empty_base + 5));
+        tree.add_symbol(NodeId::ROOT, "item", element(empty_base..empty_base + 5));
 
-        let leaves = symbols_from(syms).leaf_paths(SymbolRoot::File).unwrap();
+        let leaves = tree.build().leaf_paths(SymbolRoot::File).unwrap();
 
         assert_eq!(leaves.len(), count * 2 + 1);
         assert_eq!(
@@ -713,17 +646,13 @@ mod tests {
     #[test]
     fn deeply_nested_containers_leaf_paths_returns_only_deepest_leaf() {
         let depth = 1_000;
-        let mut syms = Vec::with_capacity(depth);
-        let mut segments = Vec::with_capacity(depth);
+        let mut tree = SymbolsBuilder::new();
+        let mut parent = NodeId::ROOT;
         for level in 0..depth {
-            segments.push("k".to_string());
-            syms.push(container(
-                SymbolPath::from_segments(segments.clone()),
-                level,
-            ));
+            parent = tree.add_symbol(parent, "k", key(level));
         }
 
-        let leaves = symbols_from(syms).leaf_paths(SymbolRoot::File).unwrap();
+        let leaves = tree.build().leaf_paths(SymbolRoot::File).unwrap();
 
         assert_eq!(leaves.len(), 1);
         assert_eq!(leaves[0].path.segments().len(), depth);
@@ -732,7 +661,11 @@ mod tests {
 
     #[test]
     fn missing_intermediate_container_leaf_paths_still_descends_to_leaf() {
-        let symbols = symbols_from([container(path("/a"), 0), scalar("/a/b/c", 5, "v")]);
+        let mut tree = SymbolsBuilder::new();
+        let a = tree.add_symbol(NodeId::ROOT, "a", key(0));
+        let b = tree.add_scope(a, "b");
+        tree.add_symbol(b, "c", value(5, "v"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::File).unwrap()),
@@ -742,12 +675,13 @@ mod tests {
 
     #[test]
     fn non_enclosing_repeated_parent_leaf_paths_keeps_empty_siblings_and_extension_leaf() {
-        let symbols = symbols_from([
-            element("/a", 0..100),
-            element("/a/b", 10..20),
-            element("/a/b", 30..40),
-            scalar("/a/b/c", 50, "v"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let a = tree.add_symbol(NodeId::ROOT, "a", element(0..100));
+        tree.add_symbol(a, "b", element(10..20));
+        tree.add_symbol(a, "b", element(30..40));
+        let extension = tree.add_scope(a, "b");
+        tree.add_symbol(extension, "c", value(50, "v"));
+        let symbols = tree.build();
 
         assert_eq!(
             leaf_strings(symbols.leaf_paths(SymbolRoot::File).unwrap()),
@@ -758,19 +692,15 @@ mod tests {
     #[test]
     fn deeply_nested_containers_with_top_level_sequence_leaf_paths_returns_both_leaves() {
         let depth = 1_000;
-        let mut syms = Vec::with_capacity(depth + 2);
-        syms.push(sequence("/items", 0));
-        syms.push(scalar("/items/0", 1, "x"));
-        let mut segments = Vec::with_capacity(depth);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_sequence(NodeId::ROOT, "items", 0..1);
+        tree.add_symbol(items, "0", value(1, "x"));
+        let mut parent = NodeId::ROOT;
         for level in 0..depth {
-            segments.push("k".to_string());
-            syms.push(container(
-                SymbolPath::from_segments(segments.clone()),
-                10 + level,
-            ));
+            parent = tree.add_symbol(parent, "k", key(10 + level));
         }
 
-        let leaves = symbols_from(syms).leaf_paths(SymbolRoot::File).unwrap();
+        let leaves = tree.build().leaf_paths(SymbolRoot::File).unwrap();
 
         assert_eq!(leaves.len(), 2);
         assert_eq!(leaves[0].path.to_string(), "/items");

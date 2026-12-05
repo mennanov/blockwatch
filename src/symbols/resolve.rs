@@ -379,8 +379,8 @@ fn hints<'p>(
 #[cfg(test)]
 mod resolve_tests {
     use super::super::path::test_utils::{compound_filter, filter};
-    use super::super::tree::ScalarValue;
-    use super::super::tree::test_utils::{Spec, symbols_from_specs};
+    use super::super::tree::test_utils::{element, key, value};
+    use super::super::tree::{NodeId, SymbolsBuilder};
     use super::*;
     use std::collections::HashMap;
     use std::ops::Range;
@@ -389,110 +389,75 @@ mod resolve_tests {
         SymbolPath::parse(path).expect("the path is valid")
     }
 
-    fn symbols_from(specs: impl IntoIterator<Item = Spec>) -> Symbols {
-        symbols_from_specs(specs, [], HashMap::new(), false)
-    }
-
-    fn symbols_with_unreadable(
-        specs: impl IntoIterator<Item = Spec>,
-        unreadable: impl IntoIterator<Item = (Spec, &'static str)>,
-    ) -> Symbols {
-        symbols_from_specs(specs, unreadable, HashMap::new(), false)
-    }
-
-    /// A symbol spec at `path` whose definition starts at `start`.
-    fn symbol(path_text: &str, start: usize) -> Spec {
-        Spec {
-            path: path(path_text),
-            symbol: Symbol::new(start..start + 1, None),
-            is_sequence: false,
-        }
-    }
-
-    /// A symbol spec at `path` written at `range`, so that it holds the symbols written inside
-    /// `range`.
-    fn element(path_text: &str, range: Range<usize>) -> Spec {
-        Spec {
-            path: path(path_text),
-            symbol: Symbol::new(range, None),
-            is_sequence: false,
-        }
-    }
-
-    /// A symbol spec at `path` that holds the scalar `value`.
-    fn scalar(path_text: &str, start: usize, value: &str) -> Spec {
-        Spec {
-            path: path(path_text),
-            symbol: Symbol::new(
-                start..start + 1,
-                Some(ScalarValue {
-                    text: value.to_string(),
-                    byte_range: start..start + 1,
-                }),
-            ),
-            is_sequence: false,
-        }
-    }
-
     /// The symbols of one item of the list that `named_items` builds.
     struct ListItem {
-        name: Spec,
-        content: Spec,
+        name: Symbol,
+        content: Symbol,
     }
 
     /// The symbols of the list `/items`, with one item for each of `names`, and the symbols of
     /// each item in the same order.
     fn named_items<const N: usize>(names: [&str; N]) -> (Symbols, [ListItem; N]) {
         let items: [ListItem; N] = std::array::from_fn(|index| ListItem {
-            name: scalar(&format!("/items/{index}/name"), 2 * index, names[index]),
-            content: symbol(&format!("/items/{index}/content"), 2 * index + 1),
+            name: value(2 * index, names[index]),
+            content: key(2 * index + 1),
         });
-        let specs = items
-            .iter()
-            .flat_map(|item| [item.name.clone(), item.content.clone()])
-            .collect::<Vec<Spec>>();
-        (symbols_from(specs), items)
+        let mut tree = SymbolsBuilder::new();
+        let list = tree.add_scope(NodeId::ROOT, "items");
+        for (index, item) in items.iter().enumerate() {
+            let entry = tree.add_scope(list, index.to_string());
+            tree.add_symbol(entry, "name", item.name.clone());
+            tree.add_symbol(entry, "content", item.content.clone());
+        }
+        (tree.build(), items)
     }
 
     #[test]
     fn path_of_one_symbol_returns_that_symbol() {
-        let b = symbol("/b", 1);
-        let symbols = symbols_from([symbol("/a/b", 0), b.clone()]);
+        let b = key(1);
+        let mut tree = SymbolsBuilder::new();
+        let a = tree.add_scope(NodeId::ROOT, "a");
+        tree.add_symbol(a, "b", key(0));
+        tree.add_symbol(NodeId::ROOT, "b", b.clone());
+        let symbols = tree.build();
 
-        assert_eq!(symbols.resolve(&path("/b")), Ok(&b.symbol));
+        assert_eq!(symbols.resolve(&path("/b")), Ok(&b));
     }
 
     #[test]
     fn path_of_several_symbols_returns_every_one_as_ambiguous() {
-        let first = symbol("/v", 0);
-        let second = symbol("/v", 2);
-        let symbols = symbols_from([first.clone(), symbol("/w", 1), second.clone()]);
+        let first = key(0);
+        let second = key(2);
+        let mut tree = SymbolsBuilder::new();
+        tree.add_symbol(NodeId::ROOT, "v", first.clone());
+        tree.add_symbol(NodeId::ROOT, "w", key(1));
+        tree.add_symbol(NodeId::ROOT, "v", second.clone());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/v")),
             Err(ResolveError::AmbiguousSymbol {
-                candidates: vec![&first.symbol, &second.symbol]
+                candidates: vec![&first, &second]
             })
         );
     }
 
-    /// The symbols `/a`, `/a/b`, `/a/c`, `/b` and `/bc`, with `/a/c` unreadable and `b` skipped,
-    /// and each of the symbols in that order.
-    fn symbols_with_unreadable_names() -> (Symbols, [Spec; 5]) {
-        let named = [
-            symbol("/a", 0),
-            symbol("/a/b", 1),
-            symbol("/a/c", 2),
-            symbol("/b", 3),
-            symbol("/bc", 4),
-        ];
-        let symbols = symbols_from_specs(
-            named.clone(),
-            [(symbol("/a/c", 2), "syntax error in c")],
-            HashMap::from([("b".to_string(), "syntax error near b".to_string())]),
-            false,
-        );
-        (symbols, named)
+    /// The symbols `/a`, `/a/b`, `/a/c`, `/b` and `/bc`, with an unreadable `/a/c` next to the
+    /// readable one and `b` skipped, and the symbols of `/a` and `/bc`.
+    fn symbols_with_unreadable_names() -> (Symbols, [Symbol; 2]) {
+        let (a_symbol, bc) = (key(0), key(4));
+        let mut tree = SymbolsBuilder::new();
+        let a = tree.add_symbol(NodeId::ROOT, "a", a_symbol.clone());
+        tree.add_symbol(a, "b", key(1));
+        tree.add_symbol(a, "c", key(2));
+        tree.add_unreadable(a, "c", "syntax error in c".to_string());
+        tree.add_symbol(NodeId::ROOT, "b", key(3));
+        tree.add_symbol(NodeId::ROOT, "bc", bc.clone());
+        tree.set_skipped(HashMap::from([(
+            "b".to_string(),
+            "syntax error near b".to_string(),
+        )]));
+        (tree.build(), [a_symbol, bc])
     }
 
     #[test]
@@ -506,20 +471,20 @@ mod resolve_tests {
 
     #[test]
     fn path_around_an_unreadable_path_resolves() {
-        let (symbols, [a, ..]) = symbols_with_unreadable_names();
+        let (symbols, [a, _]) = symbols_with_unreadable_names();
 
-        assert_eq!(symbols.resolve(&path("/a")), Ok(&a.symbol));
+        assert_eq!(symbols.resolve(&path("/a")), Ok(&a));
     }
 
     #[test]
     fn path_under_an_unreadable_path_resolves() {
-        let member = symbol("/a/b", 1);
-        let symbols = symbols_with_unreadable(
-            [member.clone()],
-            [(element("/a", 0..10), "syntax error in a")],
-        );
+        let member = key(1);
+        let mut tree = SymbolsBuilder::new();
+        let a = tree.add_unreadable(NodeId::ROOT, "a", "syntax error in a".to_string());
+        tree.add_symbol(a, "b", member.clone());
+        let symbols = tree.build();
 
-        assert_eq!(symbols.resolve(&path("/a/b")), Ok(&member.symbol));
+        assert_eq!(symbols.resolve(&path("/a/b")), Ok(&member));
     }
 
     #[test]
@@ -557,19 +522,19 @@ mod resolve_tests {
 
     #[test]
     fn name_that_starts_with_a_skipped_word_resolves() {
-        let (symbols, [.., bc]) = symbols_with_unreadable_names();
+        let (symbols, [_, bc]) = symbols_with_unreadable_names();
 
-        assert_eq!(symbols.resolve(&path("/bc")), Ok(&bc.symbol));
+        assert_eq!(symbols.resolve(&path("/bc")), Ok(&bc));
     }
 
     #[test]
     fn misspelled_path_returns_the_alike_paths_as_hints() {
         // `/description` is 50% alike, below the floor.
-        let symbols = symbols_from([
-            symbol("/description", 0),
-            symbol("/version", 1),
-            symbol("/name", 2),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        tree.add_symbol(NodeId::ROOT, "description", key(0));
+        tree.add_symbol(NodeId::ROOT, "version", key(1));
+        tree.add_symbol(NodeId::ROOT, "name", key(2));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/verison")),
@@ -581,7 +546,11 @@ mod resolve_tests {
 
     #[test]
     fn path_with_an_unescaped_slash_returns_the_escaped_path_as_a_hint() {
-        let symbols = symbols_from([symbol("/dependencies/@types~1node", 0), symbol("/name", 1)]);
+        let mut tree = SymbolsBuilder::new();
+        let dependencies = tree.add_scope(NodeId::ROOT, "dependencies");
+        tree.add_symbol(dependencies, "@types/node", key(0));
+        tree.add_symbol(NodeId::ROOT, "name", key(1));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/dependencies/@types/node")),
@@ -594,10 +563,12 @@ mod resolve_tests {
     #[test]
     fn path_moved_deeper_returns_it_as_a_hint() {
         // Both candidates are well below the floor, and only the first ends in the same segment.
-        let symbols = symbols_from([
-            symbol("/network/services/RetryConfig", 0),
-            symbol("/network/services/timeout", 1),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let network = tree.add_scope(NodeId::ROOT, "network");
+        let services = tree.add_scope(network, "services");
+        tree.add_symbol(services, "RetryConfig", key(0));
+        tree.add_symbol(services, "timeout", key(1));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/RetryConfig")),
@@ -610,12 +581,12 @@ mod resolve_tests {
     #[test]
     fn many_alike_paths_returns_the_three_most_alike_first() {
         // 62%, 73%, 89% and 80% alike.
-        let symbols = symbols_from([
-            symbol("/time", 0),
-            symbol("/timeout_ms", 1),
-            symbol("/timeouts", 2),
-            symbol("/timeout_s", 3),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        tree.add_symbol(NodeId::ROOT, "time", key(0));
+        tree.add_symbol(NodeId::ROOT, "timeout_ms", key(1));
+        tree.add_symbol(NodeId::ROOT, "timeouts", key(2));
+        tree.add_symbol(NodeId::ROOT, "timeout_s", key(3));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/timeout")),
@@ -628,7 +599,10 @@ mod resolve_tests {
     #[test]
     fn path_exactly_at_the_similarity_floor_returns_it_as_a_hint() {
         // Two of five characters differ in the first, which is 60% alike, and three in the second.
-        let symbols = symbols_from([symbol("/abXY", 0), symbol("/aXYZ", 1)]);
+        let mut tree = SymbolsBuilder::new();
+        tree.add_symbol(NodeId::ROOT, "abXY", key(0));
+        tree.add_symbol(NodeId::ROOT, "aXYZ", key(1));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/abcd")),
@@ -644,7 +618,7 @@ mod resolve_tests {
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=blue]/content")),
-            Ok(&blue.content.symbol)
+            Ok(&blue.content)
         );
     }
 
@@ -656,7 +630,7 @@ mod resolve_tests {
             symbols.resolve(&path("/items/~[name=blue]/content")),
             Err(ResolveError::AmbiguousFilter {
                 filter: filter(&["name"], "blue"),
-                keys: vec![&first_blue.name.symbol, &second_blue.name.symbol]
+                keys: vec![&first_blue.name, &second_blue.name]
             })
         );
     }
@@ -673,9 +647,12 @@ mod resolve_tests {
         );
         // An existing parent with no items and a root-level filter on an empty file still report
         // the filter, not a missing parent.
-        let empty_parent = symbols_from([symbol("/items", 0)]);
+        let mut empty_parent = SymbolsBuilder::new();
+        empty_parent.add_symbol(NodeId::ROOT, "items", key(0));
         assert_eq!(
-            empty_parent.resolve(&path("/items/~[name=blue]/content")),
+            empty_parent
+                .build()
+                .resolve(&path("/items/~[name=blue]/content")),
             Err(ResolveError::UnmatchedFilter {
                 filter: filter(&["name"], "blue"),
             })
@@ -708,29 +685,42 @@ mod resolve_tests {
         );
 
         // When siblings share a path, a parent that only another sibling holds is still missing.
-        let only_first_has_items = symbols_from([
-            element("/groups/group", 0..10),
-            scalar("/groups/group/name", 1, "first"),
-            element("/groups/group/items", 2..10),
-            scalar("/groups/group/items/item/name", 3, "blue"),
-            element("/groups/group", 10..20),
-            scalar("/groups/group/name", 11, "second"),
-        ]);
+        let mut only_first_has_items = SymbolsBuilder::new();
+        let groups = only_first_has_items.add_scope(NodeId::ROOT, "groups");
+        let first = only_first_has_items.add_symbol(groups, "group", element(0..10));
+        only_first_has_items.add_symbol(first, "name", value(1, "first"));
+        let items = only_first_has_items.add_symbol(first, "items", element(2..10));
+        let item = only_first_has_items.add_scope(items, "item");
+        only_first_has_items.add_symbol(item, "name", value(3, "blue"));
+        let second = only_first_has_items.add_symbol(groups, "group", element(10..20));
+        only_first_has_items.add_symbol(second, "name", value(11, "second"));
         assert_eq!(
-            only_first_has_items.resolve(&path("/groups/~[name=second]/items/~[name=blue]")),
+            only_first_has_items
+                .build()
+                .resolve(&path("/groups/~[name=second]/items/~[name=blue]")),
             Err(ResolveError::MissingParent {
                 path: path("/groups/~[name=second]/items"),
             })
         );
     }
 
+    /// The list `/groups` with one group named `first`, whose list `items` holds one item named
+    /// `blue` with a `content`.
+    fn first_group_with_a_blue_item() -> Symbols {
+        let mut tree = SymbolsBuilder::new();
+        let groups = tree.add_scope(NodeId::ROOT, "groups");
+        let group = tree.add_scope(groups, "0");
+        tree.add_symbol(group, "name", value(0, "first"));
+        let items = tree.add_scope(group, "items");
+        let item = tree.add_scope(items, "0");
+        tree.add_symbol(item, "name", value(1, "blue"));
+        tree.add_symbol(item, "content", key(2));
+        tree.build()
+    }
+
     #[test]
     fn path_with_two_filters_returns_the_first_unmatched_filter() {
-        let symbols = symbols_from([
-            scalar("/groups/0/name", 0, "first"),
-            scalar("/groups/0/items/0/name", 1, "blue"),
-            symbol("/groups/0/items/0/content", 2),
-        ]);
+        let symbols = first_group_with_a_blue_item();
 
         assert_eq!(
             symbols.resolve(&path("/groups/~[name=second]/items/~[name=red]/content")),
@@ -750,60 +740,66 @@ mod resolve_tests {
     fn filters_in_two_segments_resolve_one_after_the_other() {
         // Both groups have an item named `blue`, so the second filter has to look only under
         // `second`.
-        let second_content = symbol("/groups/1/items/0/content", 5);
-        let symbols = symbols_from([
-            scalar("/groups/0/name", 0, "first"),
-            scalar("/groups/0/items/0/name", 1, "blue"),
-            symbol("/groups/0/items/0/content", 2),
-            scalar("/groups/1/name", 3, "second"),
-            scalar("/groups/1/items/0/name", 4, "blue"),
-            second_content.clone(),
-        ]);
+        let second_content = key(5);
+        let mut tree = SymbolsBuilder::new();
+        let groups = tree.add_scope(NodeId::ROOT, "groups");
+        let first = tree.add_scope(groups, "0");
+        tree.add_symbol(first, "name", value(0, "first"));
+        let first_items = tree.add_scope(first, "items");
+        let first_item = tree.add_scope(first_items, "0");
+        tree.add_symbol(first_item, "name", value(1, "blue"));
+        tree.add_symbol(first_item, "content", key(2));
+        let second = tree.add_scope(groups, "1");
+        tree.add_symbol(second, "name", value(3, "second"));
+        let second_items = tree.add_scope(second, "items");
+        let second_item = tree.add_scope(second_items, "0");
+        tree.add_symbol(second_item, "name", value(4, "blue"));
+        tree.add_symbol(second_item, "content", second_content.clone());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/groups/~[name=second]/items/~[name=blue]/content")),
-            Ok(&second_content.symbol)
+            Ok(&second_content)
         );
     }
 
     #[test]
     fn filter_at_the_root_selects_a_list_item() {
         // The file is a list, so no key comes before the filter.
-        let blue = symbol("/1", 2);
-        let symbols = symbols_from([
-            symbol("/0", 0),
-            scalar("/0/name", 1, "red"),
-            blue.clone(),
-            scalar("/1/name", 3, "blue"),
-        ]);
+        let blue = key(2);
+        let mut tree = SymbolsBuilder::new();
+        let red_item = tree.add_symbol(NodeId::ROOT, "0", key(0));
+        tree.add_symbol(red_item, "name", value(1, "red"));
+        let blue_item = tree.add_symbol(NodeId::ROOT, "1", blue.clone());
+        tree.add_symbol(blue_item, "name", value(3, "blue"));
+        let symbols = tree.build();
 
-        assert_eq!(symbols.resolve(&path("/~[name=blue]")), Ok(&blue.symbol));
+        assert_eq!(symbols.resolve(&path("/~[name=blue]")), Ok(&blue));
     }
 
     #[test]
     fn filter_selects_an_entry_of_a_map() {
         // `b` is a key of a map, not a position in a list.
-        let blue = symbol("/items/b", 2);
-        let symbols = symbols_from([
-            symbol("/items/a", 0),
-            scalar("/items/a/name", 1, "red"),
-            blue.clone(),
-            scalar("/items/b/name", 3, "blue"),
-        ]);
+        let blue = key(2);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let a = tree.add_symbol(items, "a", key(0));
+        tree.add_symbol(a, "name", value(1, "red"));
+        let b = tree.add_symbol(items, "b", blue.clone());
+        tree.add_symbol(b, "name", value(3, "blue"));
+        let symbols = tree.build();
 
-        assert_eq!(
-            symbols.resolve(&path("/items/~[name=blue]")),
-            Ok(&blue.symbol)
-        );
+        assert_eq!(symbols.resolve(&path("/items/~[name=blue]")), Ok(&blue));
     }
 
     #[test]
     fn filter_ignores_a_value_deeper_inside_the_key() {
-        let symbols = symbols_from([
-            symbol("/items/0", 0),
-            symbol("/items/0/name", 1),
-            scalar("/items/0/name/first", 2, "blue"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let item = tree.add_symbol(items, "0", key(0));
+        let name = tree.add_symbol(item, "name", key(1));
+        tree.add_symbol(name, "first", value(2, "blue"));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=blue]")),
@@ -815,7 +811,11 @@ mod resolve_tests {
 
     #[test]
     fn filter_ignores_another_key_that_holds_the_value() {
-        let symbols = symbols_from([symbol("/items/0", 0), scalar("/items/0/color", 1, "blue")]);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let item = tree.add_symbol(items, "0", key(0));
+        tree.add_symbol(item, "color", value(1, "blue"));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=blue]")),
@@ -829,11 +829,13 @@ mod resolve_tests {
     fn filter_on_a_key_without_a_value_does_not_match() {
         // A key that holds a list or a map has no scalar value, whether it is checked by the first
         // condition or a later one, even against `""`.
-        let symbols = symbols_from([
-            scalar("/items/0/kind", 0, "Service"),
-            symbol("/items/0/name", 1),
-            symbol("/items/0/content", 2),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let item = tree.add_scope(items, "0");
+        tree.add_symbol(item, "kind", value(0, "Service"));
+        tree.add_symbol(item, "name", key(1));
+        tree.add_symbol(item, "content", key(2));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=]/content")),
@@ -868,11 +870,7 @@ mod resolve_tests {
 
     #[test]
     fn filters_then_missing_key_return_hints_with_every_filter_as_written() {
-        let symbols = symbols_from([
-            scalar("/groups/0/name", 0, "first"),
-            scalar("/groups/0/items/0/name", 1, "blue"),
-            symbol("/groups/0/items/0/content", 2),
-        ]);
+        let symbols = first_group_with_a_blue_item();
 
         assert_eq!(
             symbols.resolve(&path("/groups/~[name=first]/items/~[name=blue]/contents")),
@@ -885,41 +883,44 @@ mod resolve_tests {
         );
     }
 
-    /// The symbols of one item that shares its path with other items.
+    /// The symbols of one `item` that shares its path with other items.
     struct ItemAtOnePath {
-        element: Spec,
-        name: Spec,
-        content: Spec,
+        element: Symbol,
+        name: Symbol,
+        content: Symbol,
     }
 
     impl ItemAtOnePath {
-        fn new(path_text: &str, range: Range<usize>, name: &str) -> Self {
+        /// An item written at `range`, whose `name` holds `name`.
+        fn new(range: Range<usize>, name: &str) -> Self {
             Self {
-                element: element(path_text, range.clone()),
-                name: scalar(&format!("{path_text}/name"), range.start + 1, name),
-                content: symbol(&format!("{path_text}/content"), range.start + 2),
+                name: value(range.start + 1, name),
+                content: key(range.start + 2),
+                element: element(range),
             }
         }
 
-        fn specs(&self) -> [Spec; 3] {
-            [
-                self.element.clone(),
-                self.name.clone(),
-                self.content.clone(),
-            ]
+        /// Adds this item to `tree` under `parent`.
+        fn add_to(&self, tree: &mut SymbolsBuilder, parent: NodeId) {
+            let item = tree.add_symbol(parent, "item", self.element.clone());
+            tree.add_symbol(item, "name", self.name.clone());
+            tree.add_symbol(item, "content", self.content.clone());
         }
     }
 
+    /// The symbols of the list `/items`, with an item at `/items/item` for each of `names`, and
+    /// the symbols of each item in the same order.
     fn items_at_one_path<const N: usize>(names: [&str; N]) -> (Symbols, [ItemAtOnePath; N]) {
         let items: [ItemAtOnePath; N] = std::array::from_fn(|index| {
             let start = 10 * index;
-            ItemAtOnePath::new("/items/item", start..start + 10, names[index])
+            ItemAtOnePath::new(start..start + 10, names[index])
         });
-        let specs = items
-            .iter()
-            .flat_map(ItemAtOnePath::specs)
-            .collect::<Vec<Spec>>();
-        (symbols_from(specs), items)
+        let mut tree = SymbolsBuilder::new();
+        let list = tree.add_scope(NodeId::ROOT, "items");
+        for item in &items {
+            item.add_to(&mut tree, list);
+        }
+        (tree.build(), items)
     }
 
     #[test]
@@ -928,7 +929,7 @@ mod resolve_tests {
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=blue]/content")),
-            Ok(&blue.content.symbol)
+            Ok(&blue.content)
         );
     }
 
@@ -939,20 +940,21 @@ mod resolve_tests {
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=red]")),
-            Ok(&red.element.symbol)
+            Ok(&red.element)
         );
     }
 
     #[test]
     fn filter_over_items_at_one_path_then_key_of_another_item_returns_not_found() {
         // Only `red` has `content`, and the hints come only from `blue`.
-        let symbols = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/name", 1, "red"),
-            symbol("/items/item/content", 2),
-            element("/items/item", 10..20),
-            scalar("/items/item/name", 11, "blue"),
-        ]);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(red, "name", value(1, "red"));
+        tree.add_symbol(red, "content", key(2));
+        let blue = tree.add_symbol(items, "item", element(10..20));
+        tree.add_symbol(blue, "name", value(11, "blue"));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=blue]/content")),
@@ -965,35 +967,36 @@ mod resolve_tests {
         );
     }
 
+    /// The symbols of one group that shares its path with other groups.
     struct GroupAtOnePath {
-        name: Spec,
+        name: Symbol,
         item: ItemAtOnePath,
     }
 
+    /// The symbols of the list `/groups`, with a group at `/groups/group` for each pair of a group
+    /// name and the name of the one item in its `items`, and the symbols of each group in the
+    /// same order.
     fn groups_at_one_path<const N: usize>(
         groups: [(&str, &str); N],
     ) -> (Symbols, [GroupAtOnePath; N]) {
-        let mut specs = Vec::new();
         let groups: [GroupAtOnePath; N] = std::array::from_fn(|index| {
             let (group_name, item_name) = groups[index];
             let start = 10 * index;
-            let group = GroupAtOnePath {
-                name: scalar("/groups/group/name", start + 1, group_name),
-                item: ItemAtOnePath::new(
-                    "/groups/group/items/item",
-                    start + 3..start + 10,
-                    item_name,
-                ),
-            };
-            specs.extend([
-                element("/groups/group", start..start + 10),
-                group.name.clone(),
-                element("/groups/group/items", start + 2..start + 10),
-            ]);
-            specs.extend(group.item.specs());
-            group
+            GroupAtOnePath {
+                name: value(start + 1, group_name),
+                item: ItemAtOnePath::new(start + 3..start + 10, item_name),
+            }
         });
-        (symbols_from(specs), groups)
+        let mut tree = SymbolsBuilder::new();
+        let list = tree.add_scope(NodeId::ROOT, "groups");
+        for (index, group) in groups.iter().enumerate() {
+            let start = 10 * index;
+            let id = tree.add_symbol(list, "group", element(start..start + 10));
+            tree.add_symbol(id, "name", group.name.clone());
+            let items = tree.add_symbol(id, "items", element(start + 2..start + 10));
+            group.item.add_to(&mut tree, items);
+        }
+        (tree.build(), groups)
     }
 
     #[test]
@@ -1003,7 +1006,7 @@ mod resolve_tests {
 
         assert_eq!(
             symbols.resolve(&path("/groups/~[name=second]/items/~[name=blue]/content")),
-            Ok(&second.item.content.symbol)
+            Ok(&second.item.content)
         );
     }
 
@@ -1016,7 +1019,7 @@ mod resolve_tests {
             symbols.resolve(&path("/groups/group/items/~[name=blue]/content")),
             Err(ResolveError::AmbiguousFilter {
                 filter: filter(&["name"], "blue"),
-                keys: vec![&first.item.name.symbol, &second.item.name.symbol]
+                keys: vec![&first.item.name, &second.item.name]
             })
         );
     }
@@ -1028,7 +1031,7 @@ mod resolve_tests {
 
         assert_eq!(
             symbols.resolve(&path("/groups/group/items/~[name=blue]/content")),
-            Ok(&blue.item.content.symbol)
+            Ok(&blue.item.content)
         );
     }
 
@@ -1048,35 +1051,34 @@ mod resolve_tests {
     fn filter_over_an_item_with_its_own_path_returns_a_symbol_written_outside_it() {
         // A Swift extension adds members to a type outside the type's text. The type is the only
         // item at its path, so the filter has no other item to tell it apart from.
-        let extra = symbol("/Config/extra", 20);
-        let symbols = symbols_from([
-            element("/Config", 0..10),
-            scalar("/Config/name", 1, "blue"),
-            extra.clone(),
-        ]);
+        let extra = key(20);
+        let mut tree = SymbolsBuilder::new();
+        let config = tree.add_symbol(NodeId::ROOT, "Config", element(0..10));
+        tree.add_symbol(config, "name", value(1, "blue"));
+        let extension = tree.add_scope(NodeId::ROOT, "Config");
+        tree.add_symbol(extension, "extra", extra.clone());
+        let symbols = tree.build();
 
-        assert_eq!(
-            symbols.resolve(&path("/~[name=blue]/extra")),
-            Ok(&extra.symbol)
-        );
+        assert_eq!(symbols.resolve(&path("/~[name=blue]/extra")), Ok(&extra));
     }
 
     #[test]
     fn filter_over_items_at_one_path_with_the_key_outside_them_returns_them_as_ambiguous() {
         // A type defined twice, such as in two branches of an `#if`, and a Swift extension of it
         // outside both copies.
-        let first = element("/Config", 0..10);
-        let second = element("/Config", 10..20);
-        let symbols = symbols_from([
-            first.clone(),
-            second.clone(),
-            scalar("/Config/name", 30, "blue"),
-        ]);
+        let first = element(0..10);
+        let second = element(10..20);
+        let mut tree = SymbolsBuilder::new();
+        tree.add_symbol(NodeId::ROOT, "Config", first.clone());
+        tree.add_symbol(NodeId::ROOT, "Config", second.clone());
+        let extension = tree.add_scope(NodeId::ROOT, "Config");
+        tree.add_symbol(extension, "name", value(30, "blue"));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/~[name=blue]")),
             Err(ResolveError::AmbiguousSymbol {
-                candidates: vec![&first.symbol, &second.symbol]
+                candidates: vec![&first, &second]
             })
         );
     }
@@ -1086,41 +1088,37 @@ mod resolve_tests {
         // When an outer filter already narrowed to one sibling, an inner filter whose matched key
         // sits outside two inner siblings stays inside the outer sibling instead of widening to
         // other outer copies.
-        let inner_a = element("/Outer/Inner", 22..26);
-        let inner_b = element("/Outer/Inner", 26..30);
-        let symbols = symbols_from([
-            element("/Outer", 0..20),
-            scalar("/Outer/name", 1, "first"),
-            element("/Outer/Inner", 2..6),
-            element("/Outer", 20..40),
-            scalar("/Outer/name", 21, "second"),
-            inner_a.clone(),
-            inner_b.clone(),
-            scalar("/Outer/Inner/name", 35, "blue"),
-        ]);
+        let inner_a = element(22..26);
+        let inner_b = element(26..30);
+        let mut tree = SymbolsBuilder::new();
+        let first = tree.add_symbol(NodeId::ROOT, "Outer", element(0..20));
+        tree.add_symbol(first, "name", value(1, "first"));
+        tree.add_symbol(first, "Inner", element(2..6));
+        let second = tree.add_symbol(NodeId::ROOT, "Outer", element(20..40));
+        tree.add_symbol(second, "name", value(21, "second"));
+        tree.add_symbol(second, "Inner", inner_a.clone());
+        tree.add_symbol(second, "Inner", inner_b.clone());
+        let extension = tree.add_scope(second, "Inner");
+        tree.add_symbol(extension, "name", value(35, "blue"));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/~[name=second]/~[name=blue]")),
             Err(ResolveError::AmbiguousSymbol {
-                candidates: vec![&inner_a.symbol, &inner_b.symbol]
+                candidates: vec![&inner_a, &inner_b]
             })
         );
     }
 
-    fn with_unreadable(items: &[ItemAtOnePath], unreadable: &Spec) -> Symbols {
-        let specs = items
-            .iter()
-            .flat_map(ItemAtOnePath::specs)
-            .filter(|spec| spec.symbol != unreadable.symbol || spec.path != unreadable.path)
-            .collect::<Vec<Spec>>();
-        symbols_with_unreadable(specs, [(unreadable.clone(), "can't decode")])
-    }
-
     #[test]
     fn filter_that_picks_an_unreadable_item_returns_its_reason() {
-        let (_, items) = items_at_one_path(["red", "blue"]);
-        let [red, _blue] = &items;
-        let symbols = with_unreadable(&items, &red.element);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_unreadable(items, "item", "can't decode".to_string());
+        tree.add_symbol(red, "name", value(1, "red"));
+        tree.add_symbol(red, "content", key(2));
+        ItemAtOnePath::new(10..20, "blue").add_to(&mut tree, items);
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=red]")),
@@ -1132,9 +1130,13 @@ mod resolve_tests {
 
     #[test]
     fn filter_then_an_unreadable_key_of_the_picked_item_returns_its_reason() {
-        let (_, items) = items_at_one_path(["red", "blue"]);
-        let [red, _blue] = &items;
-        let symbols = with_unreadable(&items, &red.content);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(red, "name", value(1, "red"));
+        tree.add_unreadable(red, "content", "can't decode".to_string());
+        ItemAtOnePath::new(10..20, "blue").add_to(&mut tree, items);
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=red]/content")),
@@ -1146,25 +1148,35 @@ mod resolve_tests {
 
     #[test]
     fn filter_then_a_key_unreadable_only_in_another_item_resolves() {
-        let (_, items) = items_at_one_path(["red", "blue"]);
-        let [red, blue] = &items;
-        let symbols = with_unreadable(&items, &red.content);
+        let blue = ItemAtOnePath::new(10..20, "blue");
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(red, "name", value(1, "red"));
+        tree.add_unreadable(red, "content", "can't decode".to_string());
+        blue.add_to(&mut tree, items);
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=blue]/content")),
-            Ok(&blue.content.symbol)
+            Ok(&blue.content)
         );
     }
 
     #[test]
     fn filter_that_picks_an_unreadable_item_then_its_readable_key_resolves() {
-        let (_, items) = items_at_one_path(["red", "blue"]);
-        let [red, _blue] = &items;
-        let symbols = with_unreadable(&items, &red.element);
+        let red_content = key(2);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_unreadable(items, "item", "can't decode".to_string());
+        tree.add_symbol(red, "name", value(1, "red"));
+        tree.add_symbol(red, "content", red_content.clone());
+        ItemAtOnePath::new(10..20, "blue").add_to(&mut tree, items);
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=red]/content")),
-            Ok(&red.content.symbol)
+            Ok(&red_content)
         );
     }
 
@@ -1172,13 +1184,12 @@ mod resolve_tests {
     fn filter_that_picks_an_extension_of_unreadable_definitions_returns_their_reason() {
         // A type defined twice, such as in two branches of an `#if`, and a Swift extension of it
         // outside both copies.
-        let symbols = symbols_with_unreadable(
-            [scalar("/Config/name", 30, "blue")],
-            [
-                (element("/Config", 0..10), "syntax error in Config"),
-                (element("/Config", 10..20), "syntax error in Config"),
-            ],
-        );
+        let mut tree = SymbolsBuilder::new();
+        tree.add_unreadable(NodeId::ROOT, "Config", "syntax error in Config".to_string());
+        tree.add_unreadable(NodeId::ROOT, "Config", "syntax error in Config".to_string());
+        let extension = tree.add_scope(NodeId::ROOT, "Config");
+        tree.add_symbol(extension, "name", value(30, "blue"));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/~[name=blue]")),
@@ -1190,9 +1201,13 @@ mod resolve_tests {
 
     #[test]
     fn filter_over_items_with_an_unreadable_key_returns_its_reason() {
-        let (_, items) = items_at_one_path(["red", "red"]);
-        let [first, _second] = &items;
-        let symbols = with_unreadable(&items, &first.name);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let first = tree.add_symbol(items, "item", element(0..10));
+        tree.add_unreadable(first, "name", "can't decode".to_string());
+        tree.add_symbol(first, "content", key(2));
+        ItemAtOnePath::new(10..20, "red").add_to(&mut tree, items);
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=red]/content")),
@@ -1204,33 +1219,33 @@ mod resolve_tests {
 
     #[test]
     fn filter_with_unreadable_keys_only_outside_its_children_resolves() {
-        let (_, items) = items_at_one_path(["red", "blue"]);
-        let [_red, blue] = &items;
-        let unreadable = [
-            "/other/item/name",
-            "/items/item/content/name",
-            "/items/name",
-        ]
-        .map(|unreadable| (symbol(unreadable, 2), "can't decode"));
-        let specs = items
-            .iter()
-            .flat_map(ItemAtOnePath::specs)
-            .collect::<Vec<Spec>>();
-        let symbols = symbols_with_unreadable(specs, unreadable);
+        let blue = ItemAtOnePath::new(10..20, "blue");
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(red, "name", value(1, "red"));
+        let red_content = tree.add_symbol(red, "content", key(2));
+        tree.add_unreadable(red_content, "name", "can't decode".to_string());
+        blue.add_to(&mut tree, items);
+        tree.add_unreadable(items, "name", "can't decode".to_string());
+        let other = tree.add_scope(NodeId::ROOT, "other");
+        let other_item = tree.add_scope(other, "item");
+        tree.add_unreadable(other_item, "name", "can't decode".to_string());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[name=blue]/content")),
-            Ok(&blue.content.symbol)
+            Ok(&blue.content)
         );
     }
 
     #[test]
     fn duplicate_keys_on_one_line_reason_lists_each_line_and_column() {
         let source = r#"{"v": 1, "v": 2}"#;
-        let first = symbol("/v", 1);
-        let second = symbol("/v", 9);
+        let first = key(1);
+        let second = key(9);
         let error = ResolveError::AmbiguousSymbol {
-            candidates: vec![&first.symbol, &second.symbol],
+            candidates: vec![&first, &second],
         };
 
         assert_eq!(
@@ -1242,11 +1257,11 @@ mod resolve_tests {
     #[test]
     fn ambiguous_filter_reason_counts_the_children_and_lists_where_each_key_is() {
         let source = "- name: blue\n- name: blue\n";
-        let first = symbol("/0/name", 2);
-        let second = symbol("/1/name", 15);
+        let first = key(2);
+        let second = key(15);
         let error = ResolveError::AmbiguousFilter {
             filter: filter(&["name"], "blue"),
-            keys: vec![&first.symbol, &second.symbol],
+            keys: vec![&first, &second],
         };
 
         assert_eq!(
@@ -1309,34 +1324,40 @@ mod resolve_tests {
 
     #[test]
     fn resolve_all_returns_every_symbol_at_a_path_or_empty_when_missing() {
-        let first = symbol("/v", 0);
-        let second = symbol("/v", 2);
-        let symbols = symbols_from([first.clone(), symbol("/w", 1), second.clone()]);
+        let first = key(0);
+        let second = key(2);
+        let mut tree = SymbolsBuilder::new();
+        tree.add_symbol(NodeId::ROOT, "v", first.clone());
+        tree.add_symbol(NodeId::ROOT, "w", key(1));
+        tree.add_symbol(NodeId::ROOT, "v", second.clone());
+        let symbols = tree.build();
 
-        assert_eq!(
-            symbols.resolve_all(&path("/v")),
-            Ok(vec![&first.symbol, &second.symbol])
-        );
+        assert_eq!(symbols.resolve_all(&path("/v")), Ok(vec![&first, &second]));
         assert_eq!(symbols.resolve_all(&path("/missing")), Ok(vec![]));
     }
 
     #[test]
     fn resolve_all_with_filter_matching_several_children_returns_symbols_under_each() {
-        let first_content = symbol("/items/0/content", 1);
-        let third_content = symbol("/items/2/content", 5);
-        let symbols = symbols_from([
-            scalar("/items/0/name", 0, "a"),
-            first_content.clone(),
-            scalar("/items/1/name", 2, "a"),
-            scalar("/items/2/name", 4, "a"),
-            third_content.clone(),
-            scalar("/items/3/name", 6, "b"),
-            symbol("/items/3/content", 7),
-        ]);
+        let first_content = key(1);
+        let third_content = key(5);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let first = tree.add_scope(items, "0");
+        tree.add_symbol(first, "name", value(0, "a"));
+        tree.add_symbol(first, "content", first_content.clone());
+        let second = tree.add_scope(items, "1");
+        tree.add_symbol(second, "name", value(2, "a"));
+        let third = tree.add_scope(items, "2");
+        tree.add_symbol(third, "name", value(4, "a"));
+        tree.add_symbol(third, "content", third_content.clone());
+        let fourth = tree.add_scope(items, "3");
+        tree.add_symbol(fourth, "name", value(6, "b"));
+        tree.add_symbol(fourth, "content", key(7));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve_all(&path("/items/~[name=a]/content")),
-            Ok(vec![&first_content.symbol, &third_content.symbol])
+            Ok(vec![&first_content, &third_content])
         );
         assert_eq!(
             symbols.resolve_all(&path("/items/~[name=c]/content")),
@@ -1346,88 +1367,103 @@ mod resolve_tests {
 
     #[test]
     fn resolve_all_with_filter_over_items_at_one_path_stays_inside_matched_items() {
-        let matched_content = symbol("/items/item/content", 12);
-        let symbols = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/name", 1, "a"),
-            element("/items/item", 10..20),
-            scalar("/items/item/name", 11, "a"),
-            matched_content.clone(),
-            element("/items/item", 20..30),
-            scalar("/items/item/name", 21, "b"),
-            symbol("/items/item/content", 22),
-        ]);
+        let matched_content = key(12);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let first = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(first, "name", value(1, "a"));
+        let second = tree.add_symbol(items, "item", element(10..20));
+        tree.add_symbol(second, "name", value(11, "a"));
+        tree.add_symbol(second, "content", matched_content.clone());
+        let third = tree.add_symbol(items, "item", element(20..30));
+        tree.add_symbol(third, "name", value(21, "b"));
+        tree.add_symbol(third, "content", key(22));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve_all(&path("/items/~[name=a]/content")),
-            Ok(vec![&matched_content.symbol])
+            Ok(vec![&matched_content])
         );
-        let with_extra = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/name", 1, "a"),
-            element("/items/item", 10..20),
-            scalar("/items/item/name", 11, "a"),
-            element("/items/item", 20..30),
-            scalar("/items/item/name", 21, "b"),
-            symbol("/items/item/extra", 22),
-        ]);
+        let mut with_extra = SymbolsBuilder::new();
+        let items = with_extra.add_scope(NodeId::ROOT, "items");
+        let first = with_extra.add_symbol(items, "item", element(0..10));
+        with_extra.add_symbol(first, "name", value(1, "a"));
+        let second = with_extra.add_symbol(items, "item", element(10..20));
+        with_extra.add_symbol(second, "name", value(11, "a"));
+        let third = with_extra.add_symbol(items, "item", element(20..30));
+        with_extra.add_symbol(third, "name", value(21, "b"));
+        with_extra.add_symbol(third, "extra", key(22));
         assert_eq!(
-            with_extra.resolve_all(&path("/items/~[name=a]/extra")),
+            with_extra
+                .build()
+                .resolve_all(&path("/items/~[name=a]/extra")),
             Ok(vec![])
         );
     }
 
     #[test]
     fn resolve_all_with_two_filters_collects_symbols_from_every_matched_branch() {
-        let first = symbol("/groups/0/items/0/content", 2);
-        let second = symbol("/groups/1/items/1/content", 7);
-        let symbols = symbols_from([
-            scalar("/groups/0/name", 0, "g"),
-            scalar("/groups/0/items/0/name", 1, "x"),
-            first.clone(),
-            scalar("/groups/1/name", 3, "g"),
-            scalar("/groups/1/items/0/name", 4, "y"),
-            symbol("/groups/1/items/0/content", 5),
-            scalar("/groups/1/items/1/name", 6, "x"),
-            second.clone(),
-        ]);
+        let first = key(2);
+        let second = key(7);
+        let mut tree = SymbolsBuilder::new();
+        let groups = tree.add_scope(NodeId::ROOT, "groups");
+        let first_group = tree.add_scope(groups, "0");
+        tree.add_symbol(first_group, "name", value(0, "g"));
+        let first_items = tree.add_scope(first_group, "items");
+        let first_item = tree.add_scope(first_items, "0");
+        tree.add_symbol(first_item, "name", value(1, "x"));
+        tree.add_symbol(first_item, "content", first.clone());
+        let second_group = tree.add_scope(groups, "1");
+        tree.add_symbol(second_group, "name", value(3, "g"));
+        let second_items = tree.add_scope(second_group, "items");
+        let other_item = tree.add_scope(second_items, "0");
+        tree.add_symbol(other_item, "name", value(4, "y"));
+        tree.add_symbol(other_item, "content", key(5));
+        let second_item = tree.add_scope(second_items, "1");
+        tree.add_symbol(second_item, "name", value(6, "x"));
+        tree.add_symbol(second_item, "content", second.clone());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve_all(&path("/groups/~[name=g]/items/~[name=x]/content")),
-            Ok(vec![&first.symbol, &second.symbol])
+            Ok(vec![&first, &second])
         );
     }
 
     #[test]
     fn resolve_all_counts_an_item_with_duplicate_matching_keys_once() {
-        let content = symbol("/items/item/content", 3);
-        let symbols = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/tag", 1, "a"),
-            scalar("/items/item/tag", 2, "a"),
-            content.clone(),
-        ]);
+        let content = key(3);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let item = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(item, "tag", value(1, "a"));
+        tree.add_symbol(item, "tag", value(2, "a"));
+        tree.add_symbol(item, "content", content.clone());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve_all(&path("/items/~[tag=a]/content")),
-            Ok(vec![&content.symbol])
+            Ok(vec![&content])
         );
     }
 
     #[test]
     fn resolve_all_returns_matched_symbols_in_document_order() {
-        let a_content = symbol("/items/a/content", 0);
-        let b_content = symbol("/items/b/content", 2);
-        let symbols = symbols_from([
-            a_content.clone(),
-            scalar("/items/b/name", 1, "x"),
-            b_content.clone(),
-            scalar("/items/a/name", 3, "x"),
-        ]);
+        let a_content = key(0);
+        let b_content = key(2);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let a = tree.add_scope(items, "a");
+        tree.add_symbol(a, "content", a_content.clone());
+        tree.add_symbol(a, "name", value(3, "x"));
+        let b = tree.add_scope(items, "b");
+        tree.add_symbol(b, "name", value(1, "x"));
+        tree.add_symbol(b, "content", b_content.clone());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve_all(&path("/items/~[name=x]/content")),
-            Ok(vec![&a_content.symbol, &b_content.symbol])
+            Ok(vec![&a_content, &b_content])
         );
     }
 
@@ -1447,19 +1483,31 @@ mod resolve_tests {
             })
         );
 
-        let (_, items) = items_at_one_path(["red", "red"]);
-        let [first, _second] = &items;
-        let unreadable_key = with_unreadable(&items, &first.name);
+        let mut unreadable_key = SymbolsBuilder::new();
+        let items = unreadable_key.add_scope(NodeId::ROOT, "items");
+        let first = unreadable_key.add_symbol(items, "item", element(0..10));
+        unreadable_key.add_unreadable(first, "name", "can't decode".to_string());
+        unreadable_key.add_symbol(first, "content", key(2));
+        ItemAtOnePath::new(10..20, "red").add_to(&mut unreadable_key, items);
         assert_eq!(
-            unreadable_key.resolve_all(&path("/items/~[name=red]/content")),
+            unreadable_key
+                .build()
+                .resolve_all(&path("/items/~[name=red]/content")),
             Err(Unreadable {
                 reason: "can't decode"
             })
         );
 
-        let unreadable_target = with_unreadable(&items, &first.content);
+        let mut unreadable_target = SymbolsBuilder::new();
+        let items = unreadable_target.add_scope(NodeId::ROOT, "items");
+        let first = unreadable_target.add_symbol(items, "item", element(0..10));
+        unreadable_target.add_symbol(first, "name", value(1, "red"));
+        unreadable_target.add_unreadable(first, "content", "can't decode".to_string());
+        ItemAtOnePath::new(10..20, "red").add_to(&mut unreadable_target, items);
         assert_eq!(
-            unreadable_target.resolve_all(&path("/items/~[name=red]/content")),
+            unreadable_target
+                .build()
+                .resolve_all(&path("/items/~[name=red]/content")),
             Err(Unreadable {
                 reason: "can't decode"
             })
@@ -1468,24 +1516,29 @@ mod resolve_tests {
 
     #[test]
     fn resolve_all_under_an_unreadable_path_returns_the_symbols_there() {
-        let member = symbol("/a/b", 1);
-        let symbols = symbols_with_unreadable(
-            [member.clone()],
-            [(element("/a", 0..10), "syntax error in a")],
-        );
+        let member = key(1);
+        let mut tree = SymbolsBuilder::new();
+        let a = tree.add_unreadable(NodeId::ROOT, "a", "syntax error in a".to_string());
+        tree.add_symbol(a, "b", member.clone());
+        let symbols = tree.build();
 
-        assert_eq!(symbols.resolve_all(&path("/a/b")), Ok(vec![&member.symbol]));
+        assert_eq!(symbols.resolve_all(&path("/a/b")), Ok(vec![&member]));
     }
 
     #[test]
     fn resolve_all_with_a_key_unreadable_only_in_another_item_returns_the_picked_item_symbol() {
-        let (_, items) = items_at_one_path(["red", "blue"]);
-        let [red, blue] = &items;
-        let symbols = with_unreadable(&items, &red.content);
+        let blue = ItemAtOnePath::new(10..20, "blue");
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(red, "name", value(1, "red"));
+        tree.add_unreadable(red, "content", "can't decode".to_string());
+        blue.add_to(&mut tree, items);
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve_all(&path("/items/~[name=blue]/content")),
-            Ok(vec![&blue.content.symbol])
+            Ok(vec![&blue.content])
         );
     }
 
@@ -1493,68 +1546,89 @@ mod resolve_tests {
     fn resolve_all_with_a_filter_that_matches_a_type_and_its_extension_returns_each_symbol_once() {
         // A type defined twice, such as in two branches of an `#if`, and a Swift extension of it
         // outside both copies. The filter matches the first copy and the extension.
-        let first = element("/Config", 0..10);
-        let second = element("/Config", 10..20);
-        let symbols = symbols_from([
-            first.clone(),
-            scalar("/Config/name", 1, "blue"),
-            second.clone(),
-            scalar("/Config/name", 30, "blue"),
-        ]);
+        let first = element(0..10);
+        let second = element(10..20);
+        let mut tree = SymbolsBuilder::new();
+        let config = tree.add_symbol(NodeId::ROOT, "Config", first.clone());
+        tree.add_symbol(config, "name", value(1, "blue"));
+        tree.add_symbol(NodeId::ROOT, "Config", second.clone());
+        let extension = tree.add_scope(NodeId::ROOT, "Config");
+        tree.add_symbol(extension, "name", value(30, "blue"));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve_all(&path("/~[name=blue]")),
-            Ok(vec![&first.symbol, &second.symbol])
+            Ok(vec![&first, &second])
         );
     }
 
     #[test]
     fn nested_filter_key_returns_the_symbol_under_the_matching_child() {
-        let api_spec = symbol("/items/1/spec/replicas", 5);
-        let web_kind = symbol("/items/1/kind", 6);
-        let symbols = symbols_from([
-            scalar("/items/0/name", 0, "api"),
-            scalar("/items/0/extra/metadata/name", 1, "api"),
-            scalar("/items/0/metadata/name/sub", 2, "api"),
-            scalar("/items/1/metadata/name", 3, "api"),
-            scalar("/items/1/spec/containers/0/name", 4, "web"),
-            api_spec.clone(),
-            web_kind.clone(),
-        ]);
+        let api_spec = key(5);
+        let web_kind = key(6);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let first = tree.add_scope(items, "0");
+        tree.add_symbol(first, "name", value(0, "api"));
+        let extra = tree.add_scope(first, "extra");
+        let extra_metadata = tree.add_scope(extra, "metadata");
+        tree.add_symbol(extra_metadata, "name", value(1, "api"));
+        let first_metadata = tree.add_scope(first, "metadata");
+        let first_name = tree.add_scope(first_metadata, "name");
+        tree.add_symbol(first_name, "sub", value(2, "api"));
+        let second = tree.add_scope(items, "1");
+        let second_metadata = tree.add_scope(second, "metadata");
+        tree.add_symbol(second_metadata, "name", value(3, "api"));
+        let spec = tree.add_scope(second, "spec");
+        let containers = tree.add_scope(spec, "containers");
+        let container = tree.add_scope(containers, "0");
+        tree.add_symbol(container, "name", value(4, "web"));
+        tree.add_symbol(spec, "replicas", api_spec.clone());
+        tree.add_symbol(second, "kind", web_kind.clone());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[metadata/name=api]/spec/replicas")),
-            Ok(&api_spec.symbol)
+            Ok(&api_spec)
         );
         assert_eq!(
             symbols.resolve(&path("/items/~[spec/containers/0/name=web]/kind")),
-            Ok(&web_kind.symbol)
+            Ok(&web_kind)
         );
 
-        let root_spec = symbol("/1/spec", 3);
-        let root_symbols = symbols_from([
-            scalar("/0/metadata/name", 0, "other"),
-            symbol("/0/spec", 1),
-            scalar("/1/metadata/name", 2, "api"),
-            root_spec.clone(),
-        ]);
+        let root_spec = key(3);
+        let mut root_tree = SymbolsBuilder::new();
+        let other = root_tree.add_scope(NodeId::ROOT, "0");
+        let other_metadata = root_tree.add_scope(other, "metadata");
+        root_tree.add_symbol(other_metadata, "name", value(0, "other"));
+        root_tree.add_symbol(other, "spec", key(1));
+        let api = root_tree.add_scope(NodeId::ROOT, "1");
+        let api_metadata = root_tree.add_scope(api, "metadata");
+        root_tree.add_symbol(api_metadata, "name", value(2, "api"));
+        root_tree.add_symbol(api, "spec", root_spec.clone());
         assert_eq!(
-            root_symbols.resolve(&path("/~[metadata/name=api]/spec")),
-            Ok(&root_spec.symbol)
+            root_tree
+                .build()
+                .resolve(&path("/~[metadata/name=api]/spec")),
+            Ok(&root_spec)
         );
     }
 
     #[test]
     fn nested_filter_key_matching_several_children_returns_their_keys_as_ambiguous() {
         let source = "- metadata:\n    name: api\n- metadata:\n    name: api\n";
-        let first = scalar("/0/metadata/name", 16, "api");
-        let second = scalar("/1/metadata/name", 42, "api");
-        let symbols = symbols_from([
-            first.clone(),
-            symbol("/0/spec", 25),
-            second.clone(),
-            symbol("/1/spec", 51),
-        ]);
+        let first = value(16, "api");
+        let second = value(42, "api");
+        let mut tree = SymbolsBuilder::new();
+        let first_item = tree.add_scope(NodeId::ROOT, "0");
+        let first_metadata = tree.add_scope(first_item, "metadata");
+        tree.add_symbol(first_metadata, "name", first.clone());
+        tree.add_symbol(first_item, "spec", key(25));
+        let second_item = tree.add_scope(NodeId::ROOT, "1");
+        let second_metadata = tree.add_scope(second_item, "metadata");
+        tree.add_symbol(second_metadata, "name", second.clone());
+        tree.add_symbol(second_item, "spec", key(51));
+        let symbols = tree.build();
 
         let error = symbols
             .resolve(&path("/~[metadata/name=api]/spec"))
@@ -1563,7 +1637,7 @@ mod resolve_tests {
             error,
             ResolveError::AmbiguousFilter {
                 filter: filter(&["metadata", "name"], "api"),
-                keys: vec![&first.symbol, &second.symbol],
+                keys: vec![&first, &second],
             }
         );
         assert_eq!(
@@ -1574,66 +1648,83 @@ mod resolve_tests {
 
     #[test]
     fn filter_matching_duplicate_keys_inside_one_item_counts_the_item_once() {
-        let content = symbol("/items/0/content", 3);
-        let one_item = symbols_from([
-            scalar("/items/0/metadata/name", 1, "api"),
-            scalar("/items/0/metadata/name", 2, "api"),
-            content.clone(),
-        ]);
+        let content = key(3);
+        let mut one_item = SymbolsBuilder::new();
+        let items = one_item.add_scope(NodeId::ROOT, "items");
+        let item = one_item.add_scope(items, "0");
+        let metadata = one_item.add_scope(item, "metadata");
+        one_item.add_symbol(metadata, "name", value(1, "api"));
+        one_item.add_symbol(metadata, "name", value(2, "api"));
+        one_item.add_symbol(item, "content", content.clone());
         assert_eq!(
-            one_item.resolve(&path("/items/~[metadata/name=api]/content")),
-            Ok(&content.symbol)
+            one_item
+                .build()
+                .resolve(&path("/items/~[metadata/name=api]/content")),
+            Ok(&content)
         );
 
-        let first_key = scalar("/items/0/metadata/name", 1, "api");
-        let second_key = scalar("/items/1/metadata/name", 4, "api");
-        let two_items = symbols_from([
-            first_key.clone(),
-            scalar("/items/0/metadata/name", 2, "api"),
-            symbol("/items/0/content", 3),
-            second_key.clone(),
-            symbol("/items/1/content", 5),
-        ]);
+        let first_key = value(1, "api");
+        let second_key = value(4, "api");
+        let mut two_items = SymbolsBuilder::new();
+        let items = two_items.add_scope(NodeId::ROOT, "items");
+        let first = two_items.add_scope(items, "0");
+        let first_metadata = two_items.add_scope(first, "metadata");
+        two_items.add_symbol(first_metadata, "name", first_key.clone());
+        two_items.add_symbol(first_metadata, "name", value(2, "api"));
+        two_items.add_symbol(first, "content", key(3));
+        let second = two_items.add_scope(items, "1");
+        let second_metadata = two_items.add_scope(second, "metadata");
+        two_items.add_symbol(second_metadata, "name", second_key.clone());
+        two_items.add_symbol(second, "content", key(5));
         assert_eq!(
-            two_items.resolve(&path("/items/~[metadata/name=api]/content")),
+            two_items
+                .build()
+                .resolve(&path("/items/~[metadata/name=api]/content")),
             Err(ResolveError::AmbiguousFilter {
                 filter: filter(&["metadata", "name"], "api"),
-                keys: vec![&first_key.symbol, &second_key.symbol],
+                keys: vec![&first_key, &second_key],
             })
         );
 
-        let sibling_content = symbol("/items/item/content", 5);
-        let siblings = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/tag/name", 1, "api"),
-            scalar("/items/item/tag/name", 2, "api"),
-            sibling_content.clone(),
-            element("/items/item", 10..20),
-            scalar("/items/item/tag/name", 11, "other"),
-            symbol("/items/item/content", 12),
-        ]);
+        let sibling_content = key(5);
+        let mut siblings = SymbolsBuilder::new();
+        let items = siblings.add_scope(NodeId::ROOT, "items");
+        let first = siblings.add_symbol(items, "item", element(0..10));
+        let first_tag = siblings.add_scope(first, "tag");
+        siblings.add_symbol(first_tag, "name", value(1, "api"));
+        siblings.add_symbol(first_tag, "name", value(2, "api"));
+        siblings.add_symbol(first, "content", sibling_content.clone());
+        let second = siblings.add_symbol(items, "item", element(10..20));
+        let second_tag = siblings.add_scope(second, "tag");
+        siblings.add_symbol(second_tag, "name", value(11, "other"));
+        siblings.add_symbol(second, "content", key(12));
         assert_eq!(
-            siblings.resolve(&path("/items/~[tag/name=api]/content")),
-            Ok(&sibling_content.symbol)
+            siblings
+                .build()
+                .resolve(&path("/items/~[tag/name=api]/content")),
+            Ok(&sibling_content)
         );
     }
 
     #[test]
     fn nested_filter_key_over_items_at_one_path_stays_inside_the_picked_item() {
-        let blue_spec = symbol("/items/item/spec", 12);
-        let symbols = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/metadata/name", 1, "red"),
-            symbol("/items/item/spec", 2),
-            symbol("/items/item/only_red", 3),
-            element("/items/item", 10..20),
-            scalar("/items/item/metadata/name", 11, "blue"),
-            blue_spec.clone(),
-        ]);
+        let blue_spec = key(12);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_symbol(items, "item", element(0..10));
+        let red_metadata = tree.add_scope(red, "metadata");
+        tree.add_symbol(red_metadata, "name", value(1, "red"));
+        tree.add_symbol(red, "spec", key(2));
+        tree.add_symbol(red, "only_red", key(3));
+        let blue = tree.add_symbol(items, "item", element(10..20));
+        let blue_metadata = tree.add_scope(blue, "metadata");
+        tree.add_symbol(blue_metadata, "name", value(11, "blue"));
+        tree.add_symbol(blue, "spec", blue_spec.clone());
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
-            Ok(&blue_spec.symbol)
+            Ok(&blue_spec)
         );
         assert_eq!(
             symbols.resolve(&path("/items/~[metadata/name=blue]/only_red")),
@@ -1647,91 +1738,117 @@ mod resolve_tests {
         );
     }
 
+    /// The list `/items` with an item `0` whose `metadata` `add_red_metadata` adds, and an item
+    /// `1` whose `metadata/name` is `blue` and whose `spec` is written at byte 5. Each item has
+    /// a `spec`. `add_red_metadata` takes the tree, the `/items` node and the item `0` node.
+    fn red_and_blue_items(add_red_metadata: fn(&mut SymbolsBuilder, NodeId, NodeId)) -> Symbols {
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let red = tree.add_scope(items, "0");
+        add_red_metadata(&mut tree, items, red);
+        tree.add_symbol(red, "spec", key(2));
+        let blue = tree.add_scope(items, "1");
+        let blue_metadata = tree.add_scope(blue, "metadata");
+        tree.add_symbol(blue_metadata, "name", value(4, "blue"));
+        tree.add_symbol(blue, "spec", key(5));
+        tree.build()
+    }
+
     #[test]
     fn nested_filter_key_with_unreadable_path_at_or_above_key_returns_its_reason() {
-        let blue_spec = symbol("/items/1/spec", 5);
-        let base = vec![
-            scalar("/items/0/metadata/name", 1, "red"),
-            symbol("/items/0/spec", 2),
-            scalar("/items/1/metadata/name", 4, "blue"),
-            blue_spec.clone(),
-        ];
-
-        for blocking in ["/items/0/metadata/name", "/items/0/metadata"] {
-            let symbols =
-                symbols_with_unreadable(base.clone(), [(symbol(blocking, 1), "can't decode")]);
+        let unreadable_name = red_and_blue_items(|tree, _, red| {
+            let metadata = tree.add_scope(red, "metadata");
+            tree.add_symbol(metadata, "name", value(1, "red"));
+            tree.add_unreadable(metadata, "name", "can't decode".to_string());
+        });
+        let unreadable_metadata = red_and_blue_items(|tree, _, red| {
+            let metadata = tree.add_unreadable(red, "metadata", "can't decode".to_string());
+            tree.add_symbol(metadata, "name", value(1, "red"));
+        });
+        for symbols in [unreadable_name, unreadable_metadata] {
             assert_eq!(
                 symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
                 Err(ResolveError::Unreadable(Unreadable {
                     reason: "can't decode"
-                })),
-                "expected unreadable for {blocking}"
+                }))
             );
         }
 
-        let unrelated = [
-            "/other/0/metadata/name",
-            "/items/0/metadata/name/sub",
-            "/items/0/other/metadata",
-            "/items/metadata",
-            "/items/metadata/name",
-        ]
-        .map(|unreadable| (symbol(unreadable, 1), "can't decode"));
-        let symbols = symbols_with_unreadable(base, unrelated);
+        let unrelated = red_and_blue_items(|tree, items, red| {
+            let metadata = tree.add_scope(red, "metadata");
+            let name = tree.add_symbol(metadata, "name", value(1, "red"));
+            tree.add_unreadable(name, "sub", "can't decode".to_string());
+            let red_other = tree.add_scope(red, "other");
+            tree.add_unreadable(red_other, "metadata", "can't decode".to_string());
+            let items_metadata = tree.add_unreadable(items, "metadata", "can't decode".to_string());
+            tree.add_unreadable(items_metadata, "name", "can't decode".to_string());
+            let other = tree.add_scope(NodeId::ROOT, "other");
+            let other_item = tree.add_scope(other, "0");
+            let other_metadata = tree.add_scope(other_item, "metadata");
+            tree.add_unreadable(other_metadata, "name", "can't decode".to_string());
+        });
         assert_eq!(
-            symbols.resolve(&path("/items/~[metadata/name=blue]/spec")),
-            Ok(&blue_spec.symbol)
+            unrelated.resolve(&path("/items/~[metadata/name=blue]/spec")),
+            Ok(&key(5))
         );
     }
 
     #[test]
     fn resolve_all_with_nested_filter_key_returns_symbols_under_each_matched_child() {
-        let first_spec = symbol("/items/item/spec", 2);
-        let second_spec = symbol("/items/item/spec", 12);
-        let symbols = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/metadata/name", 1, "api"),
-            first_spec.clone(),
-            element("/items/item", 10..20),
-            scalar("/items/item/metadata/name", 11, "api"),
-            second_spec.clone(),
-            element("/items/item", 20..30),
-            scalar("/items/item/metadata/name", 21, "other"),
-            symbol("/items/item/spec", 22),
-        ]);
+        let specs: [Symbol; 3] = std::array::from_fn(|index| key(10 * index + 2));
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        for (index, (name, spec)) in ["api", "api", "other"].iter().zip(&specs).enumerate() {
+            let start = 10 * index;
+            let item = tree.add_symbol(items, "item", element(start..start + 10));
+            let metadata = tree.add_scope(item, "metadata");
+            tree.add_symbol(metadata, "name", value(start + 1, name));
+            tree.add_symbol(item, "spec", spec.clone());
+        }
+        let symbols = tree.build();
+        let [first_spec, second_spec, _] = &specs;
 
         assert_eq!(
             symbols.resolve_all(&path("/items/~[metadata/name=api]/spec")),
-            Ok(vec![&first_spec.symbol, &second_spec.symbol])
+            Ok(vec![first_spec, second_spec])
         );
     }
 
     #[test]
     fn compound_filter_picks_the_item_matching_every_condition() {
-        let rollout_replicas = symbol("/1/spec/replicas", 7);
-        let symbols = symbols_from([
-            scalar("/0/kind", 0, "Service"),
-            scalar("/0/metadata/name", 1, "api"),
-            scalar("/0/metadata/name/sub", 2, "worker"),
-            symbol("/0/spec/replicas", 3),
-            scalar("/1/kind", 4, "Rollout"),
-            scalar("/1/metadata/name", 5, "api"),
-            scalar("/1/metadata/namespace", 6, "prod"),
-            rollout_replicas.clone(),
-            scalar("/2/kind", 8, "Rollout"),
-            scalar("/2/metadata/name", 9, "worker"),
-            symbol("/2/spec/replicas", 10),
-        ]);
+        let rollout_replicas = key(7);
+        let mut tree = SymbolsBuilder::new();
+        let service = tree.add_scope(NodeId::ROOT, "0");
+        tree.add_symbol(service, "kind", value(0, "Service"));
+        let service_metadata = tree.add_scope(service, "metadata");
+        let service_name = tree.add_symbol(service_metadata, "name", value(1, "api"));
+        tree.add_symbol(service_name, "sub", value(2, "worker"));
+        let service_spec = tree.add_scope(service, "spec");
+        tree.add_symbol(service_spec, "replicas", key(3));
+        let rollout = tree.add_scope(NodeId::ROOT, "1");
+        tree.add_symbol(rollout, "kind", value(4, "Rollout"));
+        let rollout_metadata = tree.add_scope(rollout, "metadata");
+        tree.add_symbol(rollout_metadata, "name", value(5, "api"));
+        tree.add_symbol(rollout_metadata, "namespace", value(6, "prod"));
+        let rollout_spec = tree.add_scope(rollout, "spec");
+        tree.add_symbol(rollout_spec, "replicas", rollout_replicas.clone());
+        let worker = tree.add_scope(NodeId::ROOT, "2");
+        tree.add_symbol(worker, "kind", value(8, "Rollout"));
+        let worker_metadata = tree.add_scope(worker, "metadata");
+        tree.add_symbol(worker_metadata, "name", value(9, "worker"));
+        let worker_spec = tree.add_scope(worker, "spec");
+        tree.add_symbol(worker_spec, "replicas", key(10));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/~[kind=Rollout][metadata/name=api]/spec/replicas")),
-            Ok(&rollout_replicas.symbol)
+            Ok(&rollout_replicas)
         );
         assert_eq!(
             symbols.resolve(&path(
                 "/~[kind=Rollout][metadata/name=api][metadata/namespace=prod]/spec/replicas"
             )),
-            Ok(&rollout_replicas.symbol)
+            Ok(&rollout_replicas)
         );
         assert_eq!(
             symbols.resolve(&path(
@@ -1758,21 +1875,27 @@ mod resolve_tests {
         );
     }
 
+    /// The list `/project/dependencies`, with a `dependency` for each pair of a `groupId` and an
+    /// `artifactId`, each 20 bytes wide and with its `version` 3 bytes in.
+    fn dependencies(items: &[(&str, &str)]) -> Symbols {
+        let mut tree = SymbolsBuilder::new();
+        let project = tree.add_scope(NodeId::ROOT, "project");
+        let list = tree.add_scope(project, "dependencies");
+        for (index, (group, artifact)) in items.iter().enumerate() {
+            let start = 20 * index;
+            let item = tree.add_symbol(list, "dependency", element(start..start + 20));
+            tree.add_symbol(item, "groupId", value(start + 1, group));
+            tree.add_symbol(item, "artifactId", value(start + 2, artifact));
+            tree.add_symbol(item, "version", key(start + 3));
+        }
+        tree.build()
+    }
+
     #[test]
     fn compound_filter_over_items_at_one_path_requires_all_conditions_in_the_same_item() {
-        let guava_version = symbol("/project/dependencies/dependency/version", 43);
-        let two_items = vec![
-            element("/project/dependencies/dependency", 0..20),
-            scalar("/project/dependencies/dependency/groupId", 1, "com.google"),
-            scalar("/project/dependencies/dependency/artifactId", 2, "gson"),
-            symbol("/project/dependencies/dependency/version", 3),
-            element("/project/dependencies/dependency", 20..40),
-            scalar("/project/dependencies/dependency/groupId", 21, "org.junit"),
-            scalar("/project/dependencies/dependency/artifactId", 22, "guava"),
-            symbol("/project/dependencies/dependency/version", 23),
-        ];
+        let two_items = [("com.google", "gson"), ("org.junit", "guava")];
         assert_eq!(
-            symbols_from(two_items.clone()).resolve(&path(
+            dependencies(&two_items).resolve(&path(
                 "/project/dependencies/~[groupId=com.google][artifactId=guava]/version"
             )),
             Err(ResolveError::UnmatchedFilter {
@@ -1783,60 +1906,62 @@ mod resolve_tests {
             })
         );
 
-        let mut three_items = two_items;
-        three_items.extend([
-            element("/project/dependencies/dependency", 40..60),
-            scalar("/project/dependencies/dependency/groupId", 41, "com.google"),
-            scalar("/project/dependencies/dependency/artifactId", 42, "guava"),
-            guava_version.clone(),
-        ]);
+        let three_items = [
+            ("com.google", "gson"),
+            ("org.junit", "guava"),
+            ("com.google", "guava"),
+        ];
         assert_eq!(
-            symbols_from(three_items).resolve(&path(
+            dependencies(&three_items).resolve(&path(
                 "/project/dependencies/~[groupId=com.google][artifactId=guava]/version"
             )),
-            Ok(&guava_version.symbol)
+            Ok(&key(43))
         );
     }
 
     #[test]
     fn compound_filter_matching_duplicate_keys_inside_one_item_counts_the_item_once() {
-        let content = symbol("/items/item/content", 5);
-        let symbols = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/kind", 1, "Service"),
-            scalar("/items/item/kind", 2, "Service"),
-            scalar("/items/item/tag/name", 3, "api"),
-            scalar("/items/item/tag/name", 4, "api"),
-            content.clone(),
-            element("/items/item", 10..20),
-            scalar("/items/item/kind", 11, "Service"),
-            scalar("/items/item/tag/name", 12, "other"),
-            symbol("/items/item/content", 13),
-        ]);
+        let content = key(5);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let first = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(first, "kind", value(1, "Service"));
+        tree.add_symbol(first, "kind", value(2, "Service"));
+        let first_tag = tree.add_scope(first, "tag");
+        tree.add_symbol(first_tag, "name", value(3, "api"));
+        tree.add_symbol(first_tag, "name", value(4, "api"));
+        tree.add_symbol(first, "content", content.clone());
+        let second = tree.add_symbol(items, "item", element(10..20));
+        tree.add_symbol(second, "kind", value(11, "Service"));
+        let second_tag = tree.add_scope(second, "tag");
+        tree.add_symbol(second_tag, "name", value(12, "other"));
+        tree.add_symbol(second, "content", key(13));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[kind=Service][tag/name=api]/content")),
-            Ok(&content.symbol)
+            Ok(&content)
         );
     }
 
     #[test]
     fn compound_filter_with_repeated_key_matches_item_holding_both_values() {
-        let both_version = symbol("/items/item/version", 3);
-        let symbols = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/tag", 1, "a"),
-            scalar("/items/item/tag", 2, "b"),
-            both_version.clone(),
-            element("/items/item", 10..20),
-            scalar("/items/item/tag", 11, "a"),
-            scalar("/items/item/tag", 12, "c"),
-            symbol("/items/item/version", 13),
-        ]);
+        let both_version = key(3);
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let both = tree.add_symbol(items, "item", element(0..10));
+        tree.add_symbol(both, "tag", value(1, "a"));
+        tree.add_symbol(both, "tag", value(2, "b"));
+        tree.add_symbol(both, "version", both_version.clone());
+        let other = tree.add_symbol(items, "item", element(10..20));
+        tree.add_symbol(other, "tag", value(11, "a"));
+        tree.add_symbol(other, "tag", value(12, "c"));
+        tree.add_symbol(other, "version", key(13));
+        let symbols = tree.build();
 
         assert_eq!(
             symbols.resolve(&path("/items/~[tag=a][tag=b]/version")),
-            Ok(&both_version.symbol)
+            Ok(&both_version)
         );
         assert_eq!(
             symbols.resolve(&path("/items/~[tag=b][tag=c]/version")),
@@ -1862,23 +1987,26 @@ mod resolve_tests {
   metadata:
     namespace: prod
 ";
-        let first_kind = scalar("/0/kind", 2, "Service");
-        let third_kind = scalar("/2/kind", 101, "Service");
-        let fourth_kind = scalar("/3/kind", 149, "Service");
-        let symbols = symbols_from([
-            first_kind.clone(),
-            scalar("/0/metadata/namespace", 32, "prod"),
-            symbol("/0/spec", 45),
-            scalar("/1/kind", 50, "Service"),
-            scalar("/1/metadata/namespace", 76, "staging"),
-            symbol("/1/spec", 85),
-            third_kind.clone(),
-            scalar("/2/metadata/namespace", 118, "prod"),
-            symbol("/2/spec", 130),
-            fourth_kind.clone(),
-            scalar("/3/metadata/namespace", 166, "prod"),
-            symbol("/3/spec", 178),
-        ]);
+        // Where each item's `kind`, `metadata/namespace` and `spec` start, and its namespace.
+        let items = [
+            (2, 32, 45, "prod"),
+            (50, 76, 85, "staging"),
+            (101, 118, 130, "prod"),
+            (149, 166, 178, "prod"),
+        ];
+        let kinds = items.map(|(kind_start, ..)| value(kind_start, "Service"));
+        let mut tree = SymbolsBuilder::new();
+        for (index, ((_, namespace_start, spec_start, namespace), kind)) in
+            items.iter().zip(&kinds).enumerate()
+        {
+            let item = tree.add_scope(NodeId::ROOT, index.to_string());
+            tree.add_symbol(item, "kind", kind.clone());
+            let metadata = tree.add_scope(item, "metadata");
+            tree.add_symbol(metadata, "namespace", value(*namespace_start, namespace));
+            tree.add_symbol(item, "spec", key(*spec_start));
+        }
+        let symbols = tree.build();
+        let [first_kind, _, third_kind, fourth_kind] = &kinds;
 
         let error = symbols
             .resolve(&path("/~[kind=Service][metadata/namespace=prod]/spec"))
@@ -1890,7 +2018,7 @@ mod resolve_tests {
                     (&["kind"], "Service"),
                     (&["metadata", "namespace"], "prod"),
                 ]),
-                keys: vec![&first_kind.symbol, &third_kind.symbol, &fourth_kind.symbol],
+                keys: vec![first_kind, third_kind, fourth_kind],
             }
         );
         assert_eq!(
@@ -1899,54 +2027,67 @@ mod resolve_tests {
         );
     }
 
+    /// The list `/items` with a `Service` item `0` whose `metadata` `add_service_metadata` adds,
+    /// and a `Rollout` item `1` whose `metadata/name` is `api`. Each item has a `spec`.
+    fn service_and_rollout(add_service_metadata: fn(&mut SymbolsBuilder, NodeId)) -> Symbols {
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        let service = tree.add_scope(items, "0");
+        tree.add_symbol(service, "kind", value(0, "Service"));
+        add_service_metadata(&mut tree, service);
+        tree.add_symbol(service, "spec", key(2));
+        let rollout = tree.add_scope(items, "1");
+        tree.add_symbol(rollout, "kind", value(3, "Rollout"));
+        let rollout_metadata = tree.add_scope(rollout, "metadata");
+        tree.add_symbol(rollout_metadata, "name", value(4, "api"));
+        tree.add_symbol(rollout, "spec", key(5));
+        tree.build()
+    }
+
     #[test]
     fn compound_filter_with_unreadable_path_at_or_above_any_condition_key_returns_its_reason() {
-        let base = vec![
-            scalar("/items/0/kind", 0, "Service"),
-            scalar("/items/0/metadata/name", 1, "api"),
-            symbol("/items/0/spec", 2),
-            scalar("/items/1/kind", 3, "Rollout"),
-            scalar("/items/1/metadata/name", 4, "api"),
-            symbol("/items/1/spec", 5),
-        ];
+        let unreadable_name = service_and_rollout(|tree, service| {
+            let metadata = tree.add_scope(service, "metadata");
+            tree.add_symbol(metadata, "name", value(1, "api"));
+            tree.add_unreadable(metadata, "name", "can't decode".to_string());
+        });
+        let unreadable_metadata = service_and_rollout(|tree, service| {
+            let metadata = tree.add_unreadable(service, "metadata", "can't decode".to_string());
+            tree.add_symbol(metadata, "name", value(1, "api"));
+        });
 
-        for blocking in ["/items/0/metadata/name", "/items/0/metadata"] {
-            let symbols =
-                symbols_with_unreadable(base.clone(), [(symbol(blocking, 1), "can't decode")]);
+        for symbols in [unreadable_name, unreadable_metadata] {
             assert_eq!(
                 symbols.resolve(&path("/items/~[kind=Rollout][metadata/name=api]/spec")),
                 Err(ResolveError::Unreadable(Unreadable {
                     reason: "can't decode"
-                })),
-                "expected unreadable for {blocking}"
+                }))
             );
         }
     }
 
     #[test]
     fn resolve_all_with_compound_filter_returns_symbols_under_each_matching_item() {
-        let first = symbol("/items/item/spec", 3);
-        let second = symbol("/items/item/spec", 23);
-        let symbols = symbols_from([
-            element("/items/item", 0..10),
-            scalar("/items/item/kind", 1, "Service"),
-            scalar("/items/item/metadata/namespace", 2, "prod"),
-            first.clone(),
-            element("/items/item", 10..20),
-            scalar("/items/item/kind", 11, "Service"),
-            scalar("/items/item/metadata/namespace", 12, "staging"),
-            symbol("/items/item/spec", 13),
-            element("/items/item", 20..30),
-            scalar("/items/item/kind", 21, "Service"),
-            scalar("/items/item/metadata/namespace", 22, "prod"),
-            second.clone(),
-        ]);
+        let specs: [Symbol; 3] = std::array::from_fn(|index| key(10 * index + 3));
+        let mut tree = SymbolsBuilder::new();
+        let items = tree.add_scope(NodeId::ROOT, "items");
+        for (index, (namespace, spec)) in ["prod", "staging", "prod"].iter().zip(&specs).enumerate()
+        {
+            let start = 10 * index;
+            let item = tree.add_symbol(items, "item", element(start..start + 10));
+            tree.add_symbol(item, "kind", value(start + 1, "Service"));
+            let metadata = tree.add_scope(item, "metadata");
+            tree.add_symbol(metadata, "namespace", value(start + 2, namespace));
+            tree.add_symbol(item, "spec", spec.clone());
+        }
+        let symbols = tree.build();
+        let [first, _, second] = &specs;
 
         assert_eq!(
             symbols.resolve_all(&path(
                 "/items/~[kind=Service][metadata/namespace=prod]/spec"
             )),
-            Ok(vec![&first.symbol, &second.symbol])
+            Ok(vec![first, second])
         );
     }
 }
