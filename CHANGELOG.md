@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.23.0] - 2026-12-05
+
 ### Added
 
 - `same-as-symbols="paths"` on `[[block]]` entries to compare the nested leaf symbol paths of structured files and
