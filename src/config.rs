@@ -215,7 +215,7 @@ fn virtual_blocks(
                 index,
             };
             let context = entry.error_context();
-            let is_entry_modified = is_entry_modified(text, &lines, &symbols, index, line_changes)?;
+            let is_entry_modified = is_entry_modified(&lines, &symbols, index, line_changes)?;
             entry_blocks(
                 block_entry.into_inner(),
                 &entry,
@@ -259,10 +259,9 @@ fn reject_duplicate_blocks(blocks: &[VirtualBlock]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `line_changes` touch the `[[block]]` entry at `index` of `text`, the config file.
-/// `symbols` are the symbols of `text`, and `lines` indexes it.
+/// Whether `line_changes` touch the `[[block]]` entry at `index` of the config file, which
+/// `lines` indexes. `symbols` are the symbols of the config file.
 fn is_entry_modified(
-    text: &str,
     lines: &LineIndex,
     symbols: &Symbols,
     index: usize,
@@ -272,7 +271,7 @@ fn is_entry_modified(
     let path = SymbolPath::parse(&format!("/block/{index}"))?;
     let symbol = symbols
         .resolve(&path)
-        .map_err(|error| anyhow!(error.reason(text)))?;
+        .map_err(|error| anyhow!(error.reason(lines)))?;
     Ok(symbol
         .def_byte_ranges
         .iter()

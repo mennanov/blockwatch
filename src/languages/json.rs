@@ -176,7 +176,7 @@ fn decode_node(node: &Node, source: &str) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::values_as_written;
-    use crate::position::Position;
+    use crate::position::{LineIndex, Position};
     use crate::symbols::{LeafPathsError, SymbolPath, SymbolRoot};
     use std::collections::HashMap;
     use std::ops::Range;
@@ -346,7 +346,7 @@ mod tests {
                 (
                     path.to_string(),
                     symbol.def_byte_ranges.clone(),
-                    symbol.position_ranges(source),
+                    symbol.position_ranges(&LineIndex::new(source)),
                 )
             })
             .collect();

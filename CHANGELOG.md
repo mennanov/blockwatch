@@ -34,6 +34,9 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 - A Makefile rule now ends at its last recipe line. A comment line after it is no longer part of the rule's symbol,
   such as `#/test`, so editing that comment no longer counts as a change to the rule.
 - A Makefile line that make stops on, such as `a b = 6` or `= 7`, no longer gives targets such as `#/a` or `#/7`.
+- Many `[[block]]` entries or symbol references into one large file are now much faster. blockwatch finds where the
+  file's lines start once, not again for each entry or reference. For example, 200 entries with `same-as` references
+  into two 7 MB JSON files now take about 2 seconds instead of 4.
 
 ### Fixed
 

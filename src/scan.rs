@@ -5,6 +5,7 @@ use crate::blocks::{ConfigEntry, Locator, VirtualBlock};
 use crate::diff::{DiffChanges, LineChanges};
 use crate::fs::{FileSystem, PathFilter};
 use crate::languages::{LanguageParsers, SharedLanguageParser};
+use crate::position::LineIndex;
 use crate::repo_path::RepoPath;
 use crate::symbols::Symbols;
 use anyhow::{Context, anyhow, bail};
@@ -554,9 +555,10 @@ fn virtual_blocks_in_file(
             return Err(first.unresolved(anyhow!("file format is unsupported")));
         }
     };
+    let lines = LineIndex::new(source);
     let mut blocks_with_context = Vec::new();
     for virtual_block in virtual_blocks {
-        let block_with_context = match virtual_block.resolve(&symbols, source, line_changes)? {
+        let block_with_context = match virtual_block.resolve(&symbols, &lines, line_changes)? {
             Some(block_with_context) => block_with_context,
             None => continue,
         };

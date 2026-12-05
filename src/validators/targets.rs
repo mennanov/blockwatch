@@ -2,6 +2,7 @@
 
 use super::ValidationContext;
 use crate::fs::FileSystem;
+use crate::position::{LineIndex, LineStarts};
 use crate::repo_path::RepoPath;
 use crate::symbols::{
     LeafPath, LeafPathsError, ResolveError, Symbol, SymbolPath, SymbolRoot, Symbols,
@@ -15,14 +16,16 @@ use std::collections::hash_map::Entry;
 /// ends the run is the `Err` of an enclosing `anyhow::Result` instead.
 pub(super) type TargetResult<T> = Result<T, String>;
 
-/// The text, symbols, and leaf paths of the files that references point into, each read and
-/// derived at most once.
+/// The text, line starts, symbols, and leaf paths of the files that references point into, each
+/// read and derived at most once.
 pub(super) struct TargetFiles<'a, Fs: FileSystem> {
     context: &'a ValidationContext,
     /// Reads the target files that are not in `context`.
     file_system: &'a Fs,
     /// The text of the target files that are not in `context`.
     contents: HashMap<RepoPath, String>,
+    /// Where the lines of each target file start, to place a symbol at its line.
+    line_starts: HashMap<RepoPath, LineStarts>,
     /// The symbols of every file a symbol reference points into.
     symbols: HashMap<RepoPath, Symbols>,
     /// Extracted leaf paths (or why extraction failed) for each `(file, root)`.
@@ -35,6 +38,7 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
             context,
             file_system,
             contents: HashMap::new(),
+            line_starts: HashMap::new(),
             symbols: HashMap::new(),
             leaf_paths: HashMap::new(),
         }
@@ -49,8 +53,8 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
         file_content(self.context, self.file_system, &mut self.contents, file)
     }
 
-    /// Resolves `path` among the symbols of `file`. Returns the text of `file`, together with the
-    /// symbol or with the reason why no single symbol has `path`.
+    /// Resolves `path` among the symbols of `file`. Returns the line index of the text of `file`,
+    /// together with the symbol or with the reason why no single symbol has `path`.
     ///
     /// # Errors
     /// Returns an error that shows the reference if `file` cannot be read, has no grammar, is in a
@@ -60,9 +64,9 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
         &mut self,
         file: &RepoPath,
         path: &SymbolPath,
-    ) -> anyhow::Result<(&str, TargetResult<&Symbol>)> {
+    ) -> anyhow::Result<(LineIndex<'_>, TargetResult<&Symbol>)> {
         let context = || format!("failed to resolve symbol reference {file}#{path}");
-        let (content, symbols) = self.content_and_symbols(file).with_context(context)?;
+        let (lines, symbols) = self.lines_and_symbols(file).with_context(context)?;
         let resolution = match symbols.resolve(path) {
             Ok(symbol) => Ok(symbol),
             // The file is as broken near the name as a data file with a syntax error is, so it
@@ -76,13 +80,13 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
                 | ResolveError::MissingParent { .. }
                 | ResolveError::UnmatchedFilter { .. }
                 | ResolveError::AmbiguousFilter { .. }),
-            ) => Err(error.reason(content)),
+            ) => Err(error.reason(&lines)),
         };
-        Ok((content, resolution))
+        Ok((lines, resolution))
     }
 
-    /// Extracts leaf symbol paths from `file`, relative to `root`. Returns the text of `file`,
-    /// together with the leaf paths or the reason why `root` has no nested paths.
+    /// Extracts leaf symbol paths from `file`, relative to `root`. Returns the line index of the
+    /// text of `file`, together with the leaf paths or the reason why `root` has no nested paths.
     ///
     /// # Errors
     /// Returns an error showing `file` (and `root`, when given) if `file` cannot be read, has no
@@ -92,17 +96,23 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
         &mut self,
         file: &RepoPath,
         root: SymbolRoot<&SymbolPath>,
-    ) -> anyhow::Result<(&str, Result<&[LeafPath], &str>)> {
+    ) -> anyhow::Result<(LineIndex<'_>, Result<&[LeafPath], &str>)> {
         let context = || match root {
             SymbolRoot::File => format!("failed to read symbol paths from {file}"),
             SymbolRoot::Symbol(path) => format!("failed to read symbol paths from {file}#{path}"),
         };
-        let content = file_content(self.context, self.file_system, &mut self.contents, file)
-            .with_context(context)?;
+        let lines = file_lines(
+            self.context,
+            self.file_system,
+            &mut self.contents,
+            &mut self.line_starts,
+            file,
+        )
+        .with_context(context)?;
         let cached = match self.leaf_paths.entry((file.clone(), root.cloned())) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let symbols = file_symbols(self.context, &mut self.symbols, file, content)
+                let symbols = file_symbols(self.context, &mut self.symbols, file, lines.text())
                     .with_context(context)?;
                 let result = match symbols.leaf_paths(root) {
                     Ok(leaves) => Ok(leaves),
@@ -114,7 +124,7 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
                         | LeafPathsError::TargetIsSequence
                         | LeafPathsError::TargetIsScalar
                         | LeafPathsError::Resolve(_)),
-                    ) => Err(error.reason(content)),
+                    ) => Err(error.reason(&lines)),
                 };
                 entry.insert(result)
             }
@@ -123,14 +133,20 @@ impl<'a, Fs: FileSystem> TargetFiles<'a, Fs> {
             Ok(leaves) => Ok(leaves.as_slice()),
             Err(reason) => Err(reason.as_str()),
         };
-        Ok((content, result))
+        Ok((lines, result))
     }
 
-    /// The text of `file` and the symbols derived from it.
-    fn content_and_symbols(&mut self, file: &RepoPath) -> anyhow::Result<(&str, &Symbols)> {
-        let content = file_content(self.context, self.file_system, &mut self.contents, file)?;
-        let symbols = file_symbols(self.context, &mut self.symbols, file, content)?;
-        Ok((content, symbols))
+    /// The line index of the text of `file`, and the symbols derived from that text.
+    fn lines_and_symbols(&mut self, file: &RepoPath) -> anyhow::Result<(LineIndex<'_>, &Symbols)> {
+        let lines = file_lines(
+            self.context,
+            self.file_system,
+            &mut self.contents,
+            &mut self.line_starts,
+            file,
+        )?;
+        let symbols = file_symbols(self.context, &mut self.symbols, file, lines.text())?;
+        Ok((lines, symbols))
     }
 }
 
@@ -158,6 +174,25 @@ fn file_symbols<'c>(
             Ok(entry.insert(parsed))
         }
     }
+}
+
+/// The line index of the text of `file`, as [`file_content`] finds it. Where its lines start is
+/// found once and kept in `line_starts`.
+///
+/// # Errors
+/// Returns an error if the file is not in `context` and cannot be read.
+fn file_lines<'c, Fs: FileSystem>(
+    context: &'c ValidationContext,
+    file_system: &Fs,
+    contents: &'c mut HashMap<RepoPath, String>,
+    line_starts: &'c mut HashMap<RepoPath, LineStarts>,
+    file: &RepoPath,
+) -> anyhow::Result<LineIndex<'c>> {
+    let content = file_content(context, file_system, contents, file)?;
+    let starts = line_starts
+        .entry(file.clone())
+        .or_insert_with(|| LineStarts::new(content));
+    Ok(starts.index(content))
 }
 
 /// The text of `file`: from `context` when the file is in it, and otherwise read through

@@ -1277,7 +1277,7 @@ spec:
         let value = |path: &str| -> anyhow::Result<String> {
             let symbol = symbols
                 .resolve(&SymbolPath::parse(path)?)
-                .map_err(|err| anyhow::anyhow!("{}", err.reason(source)))?;
+                .map_err(|err| anyhow::anyhow!("{}", err.reason(&LineIndex::new(source))))?;
             Ok(symbol.value_or_definition(source).into_owned())
         };
 
@@ -1296,7 +1296,7 @@ spec:
             .resolve(&SymbolPath::parse("/~[metadata/name=api]/spec/replicas")?)
             .unwrap_err();
         assert_eq!(
-            ambiguous.reason(source),
+            ambiguous.reason(&LineIndex::new(source)),
             "2 items match ~[metadata/name=api], at 4:3, 9:3"
         );
 
@@ -1304,7 +1304,7 @@ spec:
             .resolve(&SymbolPath::parse("/spec/replicas")?)
             .unwrap_err();
         assert_eq!(
-            missing.reason(source),
+            missing.reason(&LineIndex::new(source)),
             "symbol not found; did you mean: /1/spec/replicas"
         );
         Ok(())

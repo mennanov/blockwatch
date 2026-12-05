@@ -3,6 +3,7 @@
 use super::path::{Segment, SymbolPath};
 use super::resolve::ResolveError;
 use super::tree::{Node, Symbols, Unreadable};
+use crate::position::LineIndex;
 
 /// The file or symbol that a block or check targets.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
@@ -61,14 +62,14 @@ impl LeafPathsError<'_> {
     /// Why leaf paths could not be extracted from the root, as a short phrase for violation
     /// messages.
     ///
-    /// `source` is the text of the file the symbols come from. When resolution was ambiguous, it
-    /// places each candidate or matched key at its line and column.
-    pub(crate) fn reason(&self, source: &str) -> String {
+    /// `lines` indexes the text of the file the symbols come from. When resolution was ambiguous,
+    /// it places each candidate or matched key at its line and column.
+    pub(crate) fn reason(&self, lines: &LineIndex) -> String {
         match self {
             Self::RootIsSequence => "file root is a list and has no nested paths".to_string(),
             Self::TargetIsSequence => "symbol is a list and has no nested paths".to_string(),
             Self::TargetIsScalar => "symbol is a scalar and has no nested paths".to_string(),
-            Self::Resolve(error) => error.reason(source),
+            Self::Resolve(error) => error.reason(lines),
             Self::Unreadable(unreadable) => unreadable.to_string(),
         }
     }
@@ -278,7 +279,7 @@ mod tests {
             Err(LeafPathsError::RootIsSequence)
         );
         assert_eq!(
-            LeafPathsError::RootIsSequence.reason("[]"),
+            LeafPathsError::RootIsSequence.reason(&LineIndex::new("[]")),
             "file root is a list and has no nested paths"
         );
 
@@ -385,7 +386,7 @@ mod tests {
             Err(LeafPathsError::TargetIsSequence)
         );
         assert_eq!(
-            LeafPathsError::TargetIsSequence.reason(""),
+            LeafPathsError::TargetIsSequence.reason(&LineIndex::new("")),
             "symbol is a list and has no nested paths"
         );
     }
@@ -406,7 +407,7 @@ mod tests {
             Err(LeafPathsError::TargetIsScalar)
         );
         assert_eq!(
-            LeafPathsError::TargetIsScalar.reason(""),
+            LeafPathsError::TargetIsScalar.reason(&LineIndex::new("")),
             "symbol is a scalar and has no nested paths"
         );
     }
@@ -417,7 +418,10 @@ mod tests {
 
         match symbols.leaf_paths(SymbolRoot::Symbol(&path("/nope"))) {
             Err(err @ LeafPathsError::Resolve(_)) => {
-                assert!(err.reason("").contains("symbol not found"), "{err:?}");
+                assert!(
+                    err.reason(&LineIndex::new("")).contains("symbol not found"),
+                    "{err:?}"
+                );
             }
             other => panic!("expected unresolved root error, got {other:?}"),
         }

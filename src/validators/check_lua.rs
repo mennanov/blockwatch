@@ -635,10 +635,10 @@ fn symbol_content<Fs: FileSystem>(
     file: &RepoPath,
     path: &SymbolPath,
 ) -> anyhow::Result<Option<String>> {
-    let (content, resolution) = files.resolve_symbol(file, path)?;
+    let (lines, resolution) = files.resolve_symbol(file, path)?;
     Ok(resolution
         .ok()
-        .map(|symbol| symbol.value_or_definition(content).to_string()))
+        .map(|symbol| symbol.value_or_definition(lines.text()).to_string()))
 }
 
 /// Creates [`CheckLuaValidator`], reading `BLOCKWATCH_LUA_MODE` from the environment.

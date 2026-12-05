@@ -52,16 +52,12 @@ impl Symbol {
             .start
     }
 
-    /// The 1-based line and character range of each of the symbol's byte ranges in `source`,
-    /// which must be the text the symbol was derived from.
-    ///
-    /// Takes time proportional to the length of `source`, so it suits the symbol a reference
-    /// resolves to rather than every symbol a file derives.
+    /// The 1-based line and character range of each of the symbol's byte ranges, found with
+    /// `lines`, the index of the text the symbol was derived from.
     ///
     /// # Panics
-    /// Panics if a byte range does not fit `source`.
-    pub(crate) fn position_ranges(&self, source: &str) -> Vec<Range<Position>> {
-        let lines = LineIndex::new(source);
+    /// Panics if a byte range does not fit the text of `lines`.
+    pub(crate) fn position_ranges(&self, lines: &LineIndex) -> Vec<Range<Position>> {
         self.def_byte_ranges
             .iter()
             .map(|range| lines.range(range))
@@ -622,7 +618,7 @@ mod symbol_tests {
         let (source, symbol) = symbol_written_twice();
 
         assert_eq!(
-            symbol.position_ranges(source),
+            symbol.position_ranges(&LineIndex::new(source)),
             vec![
                 Position::new(1, 1)..Position::new(2, 1),
                 Position::new(3, 1)..Position::new(4, 1),

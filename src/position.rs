@@ -1,6 +1,7 @@
 //! Places in a text, as 1-based lines and characters, and how to find them from a byte offset.
 
 use serde::Serialize;
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// A place in a source file.
@@ -30,15 +31,21 @@ impl Position {
 pub(crate) struct LineIndex<'a> {
     text: &'a str,
     /// The byte offset where each line of `text` starts, in order.
-    line_starts: Vec<usize>,
+    line_starts: Cow<'a, [usize]>,
 }
 
 impl<'a> LineIndex<'a> {
+    /// Finds where the lines of `text` start, in time proportional to its length.
     pub(crate) fn new(text: &'a str) -> Self {
-        let line_starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-            .collect();
-        Self { text, line_starts }
+        Self {
+            text,
+            line_starts: Cow::Owned(LineStarts::new(text).starts),
+        }
+    }
+
+    /// The text this indexes.
+    pub(crate) fn text(&self) -> &'a str {
+        self.text
     }
 
     /// The 1-based line number of `byte_offset` in the text, found in `O(log(lines))` time
@@ -66,6 +73,46 @@ impl<'a> LineIndex<'a> {
     /// boundary.
     pub(crate) fn range(&self, byte_range: &Range<usize>) -> Range<Position> {
         self.position(byte_range.start)..self.position(byte_range.end)
+    }
+}
+
+/// Where each line of a text starts, without the text. It can be stored next to a text that is
+/// owned elsewhere, so that the text is scanned for line breaks only once.
+#[derive(Debug)]
+pub(crate) struct LineStarts {
+    /// The byte offset where each line starts, in order.
+    starts: Vec<usize>,
+    /// The length of the text the lines are in.
+    text_len: usize,
+}
+
+impl LineStarts {
+    /// Finds where the lines of `text` start, in time proportional to its length.
+    pub(crate) fn new(text: &str) -> Self {
+        Self {
+            starts: std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect(),
+            text_len: text.len(),
+        }
+    }
+
+    /// The [`LineIndex`] of `text`, which must be the text these line starts were found in.
+    ///
+    /// # Panics
+    /// Panics if `text` is longer or shorter than that text.
+    pub(crate) fn index<'a>(&'a self, text: &'a str) -> LineIndex<'a> {
+        assert_eq!(
+            text.len(),
+            self.text_len,
+            "line starts of a text of {} bytes can't index a text of {} bytes",
+            self.text_len,
+            text.len()
+        );
+        LineIndex {
+            text,
+            line_starts: Cow::Borrowed(&self.starts),
+        }
     }
 }
 
@@ -113,6 +160,27 @@ mod tests {
         assert_eq!(index.line(11), 2); // `\n` ending line 2
         assert_eq!(index.line(12), 3); // start of line 3
         assert_eq!(index.line(text.len()), 3); // EOF
+    }
+
+    #[test]
+    fn stored_line_starts_index_finds_the_same_positions_as_a_new_index() {
+        let text = "first\ncafé\nlast";
+        let starts = LineStarts::new(text);
+
+        let stored = starts.index(text);
+
+        let fresh = LineIndex::new(text);
+        for offset in [0, 5, 6, 11, 12, text.len()] {
+            assert_eq!(stored.position(offset), fresh.position(offset));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "line starts of a text of 4 bytes can't index a text of 5 bytes")]
+    fn stored_line_starts_index_of_another_text_panics() {
+        let starts = LineStarts::new("a\nb\n");
+
+        starts.index("a\nbc\n");
     }
 }
 

@@ -148,10 +148,10 @@ impl<'a, Fs: FileSystem> TargetIndex<'a, Fs> {
         let target_file = &self.real_path(target_file);
         // A file the diff never mentions has no line changes, so nothing in it counts as modified.
         let line_changes = self.context.line_changes().for_file(target_file);
-        let (content, resolution) = self.files.resolve_symbol(target_file, path)?;
+        let (lines, resolution) = self.files.resolve_symbol(target_file, path)?;
         Ok(resolution.map(|symbol| {
             symbol
-                .position_ranges(content)
+                .position_ranges(&lines)
                 .iter()
                 .any(|range| line_changes.touches(range))
         }))

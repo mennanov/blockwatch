@@ -2,6 +2,7 @@
 
 use super::path::{FilterCondition, Segment, SymbolPath};
 use super::tree::{Node, Symbol, Symbols, Unreadable};
+use crate::position::LineIndex;
 use std::collections::HashSet;
 
 /// The most hints a path that does not resolve gets.
@@ -36,9 +37,9 @@ impl ResolveError<'_> {
     /// Why the path did not resolve, as a short phrase such as
     /// `symbol not found; did you mean: /version`. The phrase does not include the path itself.
     ///
-    /// `source` is the text of the file the symbols come from. It places each ambiguous candidate,
-    /// and each key an ambiguous filter matched, at its line and column.
-    pub(crate) fn reason(&self, source: &str) -> String {
+    /// `lines` indexes the text of the file the symbols come from. It places each ambiguous
+    /// candidate, and each key an ambiguous filter matched, at its line and column.
+    pub(crate) fn reason(&self, lines: &LineIndex) -> String {
         match self {
             Self::NotFound { hints } if hints.is_empty() => "symbol not found".to_string(),
             Self::NotFound { hints } => {
@@ -48,7 +49,7 @@ impl ResolveError<'_> {
             Self::AmbiguousSymbol { candidates } => {
                 format!(
                     "ambiguous symbol, defined at {}",
-                    positions(candidates, source)
+                    positions(candidates, lines)
                 )
             }
             Self::MissingParent { path } => format!("{path} not found"),
@@ -57,7 +58,7 @@ impl ResolveError<'_> {
                 format!(
                     "{} items match {filter}, at {}",
                     keys.len(),
-                    positions(keys, source)
+                    positions(keys, lines)
                 )
             }
             Self::Unreadable(unreadable) => unreadable.to_string(),
@@ -65,14 +66,15 @@ impl ResolveError<'_> {
     }
 }
 
-/// Where each of `symbols` is first written in `source`, as `line:column`, joined with `, `.
-fn positions(symbols: &[&Symbol], source: &str) -> String {
+/// Where each of `symbols` is first written in the text of `lines`, as `line:column`, joined
+/// with `, `.
+fn positions(symbols: &[&Symbol], lines: &LineIndex) -> String {
     // Symbols can share a path and a line, so only a line and a column tell them apart. Where a
     // symbol is first written is enough for that.
     let positions: Vec<String> = symbols
         .iter()
         .map(|symbol| {
-            let ranges = symbol.position_ranges(source);
+            let ranges = symbol.position_ranges(lines);
             let start = &ranges.first().expect("a symbol is written somewhere").start;
             format!("{}:{}", start.line, start.character)
         })
@@ -466,7 +468,7 @@ mod resolve_tests {
 
         let error = symbols.resolve(&path("/a/c")).unwrap_err();
 
-        assert_eq!(error.reason(""), "syntax error in c");
+        assert_eq!(error.reason(&LineIndex::new("")), "syntax error in c");
     }
 
     #[test]
@@ -493,7 +495,7 @@ mod resolve_tests {
 
         let error = symbols.resolve(&path("/b")).unwrap_err();
 
-        assert_eq!(error.reason(""), "syntax error near b");
+        assert_eq!(error.reason(&LineIndex::new("")), "syntax error near b");
     }
 
     #[test]
@@ -1249,7 +1251,7 @@ mod resolve_tests {
         };
 
         assert_eq!(
-            error.reason(source),
+            error.reason(&LineIndex::new(source)),
             "ambiguous symbol, defined at 1:2, 1:10"
         );
     }
@@ -1265,7 +1267,7 @@ mod resolve_tests {
         };
 
         assert_eq!(
-            error.reason(source),
+            error.reason(&LineIndex::new(source)),
             "2 items match ~[name=blue], at 1:3, 2:3"
         );
     }
@@ -1275,13 +1277,16 @@ mod resolve_tests {
         let single = ResolveError::UnmatchedFilter {
             filter: filter(&["name"], "blue"),
         };
-        assert_eq!(single.reason(""), "no item matches ~[name=blue]");
+        assert_eq!(
+            single.reason(&LineIndex::new("")),
+            "no item matches ~[name=blue]"
+        );
 
         let compound = ResolveError::UnmatchedFilter {
             filter: compound_filter(&[(&["kind"], "Rollout"), (&["metadata", "name"], "a/b")]),
         };
         assert_eq!(
-            compound.reason(""),
+            compound.reason(&LineIndex::new("")),
             "no item matches ~[kind=Rollout][metadata/name=a~1b]"
         );
     }
@@ -1291,12 +1296,15 @@ mod resolve_tests {
         let top = ResolveError::MissingParent {
             path: path("/itms"),
         };
-        assert_eq!(top.reason(""), "/itms not found");
+        assert_eq!(top.reason(&LineIndex::new("")), "/itms not found");
 
         let nested = ResolveError::MissingParent {
             path: path("/groups/~[name=first]/itms"),
         };
-        assert_eq!(nested.reason(""), "/groups/~[name=first]/itms not found");
+        assert_eq!(
+            nested.reason(&LineIndex::new("")),
+            "/groups/~[name=first]/itms not found"
+        );
     }
 
     #[test]
@@ -1310,7 +1318,7 @@ mod resolve_tests {
         };
 
         assert_eq!(
-            error.reason(""),
+            error.reason(&LineIndex::new("")),
             "symbol not found; did you mean: /dependencies/@types~1node, /dependencies/zod"
         );
     }
@@ -1319,7 +1327,7 @@ mod resolve_tests {
     fn missing_path_without_hints_reason_says_only_that() {
         let error = ResolveError::NotFound { hints: vec![] };
 
-        assert_eq!(error.reason(""), "symbol not found");
+        assert_eq!(error.reason(&LineIndex::new("")), "symbol not found");
     }
 
     #[test]
@@ -1641,7 +1649,7 @@ mod resolve_tests {
             }
         );
         assert_eq!(
-            error.reason(source),
+            error.reason(&LineIndex::new(source)),
             "2 items match ~[metadata/name=api], at 2:5, 4:5"
         );
     }
@@ -2022,7 +2030,7 @@ mod resolve_tests {
             }
         );
         assert_eq!(
-            error.reason(source),
+            error.reason(&LineIndex::new(source)),
             "3 items match ~[kind=Service][metadata/namespace=prod], at 1:3, 7:3, 10:3"
         );
     }

@@ -4,7 +4,6 @@ use crate::attributes::{
 };
 use crate::blocks::{Block, Content, FileBlocks};
 use crate::fs::FileSystem;
-use crate::position::LineIndex;
 use crate::repo_path::RepoPath;
 use crate::symbols::{SymbolPath, SymbolRoot};
 use crate::validators::{
@@ -567,12 +566,12 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
         path: &SymbolPath,
         pattern: Option<&Regex>,
     ) -> anyhow::Result<TargetResult<Vec<Record>>> {
-        let (content, resolution) = self.files.resolve_symbol(target_file, path)?;
+        let (lines, resolution) = self.files.resolve_symbol(target_file, path)?;
         match resolution {
             Ok(symbol) => {
-                let symbol_content = Content::of_symbol(symbol, content, &LineIndex::new(content));
+                let symbol_content = Content::of_symbol(symbol, &lines);
                 Ok(Ok(extract_records_from(
-                    symbol_content.text(content),
+                    symbol_content.text(lines.text()),
                     pattern,
                     |index| Some(symbol_content.position(index, 0).line),
                 )))
@@ -590,18 +589,16 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
         root: SymbolRoot<&SymbolPath>,
         pattern: Option<&Regex>,
     ) -> anyhow::Result<TargetResult<Vec<Record>>> {
-        let (content, leaves) = self.files.leaf_paths(file, root)?;
+        let (lines, leaves) = self.files.leaf_paths(file, root)?;
         let traces_requested = self.context.traces_requested;
         Ok(match leaves {
             Err(reason) => Err(reason.to_string()),
             Ok(leaves) => {
-                let lines =
-                    (traces_requested && !leaves.is_empty()).then(|| LineIndex::new(content));
                 let records = match pattern {
                     None => leaves
                         .iter()
                         .map(|leaf| {
-                            let line = lines.as_ref().map(|index| index.line(leaf.start_byte));
+                            let line = traces_requested.then(|| lines.line(leaf.start_byte));
                             Record::whole(leaf.path.to_string(), line)
                         })
                         .collect(),
@@ -609,7 +606,7 @@ impl<'a, Fs: FileSystem> TargetRecords<'a, Fs> {
                         let groups: Vec<&str> = regex.capture_names().flatten().collect();
                         let mut records = Vec::new();
                         for leaf in leaves {
-                            let line = lines.as_ref().map(|index| index.line(leaf.start_byte));
+                            let line = traces_requested.then(|| lines.line(leaf.start_byte));
                             let path = leaf.path.to_string();
                             records.extend(
                                 regex

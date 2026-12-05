@@ -169,7 +169,7 @@ impl VirtualBlock {
     ///
     /// - `symbols` are all the symbols of the file. Only a block that wraps a symbol, or whose
     ///   `target-if` lists symbols, reads them.
-    /// - `source` is the text of the file, such as `package.json`.
+    /// - `lines` indexes the text of the file, such as `package.json`.
     /// - `line_changes` are the diff's changes to that file.
     ///
     /// The block's content counts as changed when the diff touches the symbol with its key, or
@@ -190,19 +190,19 @@ impl VirtualBlock {
     pub(crate) fn resolve(
         &self,
         symbols: &Symbols,
-        source: &str,
+        lines: &LineIndex,
         line_changes: &LineChanges,
     ) -> anyhow::Result<Option<BlockWithContext>> {
+        let source = lines.text();
         // A file that fails `target-if` may lack the target, so `target-if` is checked first.
         let Some(target_if_ranges) = self.target_if_ranges(symbols, source)? else {
             return Ok(None);
         };
-        let lines = LineIndex::new(source);
-        let (definition, content) = self.locate(symbols, source, &lines)?;
+        let (definition, content) = self.locate(symbols, source, lines)?;
         let definition_positions = lines.range(&definition);
         let block = Block {
             attributes: self.attributes.clone(),
-            start_tag_position_range: first_line_positions(source, &definition, &lines),
+            start_tag_position_range: first_line_positions(source, &definition, lines),
             content,
             declaration: Declaration::ConfigEntry(self.entry.clone()),
             symbol_root: self.locator.symbol_root().map(SymbolRoot::cloned),
@@ -212,7 +212,7 @@ impl VirtualBlock {
             is_content_modified: self.is_content_modified(&definition_positions, line_changes),
             is_start_tag_modified: self.is_start_tag_modified(
                 &target_if_ranges,
-                &lines,
+                lines,
                 line_changes,
             ),
         }))
@@ -227,7 +227,7 @@ impl VirtualBlock {
         lines: &LineIndex,
     ) -> anyhow::Result<(Range<usize>, Content)> {
         match &self.locator {
-            Locator::Symbol(path) => self.symbol_definition(path, symbols, source, lines),
+            Locator::Symbol(path) => self.symbol_definition(path, symbols, lines),
             Locator::Pattern(pattern) => self.pattern_match(pattern, source, lines),
             Locator::File => {
                 let file = 0..source.len();
@@ -266,7 +266,7 @@ impl VirtualBlock {
                 .any(|range| line_changes.touches(&lines.range(range)))
     }
 
-    /// Finds the symbol at `path` among `symbols`, the symbols of `source`, which `lines` indexes.
+    /// Finds the symbol at `path` among `symbols`, the symbols of the text that `lines` indexes.
     /// Returns the byte range of its definition, key included, and the block's content.
     ///
     /// # Errors
@@ -276,12 +276,11 @@ impl VirtualBlock {
         &self,
         path: &SymbolPath,
         symbols: &Symbols,
-        source: &str,
         lines: &LineIndex,
     ) -> anyhow::Result<(Range<usize>, Content)> {
         let symbol = symbols
             .resolve(path)
-            .map_err(|error| self.unresolved(anyhow!(error.reason(source))))?;
+            .map_err(|error| self.unresolved(anyhow!(error.reason(lines))))?;
         let definition = match symbol.def_byte_ranges.as_slice() {
             [definition] => definition,
             // The block's content would have gaps.
@@ -294,10 +293,7 @@ impl VirtualBlock {
             }
         };
         // The content is what a reference to the symbol reads, so that the two always agree.
-        Ok((
-            definition.clone(),
-            Content::of_symbol(symbol, source, lines),
-        ))
+        Ok((definition.clone(), Content::of_symbol(symbol, lines)))
     }
 
     /// Finds the one place in `source` that `pattern` matches, with `lines` indexing `source`.
@@ -434,7 +430,7 @@ mod tests {
     ) -> anyhow::Result<BlockWithContext> {
         let block = virtual_block(&format!("{file}#{path}"), &[])?.resolve(
             &symbols_of(file, source)?,
-            source,
+            &LineIndex::new(source),
             &line_changes.iter().cloned().collect(),
         )?;
         Ok(block.expect("a block without target-if is always found"))
@@ -459,7 +455,11 @@ mod tests {
         target_if_patterns: &[&str],
     ) -> anyhow::Result<bool> {
         let block = virtual_block_with_target_if(file, &[], target_if_symbols, target_if_patterns)?
-            .resolve(&symbols_of(file, source)?, source, &LineChanges::default())?;
+            .resolve(
+                &symbols_of(file, source)?,
+                &LineIndex::new(source),
+                &LineChanges::default(),
+            )?;
         Ok(block.is_some())
     }
 
@@ -474,7 +474,7 @@ mod tests {
         block.locator = locator;
         let block = block.resolve(
             &Symbols::default(),
-            source,
+            &LineIndex::new(source),
             &line_changes.iter().cloned().collect(),
         )?;
         Ok(block.expect("a block without target-if is always found"))
@@ -638,7 +638,11 @@ CREATE TABLE b (
     #[test]
     fn severity_attribute_resolve_returns_a_block_with_that_severity() -> anyhow::Result<()> {
         let block = virtual_block("notes.txt", &[("severity", "warning")])?
-            .resolve(&Symbols::default(), "a\n", &LineChanges::default())?
+            .resolve(
+                &Symbols::default(),
+                &LineIndex::new("a\n"),
+                &LineChanges::default(),
+            )?
             .expect("a block without target-if is always found")
             .block;
 
@@ -982,7 +986,11 @@ items:
         let symbols = builder.build();
 
         let error = virtual_block_with_target_if("a.yml", &[], &["#/flag"], &[])?
-            .resolve(&symbols, "flag: true\n", &LineChanges::default())
+            .resolve(
+                &symbols,
+                &LineIndex::new("flag: true\n"),
+                &LineChanges::default(),
+            )
             .unwrap_err();
 
         assert_eq!(
@@ -1008,7 +1016,7 @@ items:
                 let block = virtual_block_with_target_if(target, &[], &[target_if_symbol], &[])?
                     .resolve(
                         &symbols_of(file, source)?,
-                        source,
+                        &LineIndex::new(source),
                         &[line_change].into_iter().collect(),
                     )?
                     .expect("the file passes target-if");
@@ -1079,7 +1087,7 @@ items:
             let block = block
                 .resolve(
                     &Symbols::default(),
-                    source,
+                    &LineIndex::new(source),
                     &[line_change].into_iter().collect(),
                 )?
                 .expect("the file passes target-if");

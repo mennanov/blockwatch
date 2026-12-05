@@ -720,6 +720,7 @@ pub(crate) fn string_from_utf16(units: Vec<u16>) -> anyhow::Result<String> {
 /// file gives, and why a path does not resolve.
 #[cfg(test)]
 pub(crate) mod test_utils {
+    use crate::position::LineIndex;
     use crate::symbols::SymbolPath;
     use crate::symbols::Symbols;
     use anyhow::Context;
@@ -820,7 +821,7 @@ pub(crate) mod test_utils {
         let error = symbols
             .resolve(&SymbolPath::parse(path)?)
             .expect_err("the path does not resolve");
-        Ok(error.reason(source))
+        Ok(error.reason(&LineIndex::new(source)))
     }
 
     /// The reason a name near a syntax error at `line` and `column` is unreadable.

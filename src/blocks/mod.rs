@@ -166,8 +166,8 @@ impl Content {
         }
     }
 
-    /// What a reference to `symbol` reads, as the content of a block, with `lines` indexing
-    /// `source`. `source` must be the text the symbol was derived from.
+    /// What a reference to `symbol` reads, as the content of a block. `lines` indexes the text
+    /// the symbol was derived from.
     ///
     /// A value written as is, such as a number or a Markdown section, keeps the position of each
     /// of its lines. Any other text, such as a value with quotes or escapes, or the text of a
@@ -175,8 +175,9 @@ impl Content {
     /// start of the symbol.
     ///
     /// # Panics
-    /// Panics if a byte range does not fit `source`.
-    pub(crate) fn of_symbol(symbol: &Symbol, source: &str, lines: &LineIndex) -> Self {
+    /// Panics if a byte range does not fit the text of `lines`.
+    pub(crate) fn of_symbol(symbol: &Symbol, lines: &LineIndex) -> Self {
+        let source = lines.text();
         match (&symbol.value, symbol.def_byte_ranges.as_slice()) {
             (Some(value), _) if source.get(value.byte_range.clone()) == Some(&value.text) => {
                 Self::source(value.byte_range.clone(), lines.range(&value.byte_range))
@@ -408,7 +409,7 @@ mod content_tests {
         let source = "first\nunrelated\nsecond\n";
         let symbol = Symbol::with_ranges(vec![0..6, 16..23], None);
 
-        let content = Content::of_symbol(&symbol, source, &LineIndex::new(source));
+        let content = Content::of_symbol(&symbol, &LineIndex::new(source));
 
         assert_eq!(content.text(source), "first\nsecond\n");
         assert_eq!(content.position(1, 0), Position::new(1, 1));
