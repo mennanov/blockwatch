@@ -95,8 +95,8 @@ pub enum Language {
 | `affects`                | `affects="file:foo, :bar, file, file#/path, #/path"`  | Under `--diff`, changing this block requires each target to change (one-way).     |
 | `same-as`                | `same-as="file:foo, :bar, file, file#/path, #/path"`  | Compares this block's values with each target; runs with or without a diff.       |
 | `same-as-paths`          | `same-as-paths="services/*/"`                         | Compares values against sorted repo paths matching a glob (trailing `/` dirs).    |
-| `same-as-pattern`        | `same-as-pattern="id: (?P<value>\d+)"`                | Per-line regex extracting `value` (or named groups as records, or full match).    |
-| `same-as-symbols`        | `same-as-symbols="paths"`                             | Compares leaf symbol paths of a file or subtree (`[[block]]` only).               |
+| `same-as-pattern`        | `same-as-pattern="id: (?P<value>\d+)"`                | Regex per line (or symbol path) extracting `value`, named groups, or full match.  |
+| `same-as-symbols`        | `same-as-symbols="paths"`                             | Compares leaf symbol paths on both sides (`[[block]]` file/symbol targets only).  |
 | `same-as-mode`           | `set` / `sequence` / `single` / `subset`              | How values compare. Default: `set` with `-pattern`/`-symbols`, else `sequence`.   |
 | `same-as-format`         | `numeric` / `identifier` / `flat` / `grp:fmt,...`     | Compares as numbers (`8080`==`8080.0`), name words, or letters and digits.        |
 | `keep-sorted`            | `keep-sorted` / `"asc"` / `"desc"`                    | Checks text order on trimmed lines (default `asc`).                               |
@@ -119,8 +119,8 @@ Key rules:
 - Modifiers require their main attribute on the same block (except `same-as-pattern` on a `name`d target block).
 - Under `--diff --only-changed`, `same-as` only runs when the block *carrying* `same-as` changed. Put `same-as` on both
   `name`d sides to catch edits to either side.
-- `same-as-pattern` is per-block; for whole-file, `#/path`, or `same-as-paths` targets, the referencing block's pattern
-  reads both sides.
+- `same-as-pattern` is per-block; for whole-file, `#/path`, or `same-as-paths` targets it reads both sides. With
+  `same-as-symbols="paths"`, it reads each side's leaf paths (not text) and `same-as-format` formats each segment.
 - `same-as-paths`: `*` stops at `/`, `**` crosses it; use braces (`{a,b}/*/`) for multiple globs; `.gitignore`d files and
   symlinks are skipped; `ignore` does not apply; zero matches is a violation.
 - `same-as-format="identifier"` compares the words of a name, and a run of capitals is one word: `HTTPServer` ==
