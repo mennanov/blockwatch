@@ -1,0 +1,7 @@
+[[block]]
+target = 'tests/testdata/config/multiple_blocks/colors.txt'
+keep-sorted = true
+
+[[block]]
+target = 'tests/testdata/config/multiple_blocks/colors.txt'
+keep-unique = true

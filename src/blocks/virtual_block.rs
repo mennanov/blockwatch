@@ -8,7 +8,6 @@ use crate::repo_path::RepoPath;
 use crate::symbols::{SymbolPath, SymbolRoot, Symbols};
 use anyhow::{anyhow, bail};
 use regex::{Captures, Regex, RegexBuilder};
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 /// A block that a `[[block]]` entry of the config file declares in one file, instead of tags in a
@@ -39,7 +38,7 @@ pub(crate) struct TargetIf {
 }
 
 /// How to find a [`VirtualBlock`] in its file.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Locator {
     /// The symbol at this path.
     Symbol(SymbolPath),
@@ -147,7 +146,7 @@ impl TargetPattern {
     }
 }
 
-// A `Regex` can't be compared or hashed, so the text of the pattern stands in for it.
+// A `Regex` can't be compared, so the text of the pattern stands in for it.
 impl PartialEq for TargetPattern {
     fn eq(&self, other: &Self) -> bool {
         self.0.as_str() == other.0.as_str()
@@ -155,12 +154,6 @@ impl PartialEq for TargetPattern {
 }
 
 impl Eq for TargetPattern {}
-
-impl Hash for TargetPattern {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.as_str().hash(state);
-    }
-}
 
 impl VirtualBlock {
     /// Finds the part of the file this entry wraps, and returns the block for it. Returns `None`

@@ -473,8 +473,8 @@ same-as-pattern = 'os\.environ\["(?P<value>[A-Z_]+)"\]'
   as `same-as = ['README.md:version', 'docs/install.md']`. Each entry is one reference, so it can have a comma, as in
   `'README.md#/Install, upgrade'`. A string splits at every comma. An empty list is an error. Any other value is an
   error.
-- A target has at most one block. Put all its attributes in one entry. A second entry with the same `target` and the
-  same `target-pattern` is an error. So is a glob that matches a file another entry already wraps the same way.
+- Several entries can wrap the same target, such as a file with two `same-as` patterns or overlapping globs. Each entry
+  declares its own block, so their names must still differ within one file.
 
 #### Target patterns
 

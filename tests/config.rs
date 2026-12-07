@@ -831,3 +831,29 @@ index 1111111..2222222 100644
         .success();
     Ok(())
 }
+
+/// The config file of the `multiple_blocks` fixture. Two entries wrap the same whole file: one
+/// checks `keep-sorted`, and the other checks `keep-unique`. `colors.txt` breaks both.
+const MULTIPLE_BLOCKS_CONFIG: &str = "tests/testdata/config/multiple_blocks/config.toml";
+
+#[test]
+fn multiple_blocks_on_the_same_file_both_report_violations() -> anyhow::Result<()> {
+    let output = cargo_bin_cmd!()
+        .args([
+            "--config",
+            MULTIPLE_BLOCKS_CONFIG,
+            "tests/testdata/config/multiple_blocks",
+        ])
+        .output()?;
+
+    output.clone().assert().failure();
+    let violations: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    let codes: Vec<&str> = violations["tests/testdata/config/multiple_blocks/colors.txt"]
+        .as_array()
+        .expect("violations of colors.txt")
+        .iter()
+        .map(|violation| violation["code"].as_str().expect("a validator code"))
+        .collect();
+    assert_eq!(codes, ["keep-sorted", "keep-unique"]);
+    Ok(())
+}

@@ -391,10 +391,10 @@ mod tests {
 
     #[test]
     fn virtual_blocks_that_start_at_the_same_place_keep_their_own_checks() -> anyhow::Result<()> {
-        // In `a.b = 1`, the symbols `/a` and `/a/b` both start at `b`.
+        // Two inline-table entries on one config line share both their start position and line.
         let file_path = RepoPath::from_reference("a.toml")?;
-        let mut inner = virtual_block("a.toml#/a/b", &[])?;
-        inner.entry.line = 9;
+        let mut second = virtual_block("a.toml", &[])?;
+        second.entry.index = 1;
         let parsed = Scan::new(
             &FakeFileSystem::new(HashMap::from([(
                 "a.toml".to_string(),
@@ -402,7 +402,7 @@ mod tests {
             )])),
             &path_filter_all(),
             &LanguageParsers::new(),
-            &[virtual_block("a.toml#/a", &[])?, inner],
+            &[virtual_block("a.toml", &[])?, second],
         )
         .parse_blocks(&DiffChanges::default(), ScanMode::All)?;
         let context = ValidationContext::new(

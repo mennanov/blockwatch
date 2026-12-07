@@ -16,6 +16,9 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 - `blockwatch explain` now includes `symbol_paths` on `same-as` and each target when `same-as-symbols="paths"` is set,
   showing the raw leaf paths extracted before `same-as-pattern` and `same-as-format` run.
+- Several `[[block]]` entries in `blockwatch.toml` can now wrap the same whole file, symbol, or `target-pattern` match,
+  including overlapping globs. Before, a second entry for the same target stopped the run
+  ([#195](https://github.com/mennanov/blockwatch/issues/195)).
 
 ## [0.23.0] - 2026-12-05
 

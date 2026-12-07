@@ -194,8 +194,7 @@ fn read_file<'p>(
 /// in `file_system` becomes the file it points at.
 ///
 /// # Errors
-/// Returns an error if an entry is not valid, or if two entries wrap the same symbol. The error
-/// shows the line of the entry.
+/// Returns an error if an entry is not valid. The error shows the line of the entry.
 fn virtual_blocks(
     entries: Vec<Spanned<BlockEntry>>,
     path: &Path,
@@ -205,7 +204,7 @@ fn virtual_blocks(
 ) -> anyhow::Result<Vec<VirtualBlock>> {
     let symbols = toml::parse_symbols(text)?;
     let lines = LineIndex::new(text);
-    let blocks: Vec<VirtualBlock> = entries
+    Ok(entries
         .into_iter()
         .enumerate()
         .map(|(index, block_entry)| {
@@ -227,36 +226,7 @@ fn virtual_blocks(
         .collect::<anyhow::Result<Vec<_>>>()?
         .into_iter()
         .flatten()
-        .collect();
-    reject_duplicate_blocks(&blocks)?;
-    Ok(blocks)
-}
-
-/// Rejects a block with the same file and locator as a block earlier in `blocks`.
-///
-/// # Errors
-/// Returns an error that shows the line of the second block's entry and of the first one.
-// A `Regex` keeps a cache that it changes as it runs, so the lint calls the key mutable.
-#[expect(
-    clippy::mutable_key_type,
-    reason = "`TargetPattern` is hashed and compared by its text, which never changes"
-)]
-fn reject_duplicate_blocks(blocks: &[VirtualBlock]) -> anyhow::Result<()> {
-    // A symbol, a pattern or a whole file has at most one block, as all its rules fit in one.
-    // Allowing more blocks later breaks no config, while forbidding them later would.
-    let mut first_lines = HashMap::new();
-    for block in blocks {
-        if let Some(first_line) =
-            first_lines.insert((&block.file, &block.locator), block.entry.line)
-        {
-            return Err(anyhow!(
-                "target {} already has the block at line {first_line}",
-                block.target()
-            )
-            .context(block.entry.error_context()));
-        }
-    }
-    Ok(())
+        .collect())
 }
 
 /// Whether `line_changes` touch the `[[block]]` entry at `index` of the config file, which
@@ -919,7 +889,7 @@ symbols = ['#/flag']
     }
 
     #[test]
-    fn duplicate_block_for_a_symbol_is_rejected() {
+    fn multiple_blocks_for_the_same_target_are_accepted() -> anyhow::Result<()> {
         // `./package.json` is another spelling of the same file.
         let text = r"[[block]]
 target = 'package.json#/version'
@@ -928,54 +898,53 @@ line-count = '==1'
 [[block]]
 target = './package.json#/version'
 name = 'version'
-";
 
-        assert_eq!(
-            read_error(text),
-            "invalid block at line 5 of \"blockwatch.toml\": target package.json#/version \
-             already has the block at line 1"
-        );
-    }
-
-    #[test]
-    fn duplicate_block_with_the_same_file_and_pattern_is_rejected() {
-        let text = r"[[block]]
+[[block]]
 target = 'settings.py'
-target-pattern = '^MODEL = .*'
+keep-sorted = true
+
+[[block]]
+target = 'settings.py'
+keep-unique = true
 
 [[block]]
 target = 'settings.py'
 target-pattern = '^MODEL = .*'
+line-count = '==1'
+
+[[block]]
+target = 'settings.py'
+target-pattern = '^MODEL = .*'
+line-pattern = 'MODEL'
 ";
 
+        let config = read_text(text)?;
+
+        assert_eq!(config.blocks.len(), 6);
         assert_eq!(
-            read_error(text),
-            "invalid block at line 5 of \"blockwatch.toml\": target settings.py already has the \
-             block at line 1"
+            config
+                .blocks
+                .iter()
+                .map(|block| (block.file.as_str(), block.entry.line, block.entry.index))
+                .collect::<Vec<_>>(),
+            vec![
+                ("package.json", 1, 0),
+                ("package.json", 5, 1),
+                ("settings.py", 9, 2),
+                ("settings.py", 13, 3),
+                ("settings.py", 17, 4),
+                ("settings.py", 22, 5),
+            ]
         );
+        Ok(())
     }
 
     #[test]
-    fn glob_target_overlapping_another_target_is_rejected() {
+    fn overlapping_glob_targets_are_accepted() -> anyhow::Result<()> {
         let text = r"[[block]]
 target = 'plugins/red/package.json#/version'
 
 [[block]]
-target = 'plugins/*/package.json#/version'
-";
-
-        let error = read_in_repository(text, &["plugins/red/package.json"], &[]).unwrap_err();
-
-        assert_eq!(
-            format!("{error:#}"),
-            "invalid block at line 4 of \"blockwatch.toml\": target \
-             plugins/red/package.json#/version already has the block at line 1"
-        );
-    }
-
-    #[test]
-    fn duplicate_glob_targets_with_different_target_if_are_rejected() {
-        let text = r"[[block]]
 target = 'plugins/*/package.json#/version'
 target-if = { symbols = ['#/name'] }
 
@@ -984,43 +953,9 @@ target = 'plugins/*/package.json#/version'
 target-if = { symbols = ['#/version'] }
 ";
 
-        let error = read_in_repository(text, &["plugins/red/package.json"], &[]).unwrap_err();
+        let config = read_in_repository(text, &["plugins/red/package.json"], &[])?;
 
-        assert_eq!(
-            format!("{error:#}"),
-            "invalid block at line 5 of \"blockwatch.toml\": target \
-             plugins/red/package.json#/version already has the block at line 1"
-        );
-    }
-
-    #[test]
-    fn blocks_with_different_targets_or_patterns_are_accepted() -> anyhow::Result<()> {
-        // Each target shares its file or its path with another one, but not both. The last three
-        // share their file, but each finds a different part of it.
-        let text = r"[[block]]
-target = 'a.json#/x'
-
-[[block]]
-target = 'a.json#/y'
-
-[[block]]
-target = 'b.json#/x'
-
-[[block]]
-target = 'settings.py'
-
-[[block]]
-target = 'settings.py'
-target-pattern = '^A = .*'
-
-[[block]]
-target = 'settings.py'
-target-pattern = '^B = .*'
-";
-
-        let config = read_text(text)?;
-
-        assert_eq!(config.blocks.len(), 6);
+        assert_eq!(config.blocks.len(), 3);
         Ok(())
     }
 

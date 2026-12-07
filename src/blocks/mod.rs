@@ -141,10 +141,10 @@ impl fmt::Display for BlockLabel<'_> {
 pub(crate) struct BlockKey {
     /// Where the block starts. Two blocks with tags never start at the same place.
     start: Position,
-    /// The config line of a virtual block, or `None` for a block with tags. Two virtual blocks
-    /// can start at the same place, such as TOML's `/a` and `/a/b` in `a.b = 1`, but they never
-    /// share a config line.
-    config_line: Option<usize>,
+    /// The `block` array index of a virtual block's config entry, or `None` for a block with tags.
+    /// Two virtual blocks can start at the same place, such as two entries on one file or inline
+    /// tables on one line, so the index tells them apart.
+    config_index: Option<usize>,
 }
 
 impl Content {
@@ -354,9 +354,13 @@ impl Block {
 
     /// What tells the block apart from the other blocks of its file.
     pub(crate) fn key(&self) -> BlockKey {
+        let config_index = match &self.declaration {
+            Declaration::Tags => None,
+            Declaration::ConfigEntry(entry) => Some(entry.index),
+        };
         BlockKey {
             start: self.start_tag_position_range.start,
-            config_line: self.declaration.config_line(),
+            config_index,
         }
     }
 }
