@@ -327,6 +327,14 @@ fn explain_same_as_symbols_block_outputs_extracted_leaf_paths() -> anyhow::Resul
         ])
     );
     assert_eq!(
+        explanation["checks"]["same-as"]["symbol_paths"],
+        serde_json::json!(["/auth/signUp/description", "/auth/signIn/title"])
+    );
+    assert_eq!(
+        explanation["checks"]["same-as"]["targets"][0]["symbol_paths"],
+        serde_json::json!(["/auth/signIn/title", "/auth/signUp/description"])
+    );
+    assert_eq!(
         explanation["checks"]["same-as"]["targets"][0]["reason"],
         serde_json::Value::Null
     );

@@ -12,6 +12,11 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- `blockwatch explain` now includes `symbol_paths` on `same-as` and each target when `same-as-symbols="paths"` is set,
+  showing the raw leaf paths extracted before `same-as-pattern` and `same-as-format` run.
+
 ## [0.23.0] - 2026-12-05
 
 ### Added
