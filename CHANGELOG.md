@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.23.1] - 2026-12-07
+
 ### Added
 
 - `blockwatch explain` now includes `symbol_paths` on `same-as` and each target when `same-as-symbols="paths"` is set,
