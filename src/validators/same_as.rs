@@ -815,16 +815,18 @@ fn append_formatted(out: &mut String, value: &str, format: Format) -> Result<(),
 /// Returns `None` when the two sides agree under `mode`, or `Some(reason)` describing the mismatch.
 ///
 /// Set, sequence, and single are symmetric; `Mode::Subset` is directional (`source` ⊆ `target`).
-/// A side without records is a mismatch in every mode.
+/// A side without records is a mismatch in every mode, naming which side has no values.
 fn disagreement(source: &[Record], target: &[Record], mode: Mode) -> Option<String> {
-    if source.is_empty() || target.is_empty() {
-        return Some("this block or its target has no values to compare".to_string());
-    }
-    match mode {
-        Mode::Single => single_disagreement(source, target),
-        Mode::Sequence => sequence_disagreement(source, target),
-        Mode::Set => set_disagreement(source, target),
-        Mode::Subset => subset_disagreement(source, target),
+    match (source.is_empty(), target.is_empty()) {
+        (true, false) => Some("this block has no values".to_string()),
+        (false, true) => Some("the target has no values".to_string()),
+        (true, true) => Some("neither side has values".to_string()),
+        (false, false) => match mode {
+            Mode::Single => single_disagreement(source, target),
+            Mode::Sequence => sequence_disagreement(source, target),
+            Mode::Set => set_disagreement(source, target),
+            Mode::Subset => subset_disagreement(source, target),
+        },
     }
 }
 
@@ -1346,7 +1348,7 @@ red
         assert!(
             file[0]
                 .message
-                .ends_with("this block or its target has no values to compare"),
+                .ends_with("disagrees with a.py:b: neither side has values"),
             "unexpected message: {}",
             file[0].message
         );
@@ -1586,7 +1588,9 @@ id=1
         let file = violations.get(&RepoPath::from_reference("a.py")?).unwrap();
         assert_eq!(file.len(), 1);
         assert!(
-            file[0].message.contains("has no values to compare"),
+            file[0]
+                .message
+                .ends_with("disagrees with a.py:b: this block has no values"),
             "unexpected message: {}",
             file[0].message
         );
@@ -1610,7 +1614,9 @@ ids = 1, 2
         let file = violations.get(&RepoPath::from_reference("a.py")?).unwrap();
         assert_eq!(file.len(), 1);
         assert!(
-            file[0].message.contains("has no values to compare"),
+            file[0]
+                .message
+                .ends_with("disagrees with a.py:b: the target has no values"),
             "unexpected message: {}",
             file[0].message
         );
@@ -2813,7 +2819,7 @@ mod same_as_symbols_tests {
         let messages = violation_messages(&report, "a.json");
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert!(
-            messages[0].ends_with("this block or its target has no values to compare"),
+            messages[0].ends_with("disagrees with b.json: this block has no values"),
             "unexpected message: {}",
             messages[0]
         );
@@ -3085,9 +3091,7 @@ mod same_as_symbols_tests {
         let messages = violation_messages(&report, "fr.json");
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert!(
-            messages[0].ends_with(
-                "disagrees with en.json: this block or its target has no values to compare"
-            ),
+            messages[0].ends_with("disagrees with en.json: neither side has values"),
             "unexpected message: {}",
             messages[0]
         );
@@ -3787,7 +3791,7 @@ ten
                 "symbol_paths": ["/Colors"],
                 "targets": [
                     {
-                        "reason": "this block or its target has no values to compare",
+                        "reason": "neither side has values",
                         "records": [],
                         "symbol_paths": ["/red", "/blue"],
                         "target": "colors.json"
@@ -3913,7 +3917,7 @@ ten
                 "symbol_paths": [],
                 "targets": [
                     {
-                        "reason": "this block or its target has no values to compare",
+                        "reason": "this block has no values",
                         "records": [
                             { "groups": { "value": "/red" }, "line": 1, "match": "/red" }
                         ],

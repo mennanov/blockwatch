@@ -16,6 +16,12 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 - `blockwatch explain` now includes `symbol_paths` on `same-as` and each target when `same-as-symbols="paths"` is set,
   showing the raw leaf paths extracted before `same-as-pattern` and `same-as-format` run.
+
+### Changed
+
+- `same-as` violations for an empty side now say which side has no values (`this block has no values`,
+  `the target has no values`, or `neither side has values`) instead of
+  `this block or its target has no values to compare`.
 - Several `[[block]]` entries in `blockwatch.toml` can now wrap the same whole file, symbol, or `target-pattern` match,
   including overlapping globs. Before, a second entry for the same target stopped the run
   ([#195](https://github.com/mennanov/blockwatch/issues/195)).
