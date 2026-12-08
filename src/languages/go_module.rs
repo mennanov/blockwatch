@@ -1,8 +1,15 @@
-use crate::languages::code_symbols::{CodeLanguage, CodeSymbolsParser, Definition, child};
+use crate::languages::code_symbols::{
+    self, CodeLanguage, CodeSymbolsParser, Definition, Value, child,
+};
 use crate::languages::{self, CommentsParser, LanguageParser, LanguageParserImpl, node_text};
 use crate::symbols::{Symbols, SymbolsParser};
-use anyhow::bail;
+use anyhow::anyhow;
 use tree_sitter::Node;
+
+/// Why a quoted token with a `\` can't be read. Go reads escapes in a quoted token, but the
+/// grammar keeps them as plain text.
+const ESCAPE_ERROR: &str =
+    "blockwatch doesn't decode escapes in go.mod; write the token without `\\`";
 
 /// Returns a [`LanguageParser`] for `go.mod`, with its symbols.
 pub(super) fn parser() -> impl LanguageParser {
@@ -15,7 +22,7 @@ struct GoMod;
 impl CodeLanguage for GoMod {
     /// The `module`, `go` and `toolchain` directives under `root`, the root of a `go.mod` file's
     /// syntax tree, and each requirement under its `require` keyword, in document order.
-    fn definitions<'tree>(&self, root: Node<'tree>, _source: &str) -> Vec<Definition<'tree>> {
+    fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
         let mut cursor = root.walk();
         root.named_children(&mut cursor)
             .flat_map(|directive| match directive.kind() {
@@ -23,7 +30,7 @@ impl CodeLanguage for GoMod {
                 "go_directive" => vec![directive_definition(directive, "go_version")],
                 "toolchain_directive" => vec![directive_definition(directive, "toolchain_name")],
                 "require_directive_single" | "require_directive_multi" => {
-                    requirement_definitions(directive)
+                    requirement_definitions(directive, source)
                 }
                 _ => Vec::new(),
             })
@@ -42,9 +49,8 @@ impl CodeLanguage for GoMod {
         else {
             return Ok(None);
         };
-        // Go reads escapes in a quoted token, but the grammar keeps them as plain text.
         if content.contains('\\') {
-            bail!("blockwatch doesn't decode escapes in go.mod; write the token without `\\`");
+            return Err(anyhow!(ESCAPE_ERROR));
         }
         Ok(Some(content.to_string()))
     }
@@ -70,13 +76,14 @@ fn directive_definition<'tree>(directive: Node<'tree>, value_kind: &str) -> Defi
     Definition::new(Vec::new(), keyword, range, Some(value))
 }
 
-/// The definitions of the requirements in `directive`, a `require` directive, under its keyword.
-/// In a group, such as `require ( ... )`, each covers only its own line.
+/// The definitions of the requirements in `directive`, a `require` directive in `source`, under
+/// its keyword. In a group, such as `require ( ... )`, each covers only its own line. A module path
+/// with a `\` has an undecodable value, as the path can't be read.
 ///
 /// # Panics
 /// Panics if `directive` lacks its keyword, or a requirement lacks its path or version, which the
 /// grammar requires.
-fn requirement_definitions(directive: Node<'_>) -> Vec<Definition<'_>> {
+fn requirement_definitions<'tree>(directive: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
     let keyword = directive
         .child(0)
         .expect("the grammar starts a directive with its keyword");
@@ -99,12 +106,17 @@ fn requirement_definitions(directive: Node<'_>) -> Vec<Definition<'_>> {
             } else {
                 directive.start_byte()
             };
-            Definition::new(
-                vec![keyword],
-                path,
-                start..version.end_byte(),
-                Some(version),
-            )
+            let value = if node_text(&path, source).contains('\\') {
+                Value::Undecodable(code_symbols::position(&path, source), anyhow!(ESCAPE_ERROR))
+            } else {
+                Value::Initializer(version)
+            };
+            Definition {
+                parents: vec![keyword],
+                names: vec![path],
+                range: start..version.end_byte(),
+                value: Some(value),
+            }
         })
         .collect()
 }
@@ -234,15 +246,18 @@ require (
         let source = r#"module m1
 
 require x.org/y "v1.\x30.0"
+
+require "a.org/\x62" v1.0.0
 "#;
+        let reason = r"blockwatch doesn't decode escapes in go.mod; write the token without `\`";
 
         assert_eq!(
             unresolved(&go_mod(source)?, source, "/require/x.org~1y")?,
-            decode_error(
-                3,
-                17,
-                r"blockwatch doesn't decode escapes in go.mod; write the token without `\`"
-            )
+            decode_error(3, 17, reason)
+        );
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, r"/require/a.org~1\x62")?,
+            decode_error(5, 9, reason)
         );
         Ok(())
     }
@@ -337,7 +352,7 @@ mod tests {
     use crate::{languages::Comment, position::Position};
 
     #[test]
-    fn parses_go_mod_comments_correctly() {
+    fn line_comments_in_go_mod_parse_comments_returns_each() {
         let mut comments_parser = comments_parser();
 
         let blocks: Vec<Comment> = comments_parser
@@ -381,7 +396,7 @@ exclude github.com/bad/dependency v0.0.0
     }
 
     #[test]
-    fn block_comment_in_go_mod_is_not_a_comment() {
+    fn block_comment_in_go_mod_parse_comments_returns_nothing() {
         // Go refuses `/* */` in go.mod, so a tag in one would never be read by Go's tools either.
         let mut comments_parser = comments_parser();
 
