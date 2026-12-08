@@ -140,7 +140,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
 
 `JSON`, `TOML`, `YAML`, `Markdown`, `MDX`, `XML`, `CSS`, `Go`, `C`, `C++`, `Python`, `Starlark`, `Rust`,
 `TypeScript`, `JavaScript`, `Java`, `C#`, `Kotlin`, `Swift`, `Protocol Buffers`, `HCL`, `PHP`, `Bash`,
-`Makefile`, `Dart`, `Dockerfile`, `Prisma`, `Dotenv`.
+`Makefile`, `Dart`, `Dockerfile`, `Prisma`, `Dotenv`, `Go modules`.
 
 ### Variants and copies
 
@@ -149,8 +149,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
   (`config.toml.example#/port`).
 - Variants of `.env`, `Dockerfile`, `Containerfile`, and `Makefile` with `.`, `-`, or `_` (such as `.env.local`,
   `Dockerfile.ci`, `Makefile.am`) keep their symbols, except `Dockerfile.dockerignore` and `Makefile.{PL,SH,bat,cmd}`.
-  No `.` may follow a `-` or `_`: `Dockerfile-logo.png` is not a variant. Zsh (`*.zsh`) and Go module files
-  (`go.mod`, `go.sum`, `go.work`) have no symbols.
+  No `.` may follow a `-` or `_`: `Dockerfile-logo.png` is not a variant. Zsh, `go.sum` and `go.work` have no symbols.
 
 ### Path syntax and discovery
 
@@ -164,6 +163,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
   - **Markdown / MDX:** heading path (`README.md#/My project/Install`); `same-as` reads the body without the heading.
   - **XML / CSS:** element names and `@attr` (`pom.xml#/project/version`, `#/Project/@Sdk`); CSS selectors/at-rules and
     properties (`theme.css#/:root/--brand`).
+  - **Go modules:** `go.mod#/go`, `#/module`, `#/toolchain`, and versions at `#/require/golang.org~1x~1mod`.
   - **Dotenv:** `KEY=VALUE` assignments (`.env#/PORT`); `"..."` decodes escapes, `'...'` and `` `...` `` stay literal.
   - **Code files:** top-level names (`consts.go#/MaxPorts`), HCL/Python/JS/TS keys, Dockerfile stages (`#/0`). The
     members of a type are symbols too, under the type's name, in Java, C#, Kotlin, Swift, Protocol Buffers, PHP,

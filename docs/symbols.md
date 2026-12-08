@@ -34,6 +34,7 @@ declares, instead of tags in a comment.
 | XML              | `*.xml`, `*.csproj`, `*.props`, `*.xaml`, `*.xsd`, `*.xslt`            | [XML](#xml)                                             |
 | CSS              | `*.css`                                                                | [CSS](#css)                                             |
 | Go               | `*.go`                                                                 | [Go](#go)                                               |
+| Go modules       | `go.mod`                                                               | [Go modules](#go-modules)                               |
 | C                | `*.c`                                                                  | [C and C++](#c-and-c)                                   |
 | C++              | `*.cpp`, `*.cc`, `*.h`, `*.hpp`, `*.ino`                               | [C and C++](#c-and-c)                                   |
 | Python           | `*.py`, `*.pyi`, `*.pyw`                                               | [Python and Starlark](#python-and-starlark)             |
@@ -505,9 +506,52 @@ func Helper() {}
 - **Strings follow Go's escapes.** `"\xc3\xa9"` is `é`. A raw string loses its carriage returns. A rune, such as `'r'`,
   stays as written. A path to a string whose bytes are not UTF-8 text stops the run.
 - **Methods, `func init` and `_` are not symbols.**
-- **`go.mod`, `go.sum` and `go.work` have no symbols.**
 
 <!-- </block> -->
+
+## Go modules
+
+<!-- <block name="go-module-paths"> -->
+
+```go-mod
+module example.com/app
+
+go 1.27
+
+toolchain go1.27.4
+
+require golang.org/x/sync v0.8.0
+
+require (
+    github.com/pkg/errors v0.9.1 // indirect
+    golang.org/x/mod v0.21.0
+)
+```
+
+| Path                                | Points at         |
+|-------------------------------------|-------------------|
+| `#/module`                          | `example.com/app` |
+| `#/go`                              | `1.27`            |
+| `#/toolchain`                       | `go1.27.4`        |
+| `#/require/golang.org~1x~1sync`     | `v0.8.0`          |
+| `#/require/github.com~1pkg~1errors` | `v0.9.1`          |
+
+- **Only `go.mod` has symbols.** `go.sum`, `go.work` and `go.work.sum` have none.
+- **`module`, `go`, `toolchain` and each required module are symbols.** `replace`, `exclude`, `retract`, `tool`,
+  `godebug` and `ignore` are not.
+- **A module path is one segment, with each `/` written as `~1`:** `#/require/golang.org~1x~1mod`.
+- **In a `require ( ... )` group, a module covers only its own line.** Outside a group, it covers the whole line,
+  `require` included.
+- **A comment is not part of a symbol.** Adding or removing `// indirect` doesn't touch the module's line.
+- **A quoted token loses its quotes:** `"v0.9.1"` is `v0.9.1`. A path to a quoted token with a `\` in it stops the run.
+- **A module required twice is a violation,** because blockwatch can't tell which line you mean.
+- **A syntax error stops the run for the paths near it.**
+- **Only `//` starts a comment,** as in Go. A block tag inside `/* */` is not found.
+
+<!-- </block> -->
+
+- **Known limits.** blockwatch reads `go.mod` with the `tree-sitter-gomod-orchard` grammar. It reports a token of one
+  character, such as `m` in `module m`, as a syntax error, though Go reads it.
 
 ## C and C++
 

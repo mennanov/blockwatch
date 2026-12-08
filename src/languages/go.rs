@@ -11,8 +11,8 @@ pub(super) fn parser() -> impl LanguageParser {
         .with_symbols(CodeSymbolsParser::new(&tree_sitter_go::LANGUAGE.into(), Go))
 }
 
-/// Returns a [`LanguageParser`] for `go.mod`, `go.sum` and `go.work`. They have Go's comments,
-/// but not its declarations, so they have no symbols.
+/// Returns a [`LanguageParser`] for `go.sum`, `go.work` and `go.work.sum`. They have Go's
+/// comments, but not its declarations, so they have no symbols.
 pub(super) fn module_files_parser() -> impl LanguageParser {
     LanguageParserImpl::new(comments_parser())
 }
@@ -481,59 +481,6 @@ func main() {
                     position_range: Position::new(18, 1)..Position::new(18, 39),
                     source_range: 311..349,
                     comment_text: "     A banner line repeats the marker.".to_string()
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_go_mod_comments_correctly() {
-        let mut comments_parser = comments_parser();
-
-        let blocks: Vec<Comment> = comments_parser
-            .parse(
-                r"
-module example.com/my/module
-
-go 1.21
-
-// This is a comment in go.mod
-require (
-    github.com/some/dependency v1.2.3 // Inline comment
-)
-
-/*
-Multi-line
-comment
-*/
-// Another comment
-exclude github.com/bad/dependency v0.0.0
-",
-            )
-            .collect();
-
-        assert_eq!(
-            blocks,
-            vec![
-                Comment {
-                    position_range: Position::new(6, 1)..Position::new(6, 31),
-                    source_range: 40..70,
-                    comment_text: "   This is a comment in go.mod".to_string()
-                },
-                Comment {
-                    position_range: Position::new(8, 39)..Position::new(8, 56),
-                    source_range: 119..136,
-                    comment_text: "   Inline comment".to_string()
-                },
-                Comment {
-                    position_range: Position::new(11, 1)..Position::new(14, 3),
-                    source_range: 140..164,
-                    comment_text: "  \nMulti-line\ncomment\n  ".to_string()
-                },
-                Comment {
-                    position_range: Position::new(15, 1)..Position::new(15, 19),
-                    source_range: 165..183,
-                    comment_text: "   Another comment".to_string()
                 },
             ]
         );

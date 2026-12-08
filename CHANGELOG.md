@@ -12,6 +12,16 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- Symbols in `go.mod`: `#/module`, `#/go`, `#/toolchain`, and the version of each required module, such as
+  `go.mod#/require/golang.org~1x~1mod`. See [Go modules](docs/symbols.md#go-modules).
+
+### Changed
+
+- `go.mod` now reads only `//` comments, as Go does. A block tag inside `/* */` in `go.mod` is no longer found. Go
+  refuses such a file anyway.
+
 ## [0.23.1] - 2026-12-07
 
 ### Added

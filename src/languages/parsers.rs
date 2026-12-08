@@ -3,9 +3,9 @@
 use super::file_names::LanguageResolver;
 use super::{
     Language, LanguageParser, bash, c, c_sharp, cmake, cpp, css, dart, dockerfile, dotenv, elixir,
-    go, graphql, groovy, hcl, html, java, javascript, json, kotlin, lean, lua, makefile, markdown,
-    mdx, nix, ocaml, php, prisma, proto, python, ruby, rust, scala, sql, starlark, swift, toml,
-    tsx, typescript, xml, yaml,
+    go, go_module, graphql, groovy, hcl, html, java, javascript, json, kotlin, lean, lua, makefile,
+    markdown, mdx, nix, ocaml, php, prisma, proto, python, ruby, rust, scala, sql, starlark, swift,
+    toml, tsx, typescript, xml, yaml,
 };
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -82,7 +82,8 @@ fn new_parser(language: Language) -> Box<dyn LanguageParser> {
         Language::Dotenv => Box::new(dotenv::parser()),
         Language::Elixir => Box::new(elixir::parser()),
         Language::Go => Box::new(go::parser()),
-        Language::GoModule => Box::new(go::module_files_parser()),
+        Language::GoModule => Box::new(go_module::parser()),
+        Language::GoSumAndWork => Box::new(go::module_files_parser()),
         Language::GraphQl => Box::new(graphql::parser()),
         Language::Groovy => Box::new(groovy::parser()),
         Language::Hcl => Box::new(hcl::parser()),
@@ -162,6 +163,7 @@ mod tests {
             (Language::Xml, "XML"),
             (Language::Css, "CSS"),
             (Language::Go, "Go"),
+            (Language::GoModule, "Go modules"),
             (Language::C, "C"),
             (Language::Cpp, "C++"),
             (Language::Python, "Python"),

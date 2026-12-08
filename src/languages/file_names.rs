@@ -26,10 +26,10 @@ impl Language {
 /// doesn't tell which parser to use.
 pub(super) const NAMES: &[(&str, Language)] = {
     use Language::{
-        Bash, C, CMake, CSharp, Cpp, Css, Dart, Dockerfile, Dotenv, Elixir, Go, GoModule, GraphQl,
-        Groovy, Hcl, Html, Java, JavaScript, Json, Kotlin, Lean, Lua, Makefile, Markdown, Mdx, Nix,
-        OCaml, Php, Prisma, Proto, Python, Ruby, Rust, Scala, Sql, Starlark, Swift, Toml, Tsx,
-        TypeScript, Xml, Yaml, Zsh,
+        Bash, C, CMake, CSharp, Cpp, Css, Dart, Dockerfile, Dotenv, Elixir, Go, GoModule,
+        GoSumAndWork, GraphQl, Groovy, Hcl, Html, Java, JavaScript, Json, Kotlin, Lean, Lua,
+        Makefile, Markdown, Mdx, Nix, OCaml, Php, Prisma, Proto, Python, Ruby, Rust, Scala, Sql,
+        Starlark, Swift, Toml, Tsx, TypeScript, Xml, Yaml, Zsh,
     };
     &[
         /* <block name="language-names"
@@ -203,9 +203,9 @@ pub(super) const NAMES: &[(&str, Language)] = {
         ("gmx", Xml),
         ("go", Go),
         ("go.mod", GoModule),
-        ("go.sum", GoModule),
-        ("go.work", GoModule),
-        ("go.work.sum", GoModule),
+        ("go.sum", GoSumAndWork),
+        ("go.work", GoSumAndWork),
+        ("go.work.sum", GoSumAndWork),
         ("god", Ruby),
         ("gql", GraphQl),
         ("gradle", Groovy),
@@ -1161,9 +1161,9 @@ mod tests {
             ("a.gmx", Xml),
             ("a.go", Go),
             ("go.mod", GoModule),
-            ("go.sum", GoModule),
-            ("go.work", GoModule),
-            ("go.work.sum", GoModule),
+            ("go.sum", GoSumAndWork),
+            ("go.work", GoSumAndWork),
+            ("go.work.sum", GoSumAndWork),
             ("a.god", Ruby),
             ("a.gql", GraphQl),
             ("build.gradle", Groovy),

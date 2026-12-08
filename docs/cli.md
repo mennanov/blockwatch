@@ -231,7 +231,8 @@ without `*`, such as `.babelrc` or `Cargo.lock`, is a whole file name.
 | Dotenv | `*.env` |
 | Elixir | `mix.lock`, `*.ex`, `*.exs` |
 | Go | `*.go` |
-| Go modules | `go.mod`, `go.sum`, `go.work`, `go.work.sum` |
+| Go checksums and workspaces | `go.sum`, `go.work`, `go.work.sum` |
+| Go modules | `go.mod` |
 | GraphQL | `*.gql`, `*.graphql`, `*.graphqls` |
 | Groovy | `Jenkinsfile`, `*.gradle`, `*.groovy`, `*.grt`, `*.gtpl`, `*.gvy`, `*.jenkinsfile` |
 | HCL | `*.hcl`, `*.nomad`, `*.tf`, `*.tfvars`, `*.tofu` |
@@ -537,14 +538,8 @@ same-as = 'package.json#/version'
 
 # Every module uses the Go version of the root module.
 [[block]]
-target = 'go.mod'
-target-pattern = '^go (?P<value>\S+)$'
-name = 'go-version'
-
-[[block]]
-target = 'modules/*/go.mod'
-target-pattern = '^go (?P<value>\S+)$'
-same-as = 'go.mod:go-version'
+target = 'modules/*/go.mod#/go'
+same-as = 'go.mod#/go'
 ```
 
 - **The glob works like the one in [`same-as-paths`](validators/same-as.md#paths-as-targets).** `*` stops at `/`. `**`

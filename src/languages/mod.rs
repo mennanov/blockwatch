@@ -14,6 +14,7 @@ mod dotenv;
 mod elixir;
 mod file_names;
 mod go;
+mod go_module;
 mod graphql;
 mod groovy;
 mod hcl;
@@ -66,7 +67,7 @@ use syntax_tree::{ensure_no_syntax_error, members, node_text, tree_sitter_parser
 /// A language that blockwatch parses, one variant per parser.
 ///
 /// Two names that need different parsers are two variants, even when people call them one
-/// language: `Bash` and `Zsh`, `TypeScript` and `Tsx`, `Go` and `GoModule`.
+/// language: `Bash` and `Zsh`, `TypeScript` and `Tsx`, `GoModule` and `GoSumAndWork`.
 // <block name="languages" affects="src/languages/parsers.rs:supported-extensions, README.md:supported-grammar">
 #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
 pub(crate) enum Language {
@@ -81,8 +82,10 @@ pub(crate) enum Language {
     Dotenv,
     Elixir,
     Go,
-    /// `go.mod`, `go.sum` and `go.work`.
+    /// `go.mod`.
     GoModule,
+    /// `go.sum`, `go.work` and `go.work.sum`.
+    GoSumAndWork,
     GraphQl,
     Groovy,
     Hcl,

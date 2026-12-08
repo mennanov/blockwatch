@@ -318,6 +318,7 @@ dependencies = [
  "tree-sitter-dart",
  "tree-sitter-elixir",
  "tree-sitter-go",
+ "tree-sitter-gomod-orchard",
  "tree-sitter-graphql",
  "tree-sitter-groovy",
  "tree-sitter-hcl",
@@ -2631,6 +2632,16 @@ name = "tree-sitter-go"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-gomod-orchard"
+version = "0.5.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d237b29aebbbff10caafcd62f573bad48448edb4ee228bf8c61614564b4c576"
 dependencies = [
  "cc",
  "tree-sitter-language",

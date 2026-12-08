@@ -63,6 +63,13 @@ fn go_target_resolves() {
 }
 
 #[test]
+fn go_mod_target_resolves() {
+    let mut cmd = cargo_bin_cmd!();
+    cmd.arg("tests/testdata/symbol_references/go_mod_source.rs");
+    cmd.output().unwrap().assert().success();
+}
+
+#[test]
 fn py_target_resolves() {
     let mut cmd = cargo_bin_cmd!();
     cmd.arg("tests/testdata/symbol_references/py_source.rs");
