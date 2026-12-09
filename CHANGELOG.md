@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.23.2] - 2026-12-09
+
 ### Added
 
 - Symbols in `go.mod`: `#/module`, `#/go`, `#/toolchain`, and the version of each required module, such as
