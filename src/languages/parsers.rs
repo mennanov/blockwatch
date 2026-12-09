@@ -83,7 +83,7 @@ fn new_parser(language: Language) -> Box<dyn LanguageParser> {
         Language::Elixir => Box::new(elixir::parser()),
         Language::Go => Box::new(go::parser()),
         Language::GoModule => Box::new(go_module::parser()),
-        Language::GoSumAndWork => Box::new(go::module_files_parser()),
+        Language::GoSumAndWork => Box::new(go::sum_and_work_parser()),
         Language::GraphQl => Box::new(graphql::parser()),
         Language::Groovy => Box::new(groovy::parser()),
         Language::Hcl => Box::new(hcl::parser()),

@@ -149,7 +149,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
   (`config.toml.example#/port`).
 - Variants of `.env`, `Dockerfile`, `Containerfile`, and `Makefile` with `.`, `-`, or `_` (such as `.env.local`,
   `Dockerfile.ci`, `Makefile.am`) keep their symbols, except `Dockerfile.dockerignore` and `Makefile.{PL,SH,bat,cmd}`.
-  No `.` may follow a `-` or `_`: `Dockerfile-logo.png` is not a variant. Zsh, `go.sum` and `go.work` have no symbols.
+  No `.` after `-` or `_` (`Dockerfile-logo.png` isn't a variant). Zsh, `go.sum`, `go.work`, `go.work.sum` have none.
 
 ### Path syntax and discovery
 

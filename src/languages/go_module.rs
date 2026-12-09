@@ -1,15 +1,11 @@
+use super::go;
 use crate::languages::code_symbols::{
     self, CodeLanguage, CodeSymbolsParser, Definition, Value, child,
 };
 use crate::languages::{self, CommentsParser, LanguageParser, LanguageParserImpl, node_text};
 use crate::symbols::{Symbols, SymbolsParser};
-use anyhow::anyhow;
+use std::borrow::Cow;
 use tree_sitter::Node;
-
-/// Why a quoted token with a `\` can't be read. Go reads escapes in a quoted token, but the
-/// grammar keeps them as plain text.
-const ESCAPE_ERROR: &str =
-    "blockwatch doesn't decode escapes in go.mod; write the token without `\\`";
 
 /// Returns a [`LanguageParser`] for `go.mod`, with its symbols.
 pub(super) fn parser() -> impl LanguageParser {
@@ -23,102 +19,132 @@ impl CodeLanguage for GoMod {
     /// The `module`, `go` and `toolchain` directives under `root`, the root of a `go.mod` file's
     /// syntax tree, and each requirement under its `require` keyword, in document order.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
+        let mut definitions = Vec::new();
         let mut cursor = root.walk();
-        root.named_children(&mut cursor)
-            .flat_map(|directive| match directive.kind() {
-                "module_directive" => vec![directive_definition(directive, "module_path")],
-                "go_directive" => vec![directive_definition(directive, "go_version")],
-                "toolchain_directive" => vec![directive_definition(directive, "toolchain_name")],
+        for directive in root.named_children(&mut cursor) {
+            let value_kind = match directive.kind() {
+                "module_directive" => "module_path",
+                "go_directive" => "go_version",
+                "toolchain_directive" => "toolchain_name",
                 "require_directive_single" | "require_directive_multi" => {
-                    requirement_definitions(directive, source)
+                    push_requirements(directive, source, &mut definitions);
+                    continue;
                 }
-                _ => Vec::new(),
-            })
-            .collect()
+                _ => continue,
+            };
+            definitions.extend(directive_definition(directive, value_kind));
+        }
+        definitions
     }
 
-    /// The text of a quoted token without its quotes. Returns `None` for a token without them.
+    /// Decodes a quoted or raw Go string token inside `node`, following Go's escape rules. Returns
+    /// `None` for an unquoted token.
     ///
     /// # Errors
-    /// Returns an error if the token holds an escape.
+    /// Returns an error if a double-quoted token uses an escape that Go doesn't have, writes a
+    /// number that stands for no character, or makes bytes that are not UTF-8 text.
     fn decode_string(&self, node: &Node, source: &str) -> anyhow::Result<Option<String>> {
         let text = node_text(node, source);
-        let Some(content) = text
-            .strip_prefix('"')
-            .and_then(|text| text.strip_suffix('"'))
-        else {
-            return Ok(None);
-        };
-        if content.contains('\\') {
-            return Err(anyhow!(ESCAPE_ERROR));
+        if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
+            // The grammar's unquoted token rule matches `"..."` without spaces before its string
+            // rule, so double-quoted tokens are recognized from their quotes.
+            return go::decode_interpreted_string(text).map(Some);
         }
-        Ok(Some(content.to_string()))
+        if node
+            .named_child(0)
+            .is_some_and(|child| child.kind() == "raw_string_literal")
+        {
+            return go::decode_raw_string(text).map(Some);
+        }
+        Ok(None)
     }
 
-    const NAME_QUOTES: &'static [char] = &['"'];
+    /// Decodes a quoted or raw module path into its path segment, and keeps unquoted names as
+    /// written. Falls back to stripping double quotes when the string has an invalid escape so the
+    /// path still carries its decode error.
+    fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
+        match self.decode_string(name, source) {
+            Ok(Some(text)) => Cow::Owned(text),
+            Ok(None) => Cow::Borrowed(node_text(name, source)),
+            Err(_) => {
+                let text = node_text(name, source);
+                Cow::Borrowed(
+                    text.strip_prefix('"')
+                        .and_then(|text| text.strip_suffix('"'))
+                        .unwrap_or(text),
+                )
+            }
+        }
+    }
+
+    const NAME_QUOTES: &'static [char] = &['"', '`'];
 
     const NAME_PUNCTUATION: &'static [char] = &['.', '/', '-', '~'];
 }
 
 /// The definition of `directive`, named by its keyword, with the value of the child of the
-/// `value_kind`.
-///
-/// # Panics
-/// Panics if `directive` lacks its keyword or a child of the `value_kind`, which the grammar
-/// requires.
-fn directive_definition<'tree>(directive: Node<'tree>, value_kind: &str) -> Definition<'tree> {
-    let keyword = directive
-        .child(0)
-        .expect("the grammar starts a directive with its keyword");
-    let value = child(directive, value_kind).expect("the grammar requires a directive's value");
-    // The node runs to the line break, past a comment after the value.
-    let range = directive.start_byte()..value.end_byte();
-    Definition::new(Vec::new(), keyword, range, Some(value))
+/// `value_kind`, or `None` if either is missing.
+fn directive_definition<'tree>(
+    directive: Node<'tree>,
+    value_kind: &str,
+) -> Option<Definition<'tree>> {
+    let keyword = directive.child(0)?;
+    let value = child(directive, value_kind)?;
+    let range = directive.start_byte()..end_before_trailing_trivia(directive);
+    Some(Definition::new(Vec::new(), keyword, range, Some(value)))
 }
 
-/// The definitions of the requirements in `directive`, a `require` directive in `source`, under
-/// its keyword. In a group, such as `require ( ... )`, each covers only its own line. A module path
-/// with a `\` has an undecodable value, as the path can't be read.
-///
-/// # Panics
-/// Panics if `directive` lacks its keyword, or a requirement lacks its path or version, which the
-/// grammar requires.
-fn requirement_definitions<'tree>(directive: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
-    let keyword = directive
-        .child(0)
-        .expect("the grammar starts a directive with its keyword");
+/// Adds the definitions of the requirements in `directive`, a `require` directive in `source`,
+/// under its keyword. In a group, such as `require ( ... )`, each covers only its own line. A
+/// module path whose string literal can't be decoded gets an undecodable value.
+fn push_requirements<'tree>(
+    directive: Node<'tree>,
+    source: &str,
+    definitions: &mut Vec<Definition<'tree>>,
+) {
+    let Some(keyword) = directive.child(0) else {
+        return;
+    };
     // In a group, each line requires its own module. So a change to one line does not touch the
     // others.
     let grouped = directive.kind() == "require_directive_multi";
     let mut cursor = directive.walk();
-    directive
+    for spec in directive
         .named_children(&mut cursor)
         .filter(|spec| spec.kind() == "require_spec")
-        .map(|spec| {
-            let path = spec
-                .child_by_field_name("path")
-                .expect("the grammar requires a requirement's path");
-            let version = spec
-                .child_by_field_name("version")
-                .expect("the grammar requires a requirement's version");
-            let start = if grouped {
-                spec.start_byte()
-            } else {
-                directive.start_byte()
-            };
-            let value = if node_text(&path, source).contains('\\') {
-                Value::Undecodable(code_symbols::position(&path, source), anyhow!(ESCAPE_ERROR))
-            } else {
-                Value::Initializer(version)
-            };
-            Definition {
-                parents: vec![keyword],
-                names: vec![path],
-                range: start..version.end_byte(),
-                value: Some(value),
-            }
-        })
-        .collect()
+    {
+        let (Some(path), Some(version)) = (
+            spec.child_by_field_name("path"),
+            spec.child_by_field_name("version"),
+        ) else {
+            continue;
+        };
+        let start = if grouped {
+            spec.start_byte()
+        } else {
+            directive.start_byte()
+        };
+        let value = match GoMod.decode_string(&path, source) {
+            Ok(_) => Value::Initializer(version),
+            Err(error) => Value::Undecodable(code_symbols::position(&path, source), error),
+        };
+        definitions.push(Definition {
+            parents: vec![keyword],
+            names: vec![path],
+            range: start..end_before_trailing_trivia(spec),
+            value: Some(value),
+        });
+    }
+}
+
+/// End byte of `node` without trailing comments or line breaks, so a comment on the same line is
+/// not part of a symbol while a closing `)` or syntax error inside `node` still is.
+fn end_before_trailing_trivia(node: Node<'_>) -> usize {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .filter(|child| !child.is_extra() && child.kind() != "\n")
+        .last()
+        .map_or_else(|| node.end_byte(), |child| child.end_byte())
 }
 
 /// Finds the symbols of a `go.mod` file.
@@ -137,7 +163,7 @@ impl SymbolsParser for GoModSymbolsParser {
     fn parse(&mut self, source: &str) -> anyhow::Result<Symbols> {
         // The grammar needs a line break after the last line, but Go doesn't. One added at the end
         // moves no position.
-        if source.ends_with('\n') {
+        if source.is_empty() || source.ends_with('\n') {
             self.0.parse(source)
         } else {
             self.0.parse(&format!("{source}\n"))
@@ -227,6 +253,7 @@ ignore ./node_modules
 require (
 	"github.com/pkg/errors" "v0.9.1"
 	golang.org/x/mod "v0.21.0"
+	x.org/empty ""
 )
 "#;
 
@@ -236,28 +263,214 @@ require (
                 value("/module", "example.com/app"),
                 value("/require/github.com~1pkg~1errors", "v0.9.1"),
                 value("/require/golang.org~1x~1mod", "v0.21.0"),
+                value("/require/x.org~1empty", ""),
             ]
         );
         Ok(())
     }
 
     #[test]
-    fn quoted_token_with_escape_parse_symbols_makes_the_path_unreadable() -> anyhow::Result<()> {
+    fn raw_string_tokens_parse_symbols_reads_them_without_backticks_or_carriage_returns()
+    -> anyhow::Result<()> {
+        let source = "module `example.com/app`
+
+go `1.27`
+
+toolchain `go1.27.4`
+
+require (
+	`github.com/pkg/errors` `v0.9.1`
+	`a.org/b\\c` `v1.\r0.0`
+)
+";
+
+        assert_eq!(
+            values(&go_mod(source)?, source),
+            vec![
+                value("/module", "example.com/app"),
+                value("/go", "1.27"),
+                value("/toolchain", "go1.27.4"),
+                value("/require/github.com~1pkg~1errors", "v0.9.1"),
+                value(r"/require/a.org~1b\c", "v1.0.0"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn escaped_quoted_tokens_parse_symbols_decodes_go_escapes() -> anyhow::Result<()> {
+        // `\x62a` must decode `\x62` as `b` and keep the trailing `a`, not treat all three hex
+        // digits as one escape.
+        let source = r#"module "example.com/\x61pp"
+
+require "a.org/\x62a" "v1.\x30.0"
+
+require "c.org/\u0064" "\1661.0.0"
+"#;
+
+        assert_eq!(
+            values(&go_mod(source)?, source),
+            vec![
+                value("/module", "example.com/app"),
+                value("/require/a.org~1ba", "v1.0.0"),
+                value("/require/c.org~1d", "v1.0.0"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn escaped_and_plain_require_for_same_path_parse_symbols_reports_ambiguity()
+    -> anyhow::Result<()> {
         let source = r#"module m1
 
-require x.org/y "v1.\x30.0"
-
 require "a.org/\x62" v1.0.0
+require a.org/b v1.1.0
 "#;
-        let reason = r"blockwatch doesn't decode escapes in go.mod; write the token without `\`";
 
         assert_eq!(
-            unresolved(&go_mod(source)?, source, "/require/x.org~1y")?,
-            decode_error(3, 17, reason)
+            unresolved(&go_mod(source)?, source, "/require/a.org~1b")?,
+            "ambiguous symbol, defined at 3:1, 4:1"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_escape_in_quoted_token_parse_symbols_makes_the_path_unreadable() -> anyhow::Result<()>
+    {
+        let source = r#"module "\xff"
+
+require x.org/y "v1.\q.0"
+
+require "a.org/\q" v1.0.0
+
+require x.org/hex "\x3"
+require x.org/sign "\x+1"
+require x.org/uni "\u12"
+"#;
+
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, "/module")?,
+            decode_error(1, 8, "its bytes are not UTF-8 text")
         );
         assert_eq!(
-            unresolved(&go_mod(source)?, source, r"/require/a.org~1\x62")?,
-            decode_error(5, 9, reason)
+            unresolved(&go_mod(source)?, source, "/require/x.org~1y")?,
+            decode_error(3, 17, r"`\q` is not an escape in a Go string")
+        );
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, r"/require/a.org~1\q")?,
+            decode_error(5, 9, r"`\q` is not an escape in a Go string")
+        );
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, "/require/x.org~1hex")?,
+            decode_error(7, 19, r"`\x3` is not an escape in a Go string")
+        );
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, "/require/x.org~1sign")?,
+            decode_error(8, 20, r"`\x+1` is not an escape in a Go string")
+        );
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, "/require/x.org~1uni")?,
+            decode_error(9, 19, r"`\u12` is not an escape in a Go string")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unescaped_inner_quote_parse_symbols_makes_the_path_unreadable() -> anyhow::Result<()> {
+        let source = r#"module "a"b"
+"#;
+
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, "/module")?,
+            decode_error(1, 8, r#"unexpected `"` in a Go string"#)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unquoted_token_with_backslash_parse_symbols_keeps_it_literal() -> anyhow::Result<()> {
+        let source = r"module a.org/b\c
+
+require a.org/b\c v1.0.0
+";
+
+        assert_eq!(
+            values(&go_mod(source)?, source),
+            vec![
+                value("/module", r"a.org/b\c"),
+                value(r"/require/a.org~1b\c", "v1.0.0"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parenthesized_module_directive_parse_symbols_covers_closing_paren() -> anyhow::Result<()> {
+        let source = "module (
+	example.com/app // note
+)
+";
+
+        assert_eq!(
+            symbols(&go_mod(source)?, source),
+            vec![symbol(
+                "/module",
+                "module (
+	example.com/app // note
+)",
+                Some("example.com/app")
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unclosed_parenthesized_module_directive_parse_symbols_makes_module_unreadable()
+    -> anyhow::Result<()> {
+        let source = "module (
+	example.com/app
+";
+
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, "/module")?,
+            syntax_error(3, 1, "module")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parenthesized_module_directive_with_extra_token_parse_symbols_makes_module_unreadable()
+    -> anyhow::Result<()> {
+        let source = "module (
+	example.com/app
+	extra
+)
+";
+
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, "/module")?,
+            syntax_error(3, 2, "module")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn syntax_error_near_backtick_path_parse_symbols_makes_the_path_unreadable()
+    -> anyhow::Result<()> {
+        // Starts with a digit inside a skipped error span, so only backticks in `NAME_QUOTES`
+        // find it as a skipped name.
+        let source = "module m1
+
+require (
+	x.org/a
+	`9fans.net/go` v1.0.0
+)
+";
+
+        assert_eq!(
+            unresolved(&go_mod(source)?, source, "/require/9fans.net~1go")?,
+            syntax_error(5, 2, "9fans.net/go")
         );
         Ok(())
     }
@@ -401,9 +614,44 @@ exclude github.com/bad/dependency v0.0.0
         let mut comments_parser = comments_parser();
 
         let blocks: Vec<Comment> = comments_parser
-            .parse("module example.com/m\n\n/* note */\ngo 1.21\n")
+            .parse(
+                "module example.com/m
+
+/* note */
+go 1.21
+",
+            )
             .collect();
 
         assert_eq!(blocks, Vec::new());
+    }
+
+    #[test]
+    fn comment_on_last_line_without_line_break_parse_comments_returns_it() {
+        let mut comments_parser = comments_parser();
+
+        let blocks: Vec<Comment> = comments_parser
+            .parse(
+                "// start
+module example.com/m
+// end",
+            )
+            .collect();
+
+        assert_eq!(
+            blocks,
+            vec![
+                Comment {
+                    position_range: Position::new(1, 1)..Position::new(1, 9),
+                    source_range: 0..8,
+                    comment_text: "   start".to_string(),
+                },
+                Comment {
+                    position_range: Position::new(3, 1)..Position::new(3, 7),
+                    source_range: 30..36,
+                    comment_text: "   end".to_string(),
+                },
+            ]
+        );
     }
 }

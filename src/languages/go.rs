@@ -1,8 +1,9 @@
 use crate::languages;
 use crate::languages::code_symbols::{self, CodeLanguage, CodeSymbolsParser, Definition};
 use crate::languages::{CommentsParser, LanguageParser, LanguageParserImpl, node_text};
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
 use std::ops::Range;
+use std::str::Chars;
 use tree_sitter::Node;
 
 /// Returns a [`LanguageParser`] for Go source files, with their symbols.
@@ -13,7 +14,7 @@ pub(super) fn parser() -> impl LanguageParser {
 
 /// Returns a [`LanguageParser`] for `go.sum`, `go.work` and `go.work.sum`. They have Go's
 /// comments, but not its declarations, so they have no symbols.
-pub(super) fn module_files_parser() -> impl LanguageParser {
+pub(super) fn sum_and_work_parser() -> impl LanguageParser {
     LanguageParserImpl::new(comments_parser())
 }
 
@@ -46,14 +47,9 @@ impl CodeLanguage for Go {
     fn decode_string(&self, node: &Node, source: &str) -> anyhow::Result<Option<String>> {
         match node.kind() {
             "interpreted_string_literal" => {
-                code_symbols::decode_bytes(node, source, push_escape).map(Some)
+                decode_interpreted_string(node_text(node, source)).map(Some)
             }
-            "raw_string_literal" => {
-                let content = code_symbols::between_quotes(node_text(node, source), "`")?;
-                // Go drops each carriage return in a raw string, so a file saved with CRLF line
-                // endings gives the same value.
-                Ok(Some(content.replace('\r', "")))
-            }
+            "raw_string_literal" => decode_raw_string(node_text(node, source)).map(Some),
             _ => Ok(None),
         }
     }
@@ -152,20 +148,50 @@ fn function_definition<'tree>(function: Node<'tree>, source: &str) -> Option<Def
     }
 }
 
-/// Adds the bytes that `escape`, such as `\n` or `\x41`, stands for to `bytes`.
+/// Decodes `raw`, a double-quoted Go string literal, following Go's escape rules.
 ///
 /// # Errors
-/// Returns an error if `escape` is not one Go has, or stands for no character.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a digit that doesn't parse is an escape that Go doesn't have, which the error says"
-)]
-fn push_escape(escape: &str, bytes: &mut Vec<u8>) -> anyhow::Result<()> {
-    let not_an_escape = || anyhow!("`{escape}` is not an escape in a Go string");
-    let body = escape.strip_prefix('\\').ok_or_else(not_an_escape)?;
-    let mut chars = body.chars();
-    let kind = chars.next().ok_or_else(not_an_escape)?;
-    let digits = chars.as_str();
+/// Returns an error if `raw` doesn't start and end with `"`, holds an unescaped `"`, uses an
+/// escape that Go doesn't have, writes a number that stands for no character, or makes bytes that
+/// are not UTF-8 text.
+pub(super) fn decode_interpreted_string(raw: &str) -> anyhow::Result<String> {
+    let content = code_symbols::between_quotes(raw, "\"")?;
+    // Two escapes can make one character together: `\xc3\xa9` is `é`. So the text is built as
+    // bytes.
+    let mut bytes = Vec::with_capacity(content.len());
+    let mut chars = content.chars();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' => push_escape(&mut chars, &mut bytes)?,
+            '"' => bail!("unexpected `\"` in a Go string"),
+            _ => bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the cause gives an index into the decoded bytes, which doesn't point into the source"
+    )]
+    String::from_utf8(bytes).map_err(|_| anyhow!("its bytes are not UTF-8 text"))
+}
+
+/// Decodes `raw`, a backtick-quoted Go raw string literal, dropping carriage returns as Go does.
+///
+/// # Errors
+/// Returns an error if `raw` doesn't start and end with `` ` ``.
+pub(super) fn decode_raw_string(raw: &str) -> anyhow::Result<String> {
+    let content = code_symbols::between_quotes(raw, "`")?;
+    // Go drops each carriage return in a raw string, so a file saved with CRLF line endings gives
+    // the same value.
+    Ok(content.replace('\r', ""))
+}
+
+/// Reads one Go escape after its backslash from `chars` and adds its bytes to `bytes`.
+///
+/// # Errors
+/// Returns an error if `chars` ends after the backslash, the escape is not one Go has, or a
+/// `\u`/`\U` escape stands for no character.
+fn push_escape(chars: &mut Chars<'_>, bytes: &mut Vec<u8>) -> anyhow::Result<()> {
+    let kind = code_symbols::escaped_character(chars)?;
     let byte = match kind {
         'a' => 0x07,
         'b' => 0x08,
@@ -176,19 +202,63 @@ fn push_escape(escape: &str, bytes: &mut Vec<u8>) -> anyhow::Result<()> {
         'v' => 0x0b,
         '\\' => b'\\',
         '"' => b'"',
-        // Go needs all three digits: `\07` doesn't compile, though the grammar reads it as an
-        // escape.
-        '0'..='7' if body.len() == 3 => u8::from_str_radix(body, 8).map_err(|_| not_an_escape())?,
-        'x' => u8::from_str_radix(digits, 16).map_err(|_| not_an_escape())?,
+        '0'..='7' => octal_byte(kind, chars)?,
+        'x' => {
+            let digits = take_hex_digits(chars, 'x', 2)?;
+            u8::from_str_radix(&digits, 16).expect("two ASCII hex digits fit in u8")
+        }
         'u' | 'U' => {
-            let character = code_symbols::char_from_digits(escape, digits, 16)?;
+            let character = unicode_escape(kind, chars)?;
             bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
             return Ok(());
         }
-        _ => return Err(not_an_escape()),
+        _ => bail!("`\\{kind}` is not an escape in a Go string"),
     };
     bytes.push(byte);
     Ok(())
+}
+
+/// Reads a 3-digit octal byte escape whose first digit is `first`, taking two more characters
+/// from `chars`.
+///
+/// # Errors
+/// Returns an error if fewer than three digits remain, any digit is not octal, or the value
+/// exceeds `255`.
+fn octal_byte(first: char, chars: &mut Chars<'_>) -> anyhow::Result<u8> {
+    let rest: String = chars.by_ref().take(2).collect();
+    let digits = format!("{first}{rest}");
+    if digits.len() != 3 {
+        bail!("`\\{digits}` is not an escape in a Go string");
+    }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a non-octal digit or an octal above 377 is not a Go escape"
+    )]
+    u8::from_str_radix(&digits, 8)
+        .map_err(|_| anyhow!("`\\{digits}` is not an escape in a Go string"))
+}
+
+/// Reads a `\u` (4-digit) or `\U` (8-digit) Unicode escape from `chars`.
+///
+/// # Errors
+/// Returns an error if the digits are missing or not hex, or if the code point stands for no
+/// character.
+fn unicode_escape(kind: char, chars: &mut Chars<'_>) -> anyhow::Result<char> {
+    let count = if kind == 'u' { 4 } else { 8 };
+    let digits = take_hex_digits(chars, kind, count)?;
+    code_symbols::char_from_digits(&format!("\\{kind}{digits}"), &digits, 16)
+}
+
+/// Takes `count` ASCII hex digits from `chars` for a `\x`, `\u`, or `\U` escape of `kind`.
+///
+/// # Errors
+/// Returns an error if fewer than `count` characters remain or any is not an ASCII hex digit.
+fn take_hex_digits(chars: &mut Chars<'_>, kind: char, count: usize) -> anyhow::Result<String> {
+    let digits: String = chars.by_ref().take(count).collect();
+    if digits.len() != count || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        bail!("`\\{kind}{digits}` is not an escape in a Go string");
+    }
+    Ok(digits)
 }
 
 fn comments_parser() -> impl CommentsParser {
@@ -316,6 +386,8 @@ var NotText = "\xff"
 var NoEscape = "\'"
 var Surrogate = "\ud800"
 var ShortOctal = "\07"
+var BadOctal = "\078"
+var BigOctal = "\400"
 var Fine = "ok"
 "#;
 
@@ -338,6 +410,14 @@ var Fine = "ok"
         assert_eq!(
             unresolved(&go(source)?, source, "/ShortOctal")?,
             decode_error(6, 18, r"`\07` is not an escape in a Go string")
+        );
+        assert_eq!(
+            unresolved(&go(source)?, source, "/BadOctal")?,
+            decode_error(7, 16, r"`\078` is not an escape in a Go string")
+        );
+        assert_eq!(
+            unresolved(&go(source)?, source, "/BigOctal")?,
+            decode_error(8, 16, r"`\400` is not an escape in a Go string")
         );
         Ok(())
     }

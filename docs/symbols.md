@@ -543,15 +543,17 @@ require (
 - **In a `require ( ... )` group, a module covers only its own line.** Outside a group, it covers the whole line,
   `require` included.
 - **A comment is not part of a symbol.** Adding or removing `// indirect` doesn't touch the module's line.
-- **A quoted token loses its quotes:** `"v0.9.1"` is `v0.9.1`. A path to a quoted token with a `\` in it stops the run.
+- **Quoted tokens follow Go's string rules.** `"v0.9.1"` and `` `v0.9.1` `` are `v0.9.1`, `"..."` decodes Go's escapes,
+  and a raw string loses its carriage returns. An invalid escape or a string whose bytes are not UTF-8 text stops the
+  run.
 - **A module required twice is a violation,** because blockwatch can't tell which line you mean.
 - **A syntax error stops the run for the paths near it.**
 - **Only `//` starts a comment,** as in Go. A block tag inside `/* */` is not found.
 
 <!-- </block> -->
 
-- **Known limits.** blockwatch reads `go.mod` with the `tree-sitter-gomod-orchard` grammar. It reports a token of one
-  character, such as `m` in `module m`, as a syntax error, though Go reads it.
+- **Known limits.** blockwatch reads `go.mod` with the `tree-sitter-gomod-orchard` grammar. It reports an unquoted
+  token of one character, such as `m` in `module m`, as a syntax error, though Go reads it.
 
 ## C and C++
 
