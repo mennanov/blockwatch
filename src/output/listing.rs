@@ -8,7 +8,9 @@ use crate::validators::{ValidationContext, Validator};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-// <block name="block-listing" affects="docs/cli.md#/CLI Reference/The list Command/Output Example">
+/* <block name="block-listing"
+affects="docs/cli.md#/CLI Reference/The list Command/Output Example"
+keep-sorted keep-sorted-pattern="^(?:pub\([^)]+\)\s+)?(?P<value>[a-z_]+):"> */
 /// A block, as it is written in JSON.
 ///
 /// serde writes the keys in the order the fields are declared, and the output keeps its keys

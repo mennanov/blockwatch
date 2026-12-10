@@ -271,6 +271,7 @@ of each, such as `Gemfile` for Ruby. It also says how variants such as `Dockerfi
 `config.toml.example`.
 
 <!-- <block name="supported-grammar" keep-sorted="asc" keep-sorted-pattern="^- (?P<value>.+)" affects=":pitch"
+     same-as-pattern="^- (?P<value>[^(]+?)(?: \(|$)"
      check-lua="scripts/check_language_count.lua" check-lua-pattern="(?m)^- (?P<value>.+)"> -->
 
 - Bash (with Zsh)
