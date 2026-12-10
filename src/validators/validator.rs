@@ -28,7 +28,7 @@ pub(crate) enum Validator {
     /* <block name="validator-registry"
     same-as="README.md:available-validators, docs/validators/README.md:validators-index, src/skill.md:where-blocks-add-value"
     same-as-format="identifier"
-    same-as-pattern='^\s*(?P<value>[A-Za-z]+),'> */
+    same-as-pattern='^(?P<value>[A-Za-z]+),$'> */
     Affects,
     CheckAi,
     CheckLua,

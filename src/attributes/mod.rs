@@ -100,13 +100,13 @@ impl AttributeName {
 }
 
 /* <block name="attribute-names" same-as="src/skill.md:validator-reference"
-same-as-format="identifier" same-as-pattern='^\s*(?P<value>[a-z_]+):'> */
+same-as-format="identifier" same-as-pattern='^(?P<value>[a-z_]+):'> */
 /// The attributes of a block. Only `affects` and `same-as` can hold a list.
 #[derive(Debug, Clone, Default)]
 // On one line, so that the pattern of this block does not read `clippy` as a field.
 #[expect(clippy::option_option, reason = "empty `keep-unique` is `Some(None)`")]
 pub(crate) struct Attributes {
-    // <block keep-sorted keep-sorted-pattern="^\s*(?P<value>[a-z_]+):">
+    // <block keep-sorted keep-sorted-pattern="^(?P<value>[a-z_]+):">
     affects: Option<Vec<TargetReference>>,
     check_ai: Option<String>,
     check_ai_pattern: Option<Regex>,

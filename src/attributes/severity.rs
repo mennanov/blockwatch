@@ -13,7 +13,7 @@ use strum_macros::{Display, EnumIter, EnumString};
 #[strum(ascii_case_insensitive, serialize_all = "lowercase")]
 #[repr(u8)]
 /* <block name="block-severity" same-as="docs/validators/README.md:severity-levels"
-same-as-format="identifier" same-as-pattern="^(?P<value>[A-Z][a-z]+) = \d"> */
+same-as-format="identifier" same-as-pattern="^(?P<value>[A-Z][A-Za-z]+) = \d"> */
 pub(crate) enum Severity {
     /// The default. A violation at this level makes the run exit non-zero, failing a hook or CI.
     #[default]

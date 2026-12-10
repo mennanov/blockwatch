@@ -156,7 +156,7 @@ function validate(ctx, content)
 end
 ```
 
-<!-- <block name="lua-safety-modes" same-as-pattern='^\|\s*`(?P<value>[a-z]+)`'> -->
+<!-- <block name="lua-safety-modes" same-as-pattern='^\|\s*`(?P<value>[a-z-]+)`'> -->
 
 ## Safety modes
 

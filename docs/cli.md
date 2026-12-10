@@ -211,7 +211,7 @@ Matching is case-sensitive, and the directories don't count. A file that matches
 These are the endings and names that have a language. `*.json` is an extension: `package.json` is JSON. A name
 without `*`, such as `.babelrc` or `Cargo.lock`, is a whole file name.
 
-<!-- <block name="language-table" same-as="src/languages/file_names.rs:language-names" same-as-mode="set"
+<!-- <block name="language-table" same-as="src/languages/file_names.rs:language-names"
      same-as-pattern="`(?:\*\.)?(?P<value>[^`]+)`"> -->
 
 | Language | Names |
@@ -666,7 +666,7 @@ blockwatch --format sarif 2> blockwatch.sarif
 
 Nothing else about the run changes: the same violations are found, and the exit code is decided the same way.
 
-<!-- <block name="sarif-example" same-as-pattern='v?(?P<value>\d+\.\d+\.\d+)'> -->
+<!-- <block name="sarif-example" same-as-pattern='\d+\.\d+\.\d+'> -->
 
 ```json
 {

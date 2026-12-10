@@ -270,9 +270,9 @@ blockwatch reads blocks in these languages. [Language detection](docs/cli.md#lan
 of each, such as `Gemfile` for Ruby. It also says how variants such as `Dockerfile.ci` are read, and copies such as
 `config.toml.example`.
 
-<!-- <block name="supported-grammar" keep-sorted="asc" keep-sorted-pattern="^- (?P<value>.+)" affects=":pitch"
+<!-- <block name="supported-grammar" keep-sorted="asc" affects=":pitch"
      same-as-pattern="^- (?P<value>[^(]+?)(?: \(|$)"
-     check-lua="scripts/check_language_count.lua" check-lua-pattern="(?m)^- (?P<value>.+)"> -->
+     check-lua="scripts/check_language_count.lua" check-lua-pattern="(?m)^- .+"> -->
 
 - Bash (with Zsh)
 - C#

@@ -34,9 +34,8 @@ const CHECK_LUA_INSTRUCTION_HOOK_INTERVAL: u32 = 1_000;
 /// cannot interrupt (a blocking system call, say).
 const CHECK_LUA_TIMEOUT_BACKSTOP_GRACE: Duration = Duration::from_secs(1);
 
-/* <block name="lua-safety-modes" affects="docs/validators/check-lua.md:lua-safety-modes"
-same-as="docs/validators/check-lua.md:lua-safety-modes" same-as-format="identifier"
-same-as-pattern='^\s*(?P<value>[A-Z][a-z]+),$'> */
+/* <block name="lua-safety-modes" same-as="docs/validators/check-lua.md:lua-safety-modes"
+same-as-format="identifier" same-as-pattern='^(?P<value>[A-Z][A-Za-z]+),$'> */
 /// Which Lua standard libraries a `check-lua` script can use, set by `BLOCKWATCH_LUA_MODE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, EnumIter, Display)]
 #[strum(ascii_case_insensitive, serialize_all = "lowercase")]

@@ -10,7 +10,7 @@ skip-blocks = ['src/validators/check_ai.rs:latest-model']
 target = 'blockwatch.toml#/skip-blocks'
 name = 'skip-blocks-sync'
 same-as = '.github/workflows/trusted-checks.yml#/jobs/blockwatch/steps/~[name=Run blockwatch]/with/only_blocks'
-same-as-pattern = '(?P<value>[\w./-]+\.\w+:[\w-]+)'
+same-as-pattern = '[\w./-]+:[\w.-]+'
 
 # Users copy the version from the docs, and the pre-commit hooks install the PyPI package that setup.py pins. So each
 # copy must be the version being released. `cargo release` rewrites them with the replacements in release.toml.
@@ -92,7 +92,8 @@ same-as-pattern = '(?:actions/attest@|^)(?P<value>v\d+(?:\.\d+)*)\b'
 target = '.pre-commit-config.yaml#/repos/~[repo=https:~1~1github.com~1DavidAnson~1markdownlint-cli2]/rev'
 name = 'markdownlint-version'
 same-as = '.github/workflows/markdownlint.yml#/jobs/markdownlint/steps/~[name=Lint Markdown]/run'
-same-as-pattern = '(?:^v|markdownlint-cli2@)(?P<value>\d+\.\d+\.\d+)'
+same-as-mode = 'single'
+same-as-pattern = '\d+\.\d+\.\d+'
 
 # PyPI wheels must cover the same release targets as cargo-dist.
 [[block]]
@@ -108,27 +109,27 @@ name = 'latest-model'
 check-lua = 'scripts/check_latest_gpt_nano_model.lua'
 
 [[block]]
-target = 'src/validators/check_ai.rs#/DEFAULT_MODEL_NAME'
+target = 'docs/validators/check-ai.md'
+target-pattern = 'BLOCKWATCH_AI_MODEL.*\(default: `(?P<value>[^`]+)`\)'
 name = 'default-model'
-same-as = 'docs/validators/check-ai.md#/check-ai/Configuration'
+same-as = 'src/validators/check_ai.rs#/DEFAULT_MODEL_NAME'
 same-as-mode = 'single'
-same-as-pattern = '(?:^|\(default: `)(?P<value>[a-z0-9.-]+)(?:$|`\))'
 
 # Keep the default Lua timeout constant in sync with the validator docs.
 [[block]]
-target = 'src/validators/check_lua.rs#/DEFAULT_CHECK_LUA_TIMEOUT_SECS'
+target = 'docs/validators/check-lua.md'
+target-pattern = '\| `check-lua-timeout` \|[^|]+\|\s*`(?P<value>\d+)`'
 name = 'default-check-lua-timeout'
-same-as = 'docs/validators/check-lua.md#/check-lua/Syntax'
+same-as = 'src/validators/check_lua.rs#/DEFAULT_CHECK_LUA_TIMEOUT_SECS'
 same-as-mode = 'single'
 same-as-format = 'numeric'
-same-as-pattern = '(?:^|`)(?P<value>\d+)(?:$|`)'
 
 # SECURITY.md shows the public key that signs the release archives, for people who check a download by hand. A new
 # key must reach it.
 [[block]]
 target = 'Cargo.toml#/package/metadata/binstall/signing/pubkey'
 same-as = 'SECURITY.md'
-same-as-pattern = '\b(?P<value>RW[A-Za-z0-9+/]{54})\b'
+same-as-pattern = 'RW[A-Za-z0-9+/]{54}'
 
 # `blockwatch skill` prints src/skill.md, and some projects hold a saved copy of that output. A tag in that file would
 # become a block in every one of those projects. So the skill's rules live in the entries below, and blocks point at
@@ -151,20 +152,20 @@ same-as-pattern = '`(?P<value>[a-z-]+)`'
 # The skill and docs/symbols.md both list the languages whose types have member symbols.
 [[block]]
 target = 'src/skill.md'
-target-pattern = 'are symbols too, under the type.s name, in (?P<value>[^.]+)\.'
+target-pattern = "are symbols too, under the type's name, in (?P<value>[^.]+)\\."
 name = 'skill-languages-with-members'
 same-as = 'docs/symbols.md:languages-with-members'
 same-as-pattern = '[A-Z][\w#]*(?: [A-Z][\w#]*)?'
 
 [[block]]
 target = 'docs/symbols.md'
-target-pattern = 'In (?P<value>Java[^.]+), the members of a type are symbols too'
+target-pattern = 'In (?P<value>[^.]+), the members of a type are symbols too'
 name = 'languages-with-members'
 same-as-pattern = '[A-Z][\w#]*(?: [A-Z][\w#]*)?'
 
 [[block]]
 target = 'docs/symbols.md'
-target-pattern = 'except in (?P<value>Java[^.]+)\.'
+target-pattern = 'except in (?P<value>[^.]+)\.'
 name = 'languages-with-members-note'
 same-as = 'docs/symbols.md:languages-with-members'
 same-as-pattern = 'HCL|(?P<value>[A-Z][\w#]*(?: [A-Z][\w#]*)?)'
@@ -198,18 +199,19 @@ same-as = '.github/workflows/rust.yml#/jobs/oldest-rust/env/RUSTUP_TOOLCHAIN'
 
 # A forgotten `dist generate` after bumping cargo-dist-version leaves the old installer URL in release.yml.
 [[block]]
-target = 'dist-workspace.toml#/dist/cargo-dist-version'
+target = '.github/workflows/release.yml'
+target-pattern = 'cargo-dist/releases/download/v(?P<value>\d+\.\d+\.\d+)/'
 name = 'cargo-dist-version'
-same-as = '.github/workflows/release.yml'
-same-as-pattern = '(?:cargo-dist/releases/download/v|^)(?P<value>\d+\.\d+\.\d+)(?:/|$)'
+same-as = 'dist-workspace.toml#/dist/cargo-dist-version'
+same-as-mode = 'single'
 
 # PyPI Linux wheels must target the same glibc / manylinux baseline as the GitHub release binaries.
 [[block]]
-target = '.github/workflows/pypi.yml#/jobs/wheels/steps/~[name=Build wheel]/with/manylinux'
+target = 'dist-workspace.toml'
+target-pattern = 'quay\.io/pypa/manylinux_(?P<value>\d+_\d+)_'
 name = 'pypi-manylinux'
-same-as = 'dist-workspace.toml#/dist/github-custom-runners/x86_64-unknown-linux-gnu/container/image'
+same-as = '.github/workflows/pypi.yml#/jobs/wheels/steps/~[name=Build wheel]/with/manylinux'
 same-as-mode = 'single'
-same-as-pattern = '(?:^|manylinux_)(?P<value>\d+_\d+)(?:$|_)'
 
 # Every workflow that filters push paths and runs on pull_request must watch the same paths on both.
 [[block]]
@@ -222,9 +224,14 @@ same-as = '#/on/pull_request/paths'
 [[block]]
 target = '.github/workflows/site.yml#/on/push/paths'
 name = 'site-trigger-paths'
-same-as = '.pre-commit-config.yaml#/repos/~[repo=local]/hooks/~[id=site-build]/files'
+same-as = '.pre-commit-config.yaml:site-build-files'
 same-as-format = 'flat'
-same-as-pattern = '\.github/workflows/site\.yml|(?P<value>[A-Za-z][A-Za-z0-9_.\\-]+)(?:/\*\*|/|["$])'
+same-as-pattern = '"\.github/workflows/site\.yml"|"(?P<value>[^/"*]+)'
+
+[[block]]
+target = '.pre-commit-config.yaml#/repos/~[repo=local]/hooks/~[id=site-build]/files'
+name = 'site-build-files'
+same-as-pattern = '(?:\(|[|])(?P<value>[^/|)$]+)'
 
 # Every validator must have a doc page under docs/validators/ (aside from README.md).
 [[block]]
@@ -249,9 +256,9 @@ same-as-pattern = "^'?(?P<value>[a-z-]+)'?: \\{$"
 target = 'site/src/lib/icons.ts#/languageIcons'
 name = 'language-icons'
 keep-sorted = true
-keep-sorted-pattern = "^'?(?P<value>[A-Za-z][A-Za-z0-9#/+ ]*?)'?:"
+keep-sorted-pattern = "^'?(?P<value>[A-Za-z][^':]*)'?:"
 same-as = 'README.md:supported-grammar'
-same-as-pattern = "^'?(?P<value>[A-Za-z][A-Za-z0-9#/+ ]*?)'?:"
+same-as-pattern = "^'?(?P<value>[A-Za-z][^':]*)'?:"
 
 # Every custom color and syntax token defined for dark mode must have a light-mode value too.
 [[block]]
@@ -312,54 +319,73 @@ same-as-pattern = '["`](?P<value>\.[a-z]+)["`]'
 
 # Keep the `same-as-mode` and `same-as-format` keywords in sync with the docs and skill.
 [[block]]
-target = 'src/attributes/same_as.rs#/Mode'
+target = 'src/attributes/same_as.rs'
+target-pattern = '(?s)pub\(crate\) enum Mode \{.*?\n\}'
 name = 'same-as-modes'
 same-as = [
-    'docs/validators/same-as.md#/same-as/Comparison modes',
+    'docs/validators/same-as.md:same-as-modes',
     'src/skill.md:skill-same-as-modes',
 ]
 same-as-format = 'identifier'
-same-as-pattern = '(?:^\|\s*`|^)(?P<value>[A-Za-z]+)(?:`\s*\||,$)'
+same-as-pattern = '^(?P<value>[A-Z][A-Za-z]+),$'
+
+[[block]]
+target = 'docs/validators/same-as.md#/same-as/Comparison modes'
+name = 'same-as-modes'
+same-as-pattern = '^\|\s*`(?:same-as-mode|(?P<value>[a-z-]+))`\s*\|'
 
 [[block]]
 target = 'src/skill.md'
 target-pattern = '\| `same-as-mode`\s*\|\s*(?P<value>[^|]+)'
 name = 'skill-same-as-modes'
-same-as-pattern = '`(?P<value>[a-z]+)`'
+same-as-pattern = '`(?P<value>[a-z-]+)`'
 
 [[block]]
-target = 'src/attributes/same_as.rs#/Format'
+target = 'src/attributes/same_as.rs'
+target-pattern = '(?s)pub\(crate\) enum Format \{.*?\n\}'
 name = 'same-as-formats'
 same-as = [
     'docs/validators/same-as.md:same-as-formats',
     'src/skill.md:skill-same-as-formats',
 ]
 same-as-format = 'identifier'
-same-as-pattern = 'Verbatim,|^(?P<value>[A-Z][a-z]+),$'
+same-as-pattern = 'Verbatim,|^(?P<value>[A-Z][A-Za-z]+),$'
 
 [[block]]
 target = 'docs/validators/same-as.md'
 target-pattern = '\| `same-as-format`\s*\|\s*(?P<value>[^|]+)'
 name = 'same-as-formats'
-same-as-pattern = '`(?P<value>[a-z]+)`'
+same-as-pattern = '`(?P<value>[a-z-]+)`'
 
 [[block]]
 target = 'src/skill.md'
 target-pattern = '\| `same-as-format`\s*\|\s*(?P<value>[^|]+)'
 name = 'skill-same-as-formats'
-same-as-pattern = '`(?P<value>[a-z]+)`'
+same-as-pattern = '`(?P<value>[a-z-]+)`'
 
 # Keep the CLI verbosity levels and subcommands in sync with docs/cli.md.
 [[block]]
-target = 'src/cli/flags.rs#/Verbosity'
+target = 'src/cli/flags.rs'
+target-pattern = '(?s)pub\(crate\) enum Verbosity \{.*?\n\}'
 name = 'cli-verbosity'
-same-as = 'docs/cli.md#/CLI Reference/Run Reports'
+same-as = 'docs/cli.md:cli-verbosity'
 same-as-format = 'identifier'
-same-as-pattern = '(?:^\|\s*`|^)(?P<value>[A-Za-z]+)(?:`(?:\s+\(default\))?\s*\||,$)'
+same-as-pattern = '^(?P<value>[A-Z][A-Za-z]+),$'
 
 [[block]]
-target = 'src/cli/flags.rs#/Subcommand'
+target = 'docs/cli.md#/CLI Reference/Run Reports'
+name = 'cli-verbosity'
+same-as-pattern = '^\|\s*`(?P<value>[a-z-]+)`(?:\s+\(default\))?\s*\|'
+
+[[block]]
+target = 'src/cli/flags.rs'
+target-pattern = '(?s)pub\(crate\) enum Subcommand \{.*?\n\}'
 name = 'cli-subcommands'
-same-as = 'docs/cli.md'
+same-as = 'docs/cli.md:cli-subcommands'
 same-as-format = 'identifier'
-same-as-pattern = '(?:^## The `|^)(?P<value>[A-Za-z]+)(?:` Command$| \{$|,$)'
+same-as-pattern = '^(?P<value>[A-Z][A-Za-z]+)(?: \{$|,$)'
+
+[[block]]
+target = 'docs/cli.md'
+name = 'cli-subcommands'
+same-as-pattern = '^## The `(?P<value>[a-z-]+)` Command$'
