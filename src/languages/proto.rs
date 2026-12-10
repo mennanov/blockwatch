@@ -197,7 +197,7 @@ service Orders {
 }
 "#;
 
-        // <block affects="docs/symbols.md:proto-paths">
+        // <block affects="docs/symbols.md#/Symbols/Protocol Buffers">
         assert_eq!(
             symbols(&proto(source)?, source),
             vec![

@@ -44,11 +44,11 @@ function validate(ctx, content)
         return dep_err
     end
 
-    -- The block's `check-lua-pattern` selects the model name, so `content` is an array of matches.
-    local configured_model = content[1]
-    if not configured_model then
-        return "check-lua-pattern matched no model name in the block"
+    -- The virtual block wraps the `DEFAULT_MODEL_NAME` string symbol directly, so `content` is the model name.
+    if content == "" then
+        return "the block holds no model name"
     end
+    local configured_model = content
 
     local latest_model, fetch_err = fetch_latest_nano_model()
     if fetch_err then

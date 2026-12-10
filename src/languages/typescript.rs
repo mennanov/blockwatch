@@ -665,7 +665,7 @@ export { MODE as ALIAS };
 export * from "./other";
 "#;
 
-        // <block affects="docs/symbols.md:typescript-paths">
+        // <block affects="docs/symbols.md#/Symbols/TypeScript and JavaScript">
         assert_eq!(
             symbols(&typescript(source)?, source),
             vec![

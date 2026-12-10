@@ -115,7 +115,7 @@ You can put project-wide settings (--ignore, -E, --enable, --disable, --only-blo
     // </block>
 )]
 pub(crate) struct Args {
-    /* <block name="cli-flags" affects="docs/cli.md:cli-docs"
+    /* <block name="cli-flags" affects="docs/cli.md:cli-docs" same-as="docs/cli.md:cli-docs"
     same-as-pattern='long = "(?P<value>[a-z-]+)"'> */
     /// Read a unified diff from stdin to mark which blocks it changed.
     ///

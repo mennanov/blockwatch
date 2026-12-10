@@ -215,7 +215,7 @@ lazy_static! {
 }
 "#;
 
-        // <block affects="docs/symbols.md:rust-paths">
+        // <block affects="docs/symbols.md#/Symbols/Rust">
         assert_eq!(
             symbols(&rust(source)?, source),
             vec![

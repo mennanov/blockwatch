@@ -453,7 +453,7 @@ actor Counter {
 }
 "#;
 
-        // <block affects="docs/symbols.md:swift-paths">
+        // <block affects="docs/symbols.md#/Symbols/Swift">
         assert_eq!(
             symbols(&swift(source)?, source),
             vec![

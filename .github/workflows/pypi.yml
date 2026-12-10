@@ -18,7 +18,6 @@ jobs:
     strategy:
       matrix:
         # A platform without a wheel gets the sdist, which needs Rust to build.
-        # <block same-as="dist-workspace.toml#/dist/targets" same-as-pattern="\w+-(?:apple|unknown|pc)-[\w-]+">
         include:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -30,7 +29,6 @@ jobs:
             target: x86_64-apple-darwin
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
-        # </block>
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7.0.1

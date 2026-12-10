@@ -562,7 +562,7 @@ extension type Id(int value) {
 ";
         let invoice = text_of(source, "@immutable\nclass", "\n}")?;
 
-        // <block affects="docs/symbols.md:dart-paths">
+        // <block affects="docs/symbols.md#/Symbols/Dart">
         assert_eq!(
             symbols(&dart(source)?, source),
             vec![

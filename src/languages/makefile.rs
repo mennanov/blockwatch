@@ -289,7 +289,7 @@ inline: ; echo hi
 .RECIPEPREFIX = >
 ";
 
-        // <block affects="docs/symbols.md:makefile-paths">
+        // <block affects="docs/symbols.md#/Symbols/Makefile">
         assert_eq!(
             symbols(&makefile(source)?, source),
             vec![

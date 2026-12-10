@@ -615,7 +615,7 @@ export = 2
 export export=3
 "#;
 
-        // <block affects="docs/symbols.md:dotenv-paths">
+        // <block affects="docs/symbols.md#/Symbols/Dotenv">
         assert_eq!(
             symbols(&dotenv(source)?, source),
             vec![

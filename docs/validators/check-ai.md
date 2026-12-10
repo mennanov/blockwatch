@@ -41,16 +41,10 @@ A pattern that matches nothing is reported as a violation.
 
 ## Configuration
 
-[//]: # (<block name="check-ai-env-vars" same-as-pattern="BLOCKWATCH_AI_[A-Z_]+">)
-
 - `BLOCKWATCH_AI_API_KEY`: API Key.
-- `BLOCKWATCH_AI_MODEL`: Model name
-  (default: <!-- <block name="default-model" same-as="src/validators/check_ai.rs:latest-model"
-  same-as-pattern="[^`]+"> -->`gpt-5.4-nano`<!-- </block> -->).
+- `BLOCKWATCH_AI_MODEL`: Model name (default: `gpt-5.4-nano`).
 - `BLOCKWATCH_AI_API_URL`: Custom OpenAI compatible API base URL (optional, default:
   `https://api.openai.com/v1`).
-
-[//]: # (</block>)
 
 Any OpenAI-compatible endpoint works. The URL is a **base**, not a full endpoint — `/chat/completions`
 is appended to it — so point it at the part of the path the provider shares across routes (`https://host/v1`, not

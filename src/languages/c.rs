@@ -600,7 +600,7 @@ int cond = 1;
 #endif
 "#;
 
-        // <block affects="docs/symbols.md:c-paths">
+        // <block affects="docs/symbols.md#/Symbols/C and C++">
         assert_eq!(
             symbols(&c(source)?, source),
             vec![

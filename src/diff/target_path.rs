@@ -15,7 +15,7 @@ const DEV_NULL: &str = "/dev/null";
 /// The one-component prefixes Git puts ahead of a diff path: `a/` and `b/` by default, and the
 /// four `diff.mnemonicPrefix` spellings. Any other prefix, or none, is rejected — see
 /// [`target_path`].
-// <block same-as="docs/cli.md:diff-input" same-as-pattern='"(?P<value>[a-z]/)"'>
+// <block same-as="docs/cli.md#/CLI Reference/Run Modes/Supported Diff Input" same-as-pattern='["`](?P<value>[a-z]/)["`]'>
 const DIFF_PATH_PREFIXES: [&str; 6] = ["a/", "b/", "i/", "w/", "c/", "o/"];
 // </block>
 

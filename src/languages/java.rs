@@ -342,7 +342,7 @@ record Pair<A, B>(A first, B second) {}
 ";
         let config = text_of(source, "@Deprecated", "\n}")?;
 
-        // <block affects="docs/symbols.md:java-paths">
+        // <block affects="docs/symbols.md#/Symbols/Java">
         assert_eq!(
             symbols(&java(source)?, source),
             vec![

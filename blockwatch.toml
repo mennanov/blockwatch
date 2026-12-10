@@ -8,7 +8,8 @@ skip-blocks = ['src/validators/check_ai.rs:latest-model']
 # A block listed in `skip-blocks` is checked only by the scheduled run, so that run must list it too.
 [[block]]
 target = 'blockwatch.toml#/skip-blocks'
-same-as = '.github/workflows/trusted-checks.yml#/jobs/blockwatch/steps/0/with/only_blocks'
+name = 'skip-blocks-sync'
+same-as = '.github/workflows/trusted-checks.yml#/jobs/blockwatch/steps/~[name=Run blockwatch]/with/only_blocks'
 same-as-pattern = '(?P<value>[\w./-]+\.\w+:[\w-]+)'
 
 # Users copy the version from the docs, and the pre-commit hooks install the PyPI package that setup.py pins. So each
@@ -16,11 +17,13 @@ same-as-pattern = '(?P<value>[\w./-]+\.\w+:[\w-]+)'
 # The SARIF example also holds the version of the SARIF format, so the version only has to be one of its values.
 [[block]]
 target = 'Cargo.toml#/package/version'
-same-as = '''README.md:pre-commit-rev,
-    docs/ci.md:pre-commit-rev,
-    docs/ci.md:commit-msg-rev,
-    docs/cli.md:sarif-example,
-    setup.py:blockwatch-cli-version'''
+same-as = [
+    'README.md:pre-commit-rev',
+    'docs/ci.md:pre-commit-rev',
+    'docs/ci.md:commit-msg-rev',
+    'docs/cli.md:sarif-example',
+    'setup.py:blockwatch-cli-version',
+]
 same-as-mode = 'subset'
 
 # The pattern skips the lines that are not a dependency, such as a comment or the items of a `features` list.
@@ -34,9 +37,11 @@ keep-sorted-pattern = '^(?P<value>[\w-]+) = '
 [[block]]
 target = 'README.md'
 target-pattern = 'mennanov/blockwatch-action@(?P<value>v\d+)'
-same-as = '''docs/ci.md,
-    site/src/pages/index.astro,
-    src/skill.md'''
+same-as = [
+    'docs/ci.md',
+    'site/src/pages/index.astro',
+    'src/skill.md',
+]
 # The pattern reads both the target's value, `v1`, and each `mennanov/blockwatch-action@v1` in the other files.
 same-as-pattern = '(?:mennanov/blockwatch-action@|^)(?P<value>v\d+)\b'
 
@@ -47,27 +52,71 @@ same-as-pattern = '(?:mennanov/blockwatch-action@|^)(?P<value>v\d+)\b'
 # lockfile. Either one fails here.
 [[block]]
 target = 'dist-workspace.toml#/dist/github-action-commits/actions~1checkout'
-same-as = '''.github/workflows/actions.lock,
-    .github/workflows/release.yml'''
+same-as = [
+    '.github/workflows/actions.lock',
+    '.github/workflows/release.yml',
+]
 same-as-pattern = '(?:actions/checkout@|^)(?P<value>v\d+(?:\.\d+)*)\b'
 
 [[block]]
 target = 'dist-workspace.toml#/dist/github-action-commits/actions~1upload-artifact'
-same-as = '''.github/workflows/actions.lock,
-    .github/workflows/release.yml'''
+same-as = [
+    '.github/workflows/actions.lock',
+    '.github/workflows/release.yml',
+]
 same-as-pattern = '(?:actions/upload-artifact@|^)(?P<value>v\d+(?:\.\d+)*)\b'
 
 [[block]]
 target = 'dist-workspace.toml#/dist/github-action-commits/actions~1download-artifact'
-same-as = '''.github/workflows/actions.lock,
-    .github/workflows/release.yml'''
+same-as = [
+    '.github/workflows/actions.lock',
+    '.github/workflows/release.yml',
+]
 same-as-pattern = '(?:actions/download-artifact@|^)(?P<value>v\d+(?:\.\d+)*)\b'
 
 [[block]]
 target = 'dist-workspace.toml#/dist/github-action-commits/actions~1attest'
-same-as = '''.github/workflows/actions.lock,
-    .github/workflows/release.yml'''
+same-as = [
+    '.github/workflows/actions.lock',
+    '.github/workflows/release.yml',
+]
 same-as-pattern = '(?:actions/attest@|^)(?P<value>v\d+(?:\.\d+)*)\b'
+
+# Pre-commit and CI run the same version of markdownlint-cli2.
+[[block]]
+target = '.pre-commit-config.yaml#/repos/~[repo=https:~1~1github.com~1DavidAnson~1markdownlint-cli2]/rev'
+name = 'markdownlint-version'
+same-as = '.github/workflows/markdownlint.yml#/jobs/markdownlint/steps/~[name=Lint Markdown]/run'
+same-as-pattern = '(?:^v|markdownlint-cli2@)(?P<value>\d+\.\d+\.\d+)'
+
+# PyPI wheels must cover the same release targets as cargo-dist.
+[[block]]
+target = '.github/workflows/pypi.yml#/jobs/wheels/strategy/matrix/include'
+name = 'pypi-targets'
+same-as = 'dist-workspace.toml#/dist/targets'
+same-as-pattern = '\w+-(?:apple|unknown|pc)-[\w-]+'
+
+# Keep the default AI model checked against OpenAI's latest nano model (scheduled only) and in sync with the docs.
+[[block]]
+target = 'src/validators/check_ai.rs#/DEFAULT_MODEL_NAME'
+name = 'latest-model'
+check-lua = 'scripts/check_latest_gpt_nano_model.lua'
+
+[[block]]
+target = 'src/validators/check_ai.rs#/DEFAULT_MODEL_NAME'
+name = 'default-model'
+same-as = 'docs/validators/check-ai.md#/check-ai/Configuration'
+same-as-mode = 'single'
+same-as-pattern = '(?:^|\(default: `)(?P<value>[a-z0-9.-]+)(?:$|`\))'
+
+# Keep the default Lua timeout constant in sync with the validator docs.
+[[block]]
+target = 'src/validators/check_lua.rs#/DEFAULT_CHECK_LUA_TIMEOUT_SECS'
+name = 'default-check-lua-timeout'
+same-as = 'docs/validators/check-lua.md#/check-lua/Syntax'
+same-as-mode = 'single'
+same-as-format = 'numeric'
+same-as-pattern = '(?:^|`)(?P<value>\d+)(?:$|`)'
 
 # SECURITY.md shows the public key that signs the release archives, for people who check a download by hand. A new
 # key must reach it.
@@ -118,8 +167,6 @@ same-as-pattern = 'HCL|(?P<value>[A-Z][\w#]*(?: [A-Z][\w#]*)?)'
 [[block]]
 target = 'src/skill.md#/blockwatch/Where blocks add value'
 name = 'where-blocks-add-value'
-same-as = 'src/validators/validator.rs:validator-registry'
-same-as-format = 'identifier'
 same-as-pattern = '^\|\s*[^|]+\|\s*`(?P<value>[a-z-]+)`\s*\|'
 
 [[block]]

@@ -444,7 +444,7 @@ mod symbols_tests {
 </project>
 "#;
 
-        // <block affects="docs/symbols.md:xml-paths">
+        // <block affects="docs/symbols.md#/Symbols/XML">
         assert_eq!(
             symbols(&xml(source)?, source),
             vec![

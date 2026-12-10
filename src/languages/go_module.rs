@@ -218,7 +218,7 @@ tool golang.org/x/tools/cmd/stringer
 ignore ./node_modules
 ";
 
-        // <block affects="docs/symbols.md:go-module-paths">
+        // <block affects="docs/symbols.md#/Symbols/Go modules">
         assert_eq!(
             symbols(&go_mod(source)?, source),
             vec![

@@ -379,7 +379,7 @@ fn process_violations(
 fn repository_root_path(current_path: &Path) -> anyhow::Result<PathBuf> {
     current_path
         .ancestors()
-        /* <block same-as="src/fs/mod.rs:vcs-metadata-directories" same-as-mode="subset"
+        /* <block same-as="src/fs/mod.rs#/VCS_METADATA_DIRECTORY_NAMES" same-as-mode="subset"
         same-as-pattern='"(?P<value>\.[a-z]+)"'> */
         .find(|path| path.join(".git").exists() || path.join(".hg").exists())
         // </block>

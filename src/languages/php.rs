@@ -628,7 +628,7 @@ enum Suit
 }
 "#;
 
-        // <block affects="docs/symbols.md:php-paths">
+        // <block affects="docs/symbols.md#/Symbols/PHP">
         assert_eq!(
             symbols(&php(source)?, source),
             vec![

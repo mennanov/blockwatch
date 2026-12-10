@@ -157,7 +157,7 @@ impl<L: CodeLanguage> SymbolsParser for CodeSymbolsParser<L> {
 /// keeps its symbol, and so does a clean definition whose name a skipped span holds.
 ///
 /// `builder` holds the symbols that `definitions` don't give, such as the stages of a Dockerfile.
-// <block name="code-symbol-rules" affects="docs/symbols.md:code-files">
+// <block name="code-symbol-rules" affects="docs/symbols.md#/Symbols/Code files">
 pub(crate) fn symbols(
     mut builder: SymbolsBuilder,
     tree: &Tree,

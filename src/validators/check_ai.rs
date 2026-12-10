@@ -23,14 +23,10 @@ const DEFAULT_SYSTEM_PROMPT: &str = r"You are a strict validator. You are given 
 - If the BLOCK violates the CONDITION, reply ONLY with a short, meaningful, and actionable error message describing what must be changed.
 - Do not include quotes, labels, or extra text.";
 
-/* <block name="latest-model" check-lua="scripts/check_latest_gpt_nano_model.lua"
-   check-lua-pattern='str = "(?P<value>[^"]+)"' same-as-pattern='str = "(?P<value>[^"]+)"'>
-*/
 const DEFAULT_MODEL_NAME: &str = "gpt-5.4-nano";
-// </block>
 
 /* <block name="check-ai-env-vars"
-   same-as="docs/validators/check-ai.md:check-ai-env-vars" same-as-pattern="BLOCKWATCH_AI_[A-Z_]+">
+   same-as="docs/validators/check-ai.md#/check-ai/Configuration" same-as-pattern="BLOCKWATCH_AI_[A-Z_]+">
 */
 const API_KEY_ENV_VAR_NAME: &str = "BLOCKWATCH_AI_API_KEY";
 const API_URL_ENV_VAR_NAME: &str = "BLOCKWATCH_AI_API_URL";

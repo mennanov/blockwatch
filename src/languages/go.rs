@@ -319,7 +319,7 @@ func init() {}
 func _() {}
 "#;
 
-        // <block affects="docs/symbols.md:go-paths">
+        // <block affects="docs/symbols.md#/Symbols/Go">
         assert_eq!(
             symbols(&go(source)?, source),
             vec![

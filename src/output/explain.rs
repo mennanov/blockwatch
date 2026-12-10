@@ -14,7 +14,7 @@ use strum::IntoEnumIterator;
 /// The fields are declared in alphabetical order, so the keys come out sorted.
 #[derive(Serialize, Debug)]
 pub(crate) struct Explanation<'a> {
-    // <block name="explanation" affects="docs/cli.md:explain-output-example">
+    // <block name="explanation" affects="docs/cli.md#/CLI Reference/The explain Command/Explain Output Example">
     /// The block, as `list` writes it.
     block: BlockListing<'a>,
     /// What each validator saw in the block, by validator.

@@ -245,7 +245,7 @@ mod tests {
             "containers": [{"key": "value"}, ["item"]]
         }"#;
 
-        // <block affects="docs/symbols.md:json-paths">
+        // <block affects="docs/symbols.md#/Symbols/JSON">
         assert_eq!(
             derived_symbols(source)?,
             expected_symbols([

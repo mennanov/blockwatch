@@ -425,7 +425,7 @@ title: <3 # not a comment
         Ok(())
     }
 
-    // <block name="mdx-section-tests" affects="docs/symbols.md:markdown-paths">
+    // <block name="mdx-section-tests" affects="docs/symbols.md#/Symbols/Markdown">
     #[test]
     fn document_with_esm_and_jsx_parse_symbols_returns_its_sections() -> anyhow::Result<()> {
         let source = r"import {Badge} from './badge.js'

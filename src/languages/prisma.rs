@@ -209,7 +209,7 @@ view ActiveItem {
 }
 "#;
 
-        // <block affects="docs/symbols.md:prisma-paths">
+        // <block affects="docs/symbols.md#/Symbols/Prisma">
         assert_eq!(
             symbols(&prisma(source)?, source),
             vec![

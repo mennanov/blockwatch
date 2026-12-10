@@ -107,10 +107,7 @@ variable in a `.env` file, shell script or Makefile, a field in a Protocol Buffe
 Terraform or other HCL file (see [Symbols](docs/symbols.md)). The other validators check a single block on their own:
 the things you'd otherwise have to nitpick in code review.
 
-<!-- <block name="available-validators"
-     same-as="src/validators/validator.rs:validator-registry, docs/validators/README.md:validators-index"
-     same-as-format="identifier"
-     same-as-pattern='^\|\s*\[`(?P<value>[a-z-]+)`\]'> -->
+<!-- <block name="available-validators" same-as-pattern='^\|\s*\[`(?P<value>[a-z-]+)`\]'> -->
 
 | Validator                                         | Description                                                                                  | Attributes                                                                                         |
 |---------------------------------------------------|----------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------|

@@ -445,7 +445,7 @@ match mode:
         MATCHED = 1
 "#;
 
-        // <block affects="docs/symbols.md:python-paths">
+        // <block affects="docs/symbols.md#/Symbols/Python and Starlark">
         assert_eq!(
             symbols(&python(source)?, source),
             vec![

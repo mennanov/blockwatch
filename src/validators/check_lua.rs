@@ -20,11 +20,8 @@ use tokio::task::{JoinSet, spawn_blocking};
 
 const LUA_STDLIB_ENV_VAR: &str = "BLOCKWATCH_LUA_MODE";
 
-/* <block name="default-check-lua-timeout" same-as="docs/validators/check-lua.md:check-lua-syntax"
-same-as-mode="single" same-as-format="numeric" same-as-pattern="= (?P<value>\d+);"> */
 /// The wall-clock budget a `check-lua` script gets when the block does not set `check-lua-timeout`.
 const DEFAULT_CHECK_LUA_TIMEOUT_SECS: u64 = 30;
-// </block>
 
 /// How many Lua VM instructions run between two checks of the timeout deadline. Small enough that a
 /// runaway script is stopped promptly, large enough that the hook stays negligible for scripts that

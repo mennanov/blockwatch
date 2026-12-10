@@ -26,7 +26,7 @@ use strum_macros::{Display, EnumIter, EnumString, IntoStaticStr};
 #[strum(serialize_all = "kebab-case")]
 pub(crate) enum Validator {
     /* <block name="validator-registry"
-    same-as="README.md:available-validators, docs/validators/README.md:validators-index"
+    same-as="README.md:available-validators, docs/validators/README.md:validators-index, src/skill.md:where-blocks-add-value"
     same-as-format="identifier"
     same-as-pattern='^\s*(?P<value>[A-Za-z]+),'> */
     Affects,

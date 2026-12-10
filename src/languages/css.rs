@@ -573,7 +573,7 @@ h1, h2 { margin: 0 }
 @keyframes spin { to { rotate: 1turn; } }
 "#;
 
-        // <block affects="docs/symbols.md:css-paths">
+        // <block affects="docs/symbols.md#/Symbols/CSS">
         assert_eq!(
             symbols(&css(source)?, source),
             vec![

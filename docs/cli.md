@@ -4,8 +4,7 @@ For command-line flag documentation directly in your terminal, run `blockwatch -
 
 ## Quick Options Reference
 
-<!-- <block name="cli-docs" same-as="src/cli/flags.rs:cli-flags"
-     same-as-pattern='git diff --patch|--(?P<value>[a-z-]+)'> -->
+<!-- <block name="cli-docs" same-as-pattern='git diff --patch|--(?P<value>[a-z-]+)'> -->
 
 - **Select Files**: `blockwatch src/main.rs docs "**/*.md"` checks only those files, directories and globs. An
   argument that selects no file to check fails the run.
@@ -144,8 +143,6 @@ much — see [Checking Only Changed Blocks](ci.md#checking-only-changed-blocks).
 
 ### Supported Diff Input
 
-<!-- <block name="diff-input" same-as-pattern="`(?P<value>[a-z]/)`"> -->
-
 Each diff header points at a file, and `blockwatch` resolves that path against the repository:
 
 - **Path prefixes are required.** Git writes each diff path behind a one-component prefix — `a/`
@@ -168,8 +165,6 @@ readings are checked against the working tree and a target where both name a rea
 A diff with a file that does not exist in the repository is an error too — but only for files blockwatch would parse.
 Entries whose name has no [language](#language-detection), such as images, contribute no blocks and are passed over,
 so a diff carrying them alongside source changes still validates normally.
-
-<!-- </block> -->
 
 In each case `blockwatch` stops rather than check the wrong file, reporting the diff target at fault. The messages
 describe the input rather than the command that produced it, since a diff need not come from Git:
@@ -781,8 +776,6 @@ convention: the start is inclusive and the end is exclusive (`[start, end)`).
 
 ### Output Example
 
-[//]: # (<block name="list-output-example">)
-
 ```json
 {
   "src/lib.rs": [
@@ -821,8 +814,6 @@ convention: the start is inclusive and the end is exclusive (`[start, end)`).
   ]
 }
 ```
-
-[//]: # (</block>)
 
 A block with no `name` attribute is reported as `(unnamed)`. `affects` and `same-as` are arrays of strings, and every
 other attribute value is a string. Values appear in normalized form (such as `"asc"` for a bare `keep-sorted`, or
@@ -865,8 +856,6 @@ COLORS = [
 
 `blockwatch explain src/colors.py:colors` prints:
 
-[//]: # (<block name="explain-output-example">)
-
 ```json
 {
   "block": {
@@ -900,8 +889,6 @@ COLORS = [
   "with_diff": false
 }
 ```
-
-[//]: # (</block>)
 
 | Key         | What it holds                                                                                                                                                                                                                                                                          |
 |-------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|

@@ -281,7 +281,7 @@ until true; do UNTIL_NAME=1; done
 for ((i = 0; i < 3; i++)); do C_LOOPED=1; done
 "#;
 
-        // <block affects="docs/symbols.md:shell-paths">
+        // <block affects="docs/symbols.md#/Symbols/Shell">
         assert_eq!(
             symbols(&bash(source)?, source),
             vec![

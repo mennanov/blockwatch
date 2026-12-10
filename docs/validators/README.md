@@ -23,11 +23,7 @@ between two references is fine.
 
 ## Which validator do I want?
 
-<!-- <block name="validators-index"
-     affects="src/skill.md#/blockwatch/Where blocks add value"
-     same-as="src/validators/validator.rs:validator-registry, README.md:available-validators"
-     same-as-format="identifier"
-     same-as-pattern='\[`(?P<value>[a-z-]+)`\]\('> -->
+<!-- <block name="validators-index" same-as-pattern='\[`(?P<value>[a-z-]+)`\]\('> -->
 
 | I want to...                                                  | Use                               |
 |---------------------------------------------------------------|-----------------------------------|

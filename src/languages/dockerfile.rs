@@ -970,7 +970,7 @@ ENV APP_HOME="/srv/app" PATH="${APP_HOME}/bin:${PATH}"
 ENTRYPOINT ["/app"]
 "#;
 
-        // <block affects="docs/symbols.md:dockerfile-paths">
+        // <block affects="docs/symbols.md#/Symbols/Dockerfile">
         assert_eq!(
             symbols(&dockerfile(source)?, source),
             vec![

@@ -863,7 +863,7 @@ multi: this is
 last: end
 "#;
 
-        // <block affects="docs/symbols.md:yaml-paths">
+        // <block affects="docs/symbols.md#/Symbols/YAML">
         assert_eq!(
             derived_symbols(source)?,
             expected_symbols(&[

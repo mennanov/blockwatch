@@ -67,13 +67,11 @@ repos:
   # on what it changes; `markdownlint-cli2` with no arguments lints the whole tree.
   #
   # The GitHub Actions workflow runs the same linter.
-  # <block name="markdownlint-version" same-as=".github/workflows/markdownlint.yml:markdownlint-version" same-as-pattern="rev: v(?P<value>\d+\.\d+\.\d+)">
   - repo: https://github.com/DavidAnson/markdownlint-cli2
     rev: v0.23.2
     hooks:
       - id: markdownlint-cli2
         stages: [ pre-commit ]
-  # </block>
 
   # Version 1.32.0 is the first that accepts a version tag in a workflow when `actions.lock` pins it.
   # Settings are in `.github/zizmor.yml`.

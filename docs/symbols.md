@@ -21,8 +21,7 @@ declares, instead of tags in a comment.
 
 ## Files with symbols
 
-<!-- <block name="languages-with-symbols" same-as="src/languages/parsers.rs:languages-with-symbols"
-     same-as-pattern="^\| (?P<value>[^|]+?) +\|.*\]\(#"> -->
+<!-- <block name="languages-with-symbols" same-as-pattern="^\| (?P<value>[^|]+?) +\|.*\]\(#"> -->
 
 | Language         | Files, for example                                                     | Paths                                                   |
 |------------------|------------------------------------------------------------------------|---------------------------------------------------------|
@@ -147,8 +146,6 @@ wrap, the block has no content.
 
 ## JSON
 
-<!-- <block name="json-paths"> -->
-
 Every key and every array item is a symbol:
 
 ```json
@@ -175,11 +172,7 @@ Every key and every array item is a symbol:
 - **A key written twice is a violation**, because blockwatch can't tell which copy you mean. The message shows where
   each copy is: `ambiguous symbol, defined at 2:3, 5:3`.
 
-<!-- </block> -->
-
 ## TOML
-
-<!-- <block name="toml-paths"> -->
 
 Every key, every table and every array item is a symbol. A path follows the keys, however the file writes them:
 
@@ -203,11 +196,7 @@ top.
   with other tables in between.
 - **A key written twice breaks the file.** TOML does not allow it, so it stops the run.
 
-<!-- </block> -->
-
 ## YAML
-
-<!-- <block name="yaml-paths"> -->
 
 Every key and every list item is a symbol. Block style and flow style give the same paths:
 
@@ -260,11 +249,7 @@ spec:
 | `#/0`                                                | the whole first document |
 | `#/~[kind=Rollout][metadata/name=api]/spec/replicas` | `2`                      |
 
-<!-- </block> -->
-
 ## Markdown
-
-<!-- <block name="markdown-paths"> -->
 
 Every section is a symbol. A section is a heading and everything up to the next heading of the same or a higher level.
 Its path is the text of each heading it is under, then its own:
@@ -302,14 +287,10 @@ Clone the repository.
   braces: `## Red <Badge>new</Badge> {version}` is `#/Red new version`. A heading inside a JSX element doesn't count.
   A file that isn't valid MDX stops the run.
 
-<!-- </block> -->
-
 ## XML
 
 `.xml` files have symbols, and so do the MSBuild files (`.csproj`, `.fsproj`, `.vbproj`, `.vcxproj`, `.props`,
 `.targets`), `.xaml`, `.xsd`, `.xsl` and `.xslt`.
-
-<!-- <block name="xml-paths"> -->
 
 Every element and every attribute is a symbol. A path is each element's name, from the root element down. An attribute
 is `@` and its name, under its element:
@@ -365,13 +346,9 @@ is `@` and its name, under its element:
   parser: a DOCTYPE without white space before its `]`, as in `[<!ENTITY e "x">]`, and a processing instruction with
   data, such as `<?pi x?>`, inside an element.
 
-<!-- </block> -->
-
 ## CSS
 
 `.css` files have symbols.
-
-<!-- <block name="css-paths"> -->
 
 Each rule is a symbol, and so is each at-rule with a block and each declaration in them. A path is the selector or
 at-rule of each rule, from the top down, then a property:
@@ -440,11 +417,7 @@ h1, h2 { margin: 0; }
   `*zoom: 1` stops `#/.btn/zoom`. A declaration outside a rule, or a stray `}`, is skipped with the rule after it.
   Other paths in the file still resolve.
 
-<!-- </block> -->
-
 ## Code files
-
-<!-- <block name="code-files"> -->
 
 In a code file, each top-level name is a symbol: a constant, a variable, a type, a function or a macro. Its path is
 `#/NAME`.
@@ -468,11 +441,7 @@ In HCL, each block, attribute and object key is a symbol: `main.tf#/variable/reg
 - **Members are not symbols yet**, such as a method or a field, except in Java, C#, Kotlin, Swift, Protocol Buffers,
   HCL, PHP, Dart, Prisma, Python, TypeScript and JavaScript.
 
-<!-- </block> -->
-
 ## Go
-
-<!-- <block name="go-paths"> -->
 
 ```go
 const ExprStatusBits = 4
@@ -507,11 +476,7 @@ func Helper() {}
   stays as written. A path to a string whose bytes are not UTF-8 text stops the run.
 - **Methods, `func init` and `_` are not symbols.**
 
-<!-- </block> -->
-
 ## Go modules
-
-<!-- <block name="go-module-paths"> -->
 
 ```go-mod
 module example.com/app
@@ -550,14 +515,10 @@ require (
 - **A syntax error stops the run for the paths near it.**
 - **Only `//` starts a comment,** as in Go. A block tag inside `/* */` is not found.
 
-<!-- </block> -->
-
 - **Known limits.** blockwatch reads `go.mod` with the `tree-sitter-gomod-orchard` grammar. It reports an unquoted
   token of one character, such as `m` in `module m`, as a syntax error, though Go reads it.
 
 ## C and C++
-
-<!-- <block name="c-paths"> -->
 
 ```c
 #define DNS_PORTS_MAX 8
@@ -595,11 +556,7 @@ int helper(void) { return 0; }
   text, with each `\r\n` line end read as `\n`. `L`, `u` and `U` strings and character literals stay as written.
 - **Namespaces, class members and names such as `Foo::bar` are not symbols yet.**
 
-<!-- </block> -->
-
 ## Python and Starlark
-
-<!-- <block name="python-paths"> -->
 
 ```python
 PYTHON_VERSION = "3.12"
@@ -670,11 +627,7 @@ def load(path):
 - **A syntax error stops the run for the member or dict entry that holds it, and for each class or dict around it.**
   The other members and entries still resolve.
 
-<!-- </block> -->
-
 ## Rust
-
-<!-- <block name="rust-paths"> -->
 
 ```rust
 pub(crate) const MAX_MESSAGE_SIZE: usize = 20 * 1024 * 1024;
@@ -711,11 +664,7 @@ fn run() {}
 - **Strings follow Rust's escapes.** `"\u{e9}"` is `é`. A backslash at the end of a line also skips the spaces that
   start the next line. A raw string is its text. Byte strings, C strings and characters stay as written.
 
-<!-- </block> -->
-
 ## TypeScript and JavaScript
-
-<!-- <block name="typescript-paths"> -->
 
 ```ts
 export const MAX_RETRIES = 5;
@@ -801,11 +750,7 @@ function normalize(text: string): string {
 - **A syntax error stops the run for the member or property that holds it, and for each type, namespace or object
   around it.** The other members and properties still resolve.
 
-<!-- </block> -->
-
 ## Java
-
-<!-- <block name="java-paths"> -->
 
 ```java
 public class Config {
@@ -853,11 +798,7 @@ public class Config {
 - **A syntax error stops the run for the member that holds it, and for each type around that member.** The other
   members still resolve.
 
-<!-- </block> -->
-
 ## C\#
-
-<!-- <block name="c-sharp-paths"> -->
 
 ```csharp
 namespace Acme.Billing;
@@ -915,11 +856,7 @@ public class Config
 - **A syntax error stops the run for the member that holds it, and for each type around that member.** The other
   members still resolve.
 
-<!-- </block> -->
-
 ## Kotlin
-
-<!-- <block name="kotlin-paths"> -->
 
 ```kotlin
 const val MAX_RETRIES = 20 * 1024
@@ -976,11 +913,7 @@ data class Config(val timeout: Int = 30, val name: String) {
   members still resolve. The parser doesn't read some newer syntax, such as context parameters and `$$"..."` strings.
   It also fails on a class body on one line with a property in it, such as `class A { val x = 1 }`.
 
-<!-- </block> -->
-
 ## Swift
-
-<!-- <block name="swift-paths"> -->
 
 ```swift
 public let maxRetries = 20 * 1024
@@ -1042,11 +975,7 @@ extension Config {
   the type readable. The parser fails on an empty tuple passed to a function, as in `f(())`, so a function with one in
   its body stops the run too.
 
-<!-- </block> -->
-
 ## Protocol Buffers
-
-<!-- <block name="proto-paths"> -->
 
 ```protobuf
 syntax = "proto3";
@@ -1101,13 +1030,9 @@ service Items {
 - **A syntax error stops the run for the definition that holds it, and for each message around it.** The other
   definitions still resolve.
 
-<!-- </block> -->
-
 ## HCL
 
 Terraform, OpenTofu, Terragrunt, Nomad and Packer files are HCL.
-
-<!-- <block name="hcl-paths"> -->
 
 ```hcl
 terraform {
@@ -1171,11 +1096,7 @@ resource "aws_instance" "web" {
 - **A syntax error stops the run for the definition that holds it, and for each block around it.** After an error, the
   parser can read the rest of the file wrongly, so a later path may not resolve.
 
-<!-- </block> -->
-
 ## PHP
-
-<!-- <block name="php-paths"> -->
 
 ```php
 <?php
@@ -1257,11 +1178,7 @@ enum Status: string
   definitions still resolve. The parser fails on a constructor parameter with `readonly` but no visibility, such as
   `__construct(readonly int $id)`, so a path into its class stops the run.
 
-<!-- </block> -->
-
 ## Shell
-
-<!-- <block name="shell-paths"> -->
 
 ```bash
 #!/usr/bin/env bash
@@ -1324,11 +1241,7 @@ done
 - **A value that ends with a lone `$` takes in the next line.** In `Z=$` followed by `W=1`, `#/Z` gives `$`, the line
   end and `W=1`, as written, and `#/W` is not found. Bash sets `Z` to `$`. Write `Z='$'` instead.
 
-<!-- </block> -->
-
 ## Makefile
-
-<!-- <block name="makefile-paths"> -->
 
 ```make
 GO_VERSION := 1.22.5
@@ -1436,11 +1349,7 @@ bin/app: $(SRC)
     starts with `#`, after any white space. So a block tag there is found. Make passes these lines on as they are,
     without reading a comment. A `#` later in a `define` body line starts no comment, as in make.
 
-<!-- </block> -->
-
 ## Dart
-
-<!-- <block name="dart-paths"> -->
 
 ```dart
 const kApiVersion = '2.1.0';
@@ -1505,11 +1414,7 @@ extension StringX on String { bool get isBlank => trim().isEmpty; }
 - **A syntax error stops the run for the member that holds it, and for the type around it.** The other members still
   resolve.
 
-<!-- </block> -->
-
 ## Dockerfile
-
-<!-- <block name="dockerfile-paths"> -->
 
 ```dockerfile
 # syntax=docker/dockerfile:1
@@ -1575,11 +1480,7 @@ ENTRYPOINT ["/app"]
   resolve.
 - **Instructions after `ONBUILD`, other instructions and comments are not symbols.**
 
-<!-- </block> -->
-
 ## Prisma
-
-<!-- <block name="prisma-paths"> -->
 
 ```prisma
 datasource db {
@@ -1642,11 +1543,7 @@ view ActiveItem {
 - **A syntax error stops the run for the member that holds it and for its enclosing block.** Other members and blocks in
   the file still resolve.
 
-<!-- </block> -->
-
 ## Dotenv
-
-<!-- <block name="dotenv-paths"> -->
 
 ```dotenv
 # Database configuration
@@ -1686,8 +1583,6 @@ EMPTY=
   lines), Ruby's `KEY: value` syntax, an invalid key, an unterminated quote, text after a closing quote, or a bare
   `\r` line ending (use LF or CRLF instead). Escaped quotes inside single quotes (such as python-dotenv's `'it\'s'`)
   are not supported because single quotes keep every character literally.
-
-<!-- </block> -->
 
 ---
 

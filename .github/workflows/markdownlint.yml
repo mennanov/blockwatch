@@ -24,6 +24,4 @@ jobs:
       #
       # The runner ships a Node capable of fetching the linter, so no toolchain setup step is needed.
       - name: Lint Markdown
-        # <block name="markdownlint-version" same-as=".pre-commit-config.yaml:markdownlint-version" same-as-pattern="markdownlint-cli2@(?P<value>\d+\.\d+\.\d+)">
         run: npx --yes markdownlint-cli2@0.23.2
-        # </block>

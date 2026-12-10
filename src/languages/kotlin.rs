@@ -334,7 +334,7 @@ object Registry {
 }
 "#;
 
-        // <block affects="docs/symbols.md:kotlin-paths">
+        // <block affects="docs/symbols.md#/Symbols/Kotlin">
         assert_eq!(
             symbols(&kotlin(source)?, source),
             vec![

@@ -8,16 +8,11 @@ string when it fails.
 
 ## Syntax
 
-<!-- <block name="check-lua-syntax" same-as="src/validators/check_lua.rs:default-check-lua-timeout"
-     same-as-mode="single" same-as-format="numeric" same-as-pattern='`(?P<value>\d+)`'> -->
-
 | Attribute           | Value                                                     | Default     |
 |---------------------|-----------------------------------------------------------|-------------|
 | `check-lua`         | path to a `.lua` script, relative to the project root     | —           |
 | `check-lua-pattern` | regex; every match's `(?P<value>…)` group, or whole match | whole block |
 | `check-lua-timeout` | whole number of seconds (≥ 1) the script may run          | `30`        |
-
-<!-- </block> -->
 
 `check-lua-pattern` and `check-lua-timeout` work only next to `check-lua`. On a block without it, they stop the run,
 because they would do nothing there.
@@ -161,8 +156,7 @@ function validate(ctx, content)
 end
 ```
 
-<!-- <block name="lua-safety-modes" same-as="src/validators/check_lua.rs:lua-safety-modes"
-     same-as-format="identifier" same-as-pattern='^\|\s*`(?P<value>[a-z]+)`'> -->
+<!-- <block name="lua-safety-modes" same-as-pattern='^\|\s*`(?P<value>[a-z]+)`'> -->
 
 ## Safety modes
 
