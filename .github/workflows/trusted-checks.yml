@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Run blockwatch
-        uses: mennanov/blockwatch-action@v1.2.1
+        uses: mennanov/blockwatch-action@v1.2.9
         env:
           BLOCKWATCH_LUA_MODE: safe
         with:
