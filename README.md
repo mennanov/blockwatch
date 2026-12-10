@@ -238,7 +238,7 @@ exclusions, and custom extension mappings.
 
 ```yaml
 - repo: https://github.com/mennanov/blockwatch
-  rev: v0.23.2  # Use latest release
+  rev: v0.23.3  # Use latest release
   hooks:
     - id: blockwatch
 ```

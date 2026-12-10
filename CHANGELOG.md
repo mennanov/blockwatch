@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.23.3] - 2026-12-10
+
 ### Fixed
 
 - Some non-ASCII characters no longer end or open a block comment in a Rust file. For example, `Ԫ/` read as `*/` and
