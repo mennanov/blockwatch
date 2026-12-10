@@ -8,7 +8,7 @@ use tree_sitter::Node;
 /// Returns a [`LanguageParser`] for Rust, with its symbols.
 pub(crate) fn parser() -> impl LanguageParser {
     LanguageParserImpl::new(comments_parser()).with_symbols(CodeSymbolsParser::new(
-        &tree_sitter_rust::LANGUAGE.into(),
+        &tree_sitter_rust_orchard::LANGUAGE.into(),
         Rust,
     ))
 }
@@ -36,12 +36,23 @@ impl CodeLanguage for Rust {
                 let name = item
                     .child_by_field_name("name")
                     .filter(|name| node_text(name, source) != "_")?;
-                // The attributes above an item belong to it, even with comments between them.
-                let start = std::iter::successors(item.prev_sibling(), Node::prev_sibling)
-                    .take_while(|node| node.kind() == "attribute_item" || node.is_extra())
-                    .filter(|node| node.kind() == "attribute_item")
-                    .last()
-                    .unwrap_or(item)
+                // The item node also holds the doc comments above it, but only its attributes
+                // belong to it, even with comments between them.
+                let first_attribute =
+                    item.child_by_field_name("attributes")
+                        .and_then(|attributes| {
+                            let mut cursor = attributes.walk();
+                            attributes
+                                .named_children(&mut cursor)
+                                .find(|node| node.kind() == "attribute_item")
+                        });
+                let mut cursor = item.walk();
+                let start = first_attribute
+                    .or_else(|| {
+                        item.children(&mut cursor)
+                            .find(|node| node.kind() != "attributes" && !node.is_extra())
+                    })
+                    .expect("an item has a keyword after its attributes")
                     .start_byte();
                 Some(Definition::new(
                     Vec::new(),
@@ -131,10 +142,15 @@ fn escaped_character(escape: &str) -> anyhow::Result<char> {
 }
 
 fn comments_parser() -> impl CommentsParser {
-    let rust_language = tree_sitter_rust::LANGUAGE.into();
+    let rust_language = tree_sitter_rust_orchard::LANGUAGE.into();
     c_style_comments_parser(
         &rust_language,
-        &["line_comment", "block_comment"],
+        &[
+            "line_comment",
+            "block_comment",
+            "line_outer_doc_comment",
+            "block_outer_doc_comment",
+        ],
         SLASH_MARKERS,
     )
 }
@@ -149,7 +165,7 @@ mod symbols_tests {
 
     /// The symbols of `source`, a Rust file.
     fn rust(source: &str) -> anyhow::Result<Symbols> {
-        CodeSymbolsParser::new(&tree_sitter_rust::LANGUAGE.into(), Rust).parse(source)
+        CodeSymbolsParser::new(&tree_sitter_rust_orchard::LANGUAGE.into(), Rust).parse(source)
     }
 
     #[test]
@@ -272,6 +288,20 @@ lazy_static! {
             ]
         );
         // </block>
+        Ok(())
+    }
+
+    #[test]
+    fn comments_above_item_parse_symbols_leaves_them_out_of_its_range() -> anyhow::Result<()> {
+        let source = r"/// Doc.
+// Note.
+const KEY: u8 = 1;
+";
+
+        assert_eq!(
+            symbols(&rust(source)?, source),
+            [symbol("/KEY", "const KEY: u8 = 1;", Some("1"))]
+        );
         Ok(())
     }
 
@@ -431,6 +461,42 @@ mod tests {
     use crate::{languages::Comment, position::Position};
 
     #[test]
+    fn character_whose_low_byte_is_star_before_slash_parse_keeps_the_block_comment_open() {
+        // `Ԫ` is U+052A, and 0x2A is the code of `*`.
+        let source = r"/* Ԫ/ is not an end. */
+fn main() {}
+";
+
+        let comments: Vec<Comment> = comments_parser().parse(source).collect();
+
+        assert_eq!(
+            comments
+                .iter()
+                .map(|comment| comment.comment_text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["   Ԫ/ is not an end.   "]
+        );
+    }
+
+    #[test]
+    fn character_whose_low_byte_is_slash_before_star_parse_opens_no_nested_comment() {
+        // `是` is U+662F, and 0x2F is the code of `/`.
+        let source = r"/* 是* is not a start. */
+fn main() {}
+";
+
+        let comments: Vec<Comment> = comments_parser().parse(source).collect();
+
+        assert_eq!(
+            comments
+                .iter()
+                .map(|comment| comment.comment_text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["   是* is not a start.   "]
+        );
+    }
+
+    #[test]
     fn parses_comments_correctly() {
         let mut comments_parser = comments_parser();
 
@@ -461,6 +527,8 @@ mod tests {
             println!("{} + {} = {}", x, y, add(x, y)); // Using the add function.
         }
 //// Four slashes make a plain comment, not a doc comment.
+/** A block doc comment. */
+struct Last;
         "#,
             )
             .collect();
@@ -513,6 +581,11 @@ mod tests {
                     position_range: Position::new(25, 1)..Position::new(25, 59),
                     source_range: 687..745,
                     comment_text: "     Four slashes make a plain comment, not a doc comment.".to_string()
+                },
+                Comment {
+                    position_range: Position::new(26, 1)..Position::new(26, 28),
+                    source_range: 746..773,
+                    comment_text: "    A block doc comment.   ".to_string()
                 },
             ]
         );

@@ -16,6 +16,8 @@ fn main() {
         let Some((noise2_before, noise2_after)) = split_in_half(noise2) else {
             return;
         };
+        // The trims also drop `<`, so the noise can't hold tag text, and backticks, because tag text
+        // inside backticks is not a tag.
         let noise1_before = trim_multiline_comment(noise1_before);
         let noise1_after = trim_multiline_comment(noise1_after);
         let noise2_before = trim_single_line_comment(noise2_before);
@@ -49,11 +51,11 @@ fn split_in_half(input: &str) -> Option<(&str, &str)> {
 }
 
 fn trim_multiline_comment(input: &str) -> String {
-    let input = input.replace(['\0'], "");
+    let input = input.replace(['\0', '`', '<'], "");
     let re = Regex::new(r"(/+\*+)|(\*+/+)").unwrap();
     re.replace_all(&input, "").to_string()
 }
 
 fn trim_single_line_comment(input: &str) -> String {
-    input.replace(['\0', '\n'], "")
+    input.replace(['\0', '\n', '`', '<'], "")
 }

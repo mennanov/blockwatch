@@ -5,10 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
-afl = "0.18"
-anyhow = "1.0"
+afl = "0.19"
 blockwatch = { path = ".." }
-regex = "1.12.2"
+regex = "1.13.2"
 
 [[bin]]
 name = "parser_fuzz"

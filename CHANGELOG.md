@@ -12,6 +12,12 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Fixed
+
+- Some non-ASCII characters no longer end or open a block comment in a Rust file. For example, `Ԫ/` read as `*/` and
+  ended the comment, and `是*` read as `/*`. blockwatch then missed the tags in the file, or reported a tag that is
+  not closed.
+
 ## [0.23.2] - 2026-12-09
 
 ### Added
