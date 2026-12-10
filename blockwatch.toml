@@ -85,19 +85,35 @@ target = 'src/skill.md'
 name = 'skill-line-count'
 line-count = '<=250'
 
+# The README's validator table and the sentence after it list every block attribute.
+[[block]]
+target = 'README.md'
+target-pattern = '(?s)\| Validator .*?\[`severity`\]'
+name = 'readme-attributes'
+same-as = 'src/attributes/mod.rs:attribute-names'
+same-as-format = 'identifier'
+same-as-pattern = '`(?P<value>[a-z-]+)`'
+
 # The skill and docs/symbols.md both list the languages whose types have member symbols.
 [[block]]
 target = 'src/skill.md'
 target-pattern = 'are symbols too, under the type.s name, in (?P<value>[^.]+)\.'
 name = 'skill-languages-with-members'
 same-as = 'docs/symbols.md:languages-with-members'
-same-as-pattern = '[\w#]+'
+same-as-pattern = '[A-Z][\w#]*(?: [A-Z][\w#]*)?'
 
 [[block]]
 target = 'docs/symbols.md'
 target-pattern = 'In (?P<value>Java[^.]+), the members of a type are symbols too'
 name = 'languages-with-members'
-same-as-pattern = '[\w#]+'
+same-as-pattern = '[A-Z][\w#]*(?: [A-Z][\w#]*)?'
+
+[[block]]
+target = 'docs/symbols.md'
+target-pattern = 'except in (?P<value>Java[^.]+)\.'
+name = 'languages-with-members-note'
+same-as = 'docs/symbols.md:languages-with-members'
+same-as-pattern = 'HCL|(?P<value>[A-Z][\w#]*(?: [A-Z][\w#]*)?)'
 
 [[block]]
 target = 'src/skill.md#/blockwatch/Where blocks add value'

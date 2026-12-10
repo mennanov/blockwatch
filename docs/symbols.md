@@ -448,9 +448,9 @@ h1, h2 { margin: 0; }
 
 In a code file, each top-level name is a symbol: a constant, a variable, a type, a function or a macro. Its path is
 `#/NAME`.
-With `const MaxPorts = 8` in `consts.go`, `consts.go#/MaxPorts` points at `8`. In Java, C#, Kotlin, Swift, Protocol
-Buffers, PHP, Dart, Prisma, Python, TypeScript and JavaScript, the members of a type are symbols too, under the type's
-name: `Config.java#/Config/MAX_PORTS`.
+With `const MaxPorts = 8` in `consts.go`, `consts.go#/MaxPorts` points at `8`. In Java, C#, Kotlin, Swift,
+Protocol Buffers, PHP, Dart, Prisma, Python, TypeScript and JavaScript, the members of a type are symbols too, under
+the type's name: `Config.java#/Config/MAX_PORTS`.
 In HCL, each block, attribute and object key is a symbol: `main.tf#/variable/region/default`.
 
 - **A value is the initializer as written.** blockwatch never works it out: `20 * 1024 * 1024` stays as it is, and so

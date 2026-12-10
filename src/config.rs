@@ -37,9 +37,9 @@ pub(crate) struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
-    // The error example in the docs also shows `block` and a misspelled key, so the docs only have
-    // to hold each of these keys.
-    /* <block name="config-keys" same-as="docs/cli.md:config-keys, docs/cli.md:config-key-error"
+    // The error example in the docs also shows `block` and a misspelled key, so it only has to hold
+    // each of these keys. The config-keys table checks exact equality on its own block.
+    /* <block name="config-keys" same-as="docs/cli.md:config-key-error"
     same-as-mode="subset" same-as-format="identifier" same-as-pattern="^(?P<value>[a-z_]+):"> */
     #[serde(default)]
     ignore: Vec<String>,

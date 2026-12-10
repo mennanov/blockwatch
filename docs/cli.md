@@ -4,8 +4,8 @@ For command-line flag documentation directly in your terminal, run `blockwatch -
 
 ## Quick Options Reference
 
-<!-- <block name="cli-docs" same-as="src/cli/flags.rs:cli-flags" same-as-mode="subset"
-     same-as-pattern='blockwatch --(?P<value>[a-z-]+)'> -->
+<!-- <block name="cli-docs" same-as="src/cli/flags.rs:cli-flags"
+     same-as-pattern='git diff --patch|--(?P<value>[a-z-]+)'> -->
 
 - **Select Files**: `blockwatch src/main.rs docs "**/*.md"` checks only those files, directories and globs. An
   argument that selects no file to check fails the run.
@@ -18,10 +18,11 @@ For command-line flag documentation directly in your terminal, run `blockwatch -
   validators read, as JSON. See [The `explain` Command](#the-explain-command).
 - **Print the Agent Skill**: `blockwatch skill` prints the [skill for AI agents](#the-skill-command), as a `SKILL.md`
 - **Config File**: `blockwatch --config FILE` reads the project's settings from FILE instead of `blockwatch.toml`
-- **Custom Extensions**: Map an extension or a whole file name to a supported one: `blockwatch -E cu=cpp` (config
-  key: `extensions`)
-- **Disable Validators**: `blockwatch -d check-ai` (config key: `disable`)
-- **Run Only Some Validators**: `blockwatch -e keep-sorted` runs only `keep-sorted` (config key: `enable`)
+- **Custom Extensions**: Map an extension or a whole file name to a supported one: `blockwatch -E cu=cpp` /
+  `--extension` (config key: `extensions`)
+- **Disable Validators**: `blockwatch -d check-ai` / `--disable` (config key: `disable`)
+- **Run Only Some Validators**: `blockwatch -e keep-sorted` / `--enable` runs only `keep-sorted` (config key:
+  `enable`)
 - **Check Only Some Blocks**: `blockwatch --only-block FILE:BLOCK_NAME` checks only that block (config key:
   `only-blocks`)
 - **Skip Blocks**: `blockwatch --skip-block FILE:BLOCK_NAME` checks every block but that one (config key: `skip-blocks`)
@@ -362,7 +363,8 @@ Write globs in single quotes. TOML then takes them as written, backslashes inclu
 
 Each key matches a flag:
 
-<!-- <block name="config-keys" same-as-pattern="^\|\s*`(?P<value>[a-z-]+)`"> -->
+<!-- <block name="config-keys" same-as="src/config.rs:config-keys" same-as-format="identifier"
+     same-as-pattern="^\|\s*`(?P<value>[a-z-]+)`"> -->
 
 | Key           | Flag           | When the flag is given too                        |
 |---------------|----------------|---------------------------------------------------|
