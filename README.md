@@ -93,6 +93,9 @@ section, and more. Because `same-as` compares values directly, it doesn't need a
 finds mismatches anywhere in the repository. The [other validators](#validators) make code and docs change together,
 keep lists sorted, and more.
 
+For ready rules that catch common bugs, such as a translation file that lacks a key, see
+[Recipes](docs/recipes/README.md).
+
 ## Validators
 
 Two validators work across files:

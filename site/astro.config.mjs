@@ -17,6 +17,14 @@ const sidebar = [
 		],
 	},
 	{
+		label: 'Recipes',
+		items: [
+			{ label: 'All recipes', slug: 'docs/recipes' },
+			{ label: 'Web UI', slug: 'docs/recipes/web-ui' },
+			{ label: 'Rust', slug: 'docs/recipes/rust' },
+		],
+	},
+	{
 		label: 'Validators',
 		items: [
 			{ label: 'All validators', slug: 'docs/validators' },
