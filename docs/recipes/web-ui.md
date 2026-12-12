@@ -50,9 +50,7 @@ same-as = 'messages/en.json'
 same-as-symbols = 'paths'
 ```
 
-```text
-Block messages/fr.json:(unnamed) at line 1 of "blockwatch.toml" disagrees with messages/en.json: missing: ["/auth/signOut"]; missing from target: ["/auth/signIn/subtitle"]
-```
+Fails: `fr.json` lacks `auth.signOut` and has an extra `auth.signIn.subtitle`.
 
 Fail on stray keys, warn on untranslated ones:
 
@@ -91,9 +89,7 @@ export const routing = defineRouting({
 });
 ```
 
-```text
-Block src/i18n/routing.ts:(unnamed) at line 4 disagrees with paths matching messages/*.json: missing: ["es"]
-```
+Fails when `messages/es.json` exists but `locales` lacks `"es"`, or the other way around.
 
 Paraglide:
 
@@ -157,9 +153,7 @@ NEXT_PUBLIC_API_URL=http://localhost:3000/api
 # </block>
 ```
 
-```text
-Block .env.example:(unnamed) at line 1 disagrees with src/env.ts:env-schema: missing: ["SENTRY_DSN"]
-```
+Fails when `src/env.ts` gets `SENTRY_DSN` but `.env.example` doesn't.
 
 ### `NEXT_PUBLIC_*` in Docker builds
 
@@ -185,9 +179,7 @@ ARG NEXT_PUBLIC_API_URL
 RUN npm ci && npm run build
 ```
 
-```text
-Block Dockerfile:(unnamed) at line 4 disagrees with .env.example: missing: ["NEXT_PUBLIC_SENTRY_DSN"]
-```
+Fails: the Dockerfile has no `ARG NEXT_PUBLIC_SENTRY_DSN`.
 
 - Same for `VITE_*` in a Vite app.
 
@@ -214,6 +206,8 @@ interface ImportMetaEnv {
   // </block>
 }
 ```
+
+Fails when `.env.example` gets a `VITE_*` variable that `ImportMetaEnv` lacks.
 
 ### Angular environments
 
@@ -246,9 +240,7 @@ same-as = 'src/environments/environment.ts#/environment'
 same-as-symbols = 'paths'
 ```
 
-```text
-Block src/environments/environment.development.ts:(unnamed) at line 1 of "blockwatch.toml" disagrees with src/environments/environment.ts#/environment: missing: ["/featureFlags/darkMode"]
-```
+Fails: `environment.development.ts` lacks `featureFlags.darkMode`.
 
 ## Client-exposed secrets
 
@@ -270,9 +262,7 @@ target = '.env*'
 line-pattern-forbidden = '^(NEXT_PUBLIC_|VITE_)[A-Z0-9_]*(SECRET|PASSWORD|PRIVATE_KEY|TOKEN|API_KEY|SERVICE_ROLE)'
 ```
 
-```text
-Block .env.example:(unnamed) at line 1 of "blockwatch.toml" has the forbidden text "VITE_OPENAI_API_KEY" on line 3 (pattern: /^(NEXT_PUBLIC_|VITE_)[A-Z0-9_]*(SECRET|PASSWORD|PRIVATE_KEY|TOKEN|API_KEY|SERVICE_ROLE)/)
-```
+Fails: `VITE_OPENAI_API_KEY` ships to the browser.
 
 - Checks tracked `.env*` files and skips `.gitignore`d ones such as `.env.local`.
 - `API_KEY` also flags keys that are public by design, such as `NEXT_PUBLIC_FIREBASE_API_KEY`. Drop it from the
@@ -322,10 +312,7 @@ same-as-mode = 'single'
 same-as-pattern = '^\D*(?P<value>\d+)'
 ```
 
-```text
-Block Dockerfile:(unnamed) at line 1 disagrees with .nvmrc: 20.18.0 != 22.11.0
-Block Dockerfile:(unnamed) at line 4 disagrees with package.json#/packageManager: 10.12.1 != 10.18.2
-```
+Fails: the Dockerfile builds with Node.js 20.18.0 and installs pnpm 10.12.1.
 
 - CI needs no rule: `actions/setup-node` reads `node-version-file: .nvmrc`, and `pnpm/action-setup` without `version`
   reads `packageManager`.
@@ -381,10 +368,7 @@ same-as = '.nvmrc'
 same-as-pattern = '^\D*(?P<value>\d+)'
 ```
 
-```text
-Block package.json:(unnamed) at line 11 of "blockwatch.toml" disagrees with package.json#/dependencies/react: ["19.1.1"] != ["19.1.0"]
-Block package.json:(unnamed) at line 1 of "blockwatch.toml" disagrees with package.json#/dependencies/react: missing: ["19"]; missing from target: ["18"]
-```
+Fails: `react-dom` is 19.1.1 but `react` is 19.1.0, and `@types/react` is 18 on React 19.
 
 ## Path aliases
 
@@ -425,9 +409,7 @@ export default defineConfig({
 });
 ```
 
-```text
-Block vite.config.ts:(unnamed) at line 9 disagrees with tsconfig.json#/compilerOptions/paths: missing: ["@test"]
-```
+Fails when `tsconfig.json` has `@test/*` but `vite.config.ts` has no `@test`.
 
 - A trailing comma in `tsconfig.json` stops the run. Comments are fine.
 - Same rule for `vitest.config.ts`, Jest's `moduleNameMapper` and Storybook's `viteFinal`.
@@ -463,9 +445,7 @@ export default defineConfig({
 });
 ```
 
-```text
-Block packages/sdk/tsup.config.ts:(unnamed) at line 4 disagrees with packages/sdk/package.json#/exports: missing: ["testing"]
-```
+Fails when `package.json` exports `./testing` but `entry` has no `src/testing.ts`.
 
 - The pattern reads `server` from `src/server.ts` and from `./dist/server.js`. It skips `./dist/server.d.ts`.
 - tsdown and unbuild configs work the same way.
@@ -484,9 +464,7 @@ export * from "./components/Tabs";
 // </block>
 ```
 
-```text
-Block packages/ui/src/index.ts:(unnamed) at line 1 disagrees with paths matching packages/ui/src/components/*/: missing: ["Avatar"]
-```
+Fails when `components/Avatar/` exists but `index.ts` doesn't export it, or when the exports are out of order.
 
 ## Monorepo packages
 
@@ -510,9 +488,7 @@ The root `tsconfig.json` refers to every package.
 }
 ```
 
-```text
-Block tsconfig.json:(unnamed) at line 4 disagrees with paths matching packages/*/tsconfig.json: missing: ["utils"]
-```
+Fails when `packages/utils/tsconfig.json` exists but `references` lacks `./packages/utils`.
 
 ### Shared dependency versions
 
@@ -547,9 +523,7 @@ target-if = { symbols = ['#/dependencies/react'] }
 same-as = 'package.json#/dependencies/react'
 ```
 
-```text
-Block apps/admin/package.json:(unnamed) at line 1 of "blockwatch.toml" disagrees with package.json#/dependencies/react: ["19.0.0"] != ["19.1.0"]
-```
+Fails: `apps/admin` uses React 19.0.0, but the root uses 19.1.0.
 
 - Not needed with pnpm catalogs.
 
@@ -589,9 +563,7 @@ Block apps/admin/package.json:(unnamed) at line 1 of "blockwatch.toml" disagrees
 }
 ```
 
-```text
-Block src/globals.css:(unnamed) at line 22 disagrees with src/globals.css:light: missing: ["sidebar"]
-```
+Fails when `.dark` lacks `--sidebar`, or `@theme inline` lacks `--color-sidebar`.
 
 ## Component props
 
@@ -627,9 +599,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 <!-- </block> -->
 ```
 
-```text
-Block packages/ui/README.md:(unnamed) at line 5 disagrees with packages/ui/src/Button.tsx:button-props: missing: ["fullWidth"]
-```
+Fails when `ButtonProps` gets `fullWidth` but the table doesn't list it.
 
 ---
 

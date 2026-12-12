@@ -44,9 +44,7 @@ The minimum supported Rust version is 1.85.
 <!-- </block> -->
 ```
 
-```text
-Block .github/workflows/ci.yml:(unnamed) at line 6 disagrees with Cargo.toml#/package/rust-version: 1.82 != 1.85
-```
+Fails: the CI job installs Rust 1.82, but `rust-version` is 1.85.
 
 - If `rust-toolchain.toml` pins the MSRV, wrap its `channel` line the same way.
 - For a workspace, point at `Cargo.toml#/workspace/package/rust-version`.
@@ -67,9 +65,7 @@ mycrate = "0.3"
 <!-- </block> -->
 ````
 
-```text
-Block README.md:(unnamed) at line 1 disagrees with Cargo.toml#/package/version: 0.3 != 0.4
-```
+Fails: `README.md` shows 0.3, but `Cargo.toml` is 0.4.2.
 
 - `Cargo.toml` is the one from [MSRV](#msrv).
 - For a 1.x crate whose README shows `"1"`, compare the major version only: `(?P<value>\d+)`.
@@ -116,9 +112,7 @@ name = 'feature-flags'
 same-as-pattern = '^- `(?P<value>[\w-]+)`'
 ```
 
-```text
-Block Cargo.toml:(unnamed) at line 1 of "blockwatch.toml" disagrees with README.md:feature-flags: missing from target: ["metrics"]
-```
+Fails: `README.md` doesn't list `metrics`.
 
 - Not needed if the `document-features` crate writes the list.
 
@@ -152,9 +146,7 @@ same-as = 'crates/my-crate-core/Cargo.toml#/features'
 same-as-symbols = 'paths'
 ```
 
-```text
-Block crates/my-crate/Cargo.toml:(unnamed) at line 1 of "blockwatch.toml" disagrees with crates/my-crate-core/Cargo.toml#/features: missing: ["/tls"]
-```
+Fails: `my-crate` lacks the `tls` feature.
 
 - If the facade crate adds extra features of its own, flip `target` and `same-as` and add `same-as-mode = 'subset'`.
 
@@ -185,9 +177,7 @@ same-as-mode = 'single'
 same-as-format = 'numeric'
 ```
 
-```text
-Block docs/cli.md:(unnamed) at line 1 of "blockwatch.toml" disagrees with src/config.rs#/DEFAULT_TIMEOUT_MS: 5000 != 10000
-```
+Fails when `DEFAULT_TIMEOUT_MS` changes but `docs/cli.md` keeps `10000`.
 
 ## Enums and docs
 
@@ -231,9 +221,7 @@ name = 'output-formats'
 same-as-pattern = '^- `(?P<value>[a-z-]+)`'
 ```
 
-```text
-Block src/cli.rs:(unnamed) at line 1 of "blockwatch.toml" disagrees with README.md:output-formats: missing from target: ["sarif"]
-```
+Fails when `OutputFormat` gets a variant that the `README.md` list lacks.
 
 ## Wire structs and protocol docs
 
@@ -263,9 +251,7 @@ pub struct Event {
 `Event` carries a numeric `id` and a `kind` string.
 ```
 
-```text
-Block src/protocol.rs:(unnamed) at line 3 is modified, but docs/protocol.md#/Protocol/Event is not
-```
+Fails when a diff changes `Event` but not the `## Event` section of `docs/protocol.md`.
 
 - `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
 
