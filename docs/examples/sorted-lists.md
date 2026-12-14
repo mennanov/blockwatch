@@ -4,7 +4,7 @@ Some lists must stay in order and hold each entry once: linters, plugins, packag
 folder of a kind: the modules of a Go workspace, the packages that `tsc -b` checks. A new entry lands at the end of the
 list, twice, or not at all. Nothing fails, so the list drifts.
 
-| Recipe                                                        | Bug                                                                            | Stacks         |
+| Example                                                       | Bug                                                                            | Stacks         |
 |---------------------------------------------------------------|--------------------------------------------------------------------------------|----------------|
 | [Linters](#linters)                                           | A new linter lands out of order or twice in `.golangci.yml`                    | Go             |
 | [Registries](#registries)                                     | A new plugin lands out of order in a list that should stay sorted              | Go             |
@@ -179,4 +179,4 @@ Fails: `index.ts` doesn't export `Avatar`.
 
 ---
 
-← [Recipes](README.md) · [README](../../README.md)
+← [Examples](README.md) · [README](../../README.md)

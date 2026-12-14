@@ -4,7 +4,7 @@ A version often sits in several files: the manifest, the Dockerfile, CI and the 
 and the others keep the old version. You learn about it when `docker build` fails, or when someone follows an old
 README.
 
-| Recipe                                                      | Bug                                                                           | Stacks            |
+| Example                                                     | Bug                                                                           | Stacks            |
 |-------------------------------------------------------------|-------------------------------------------------------------------------------|-------------------|
 | [Language version](#language-version)                       | `go.mod` moves to Go 1.27, but the Dockerfile still builds with 1.26          | Go, Rust, Node.js |
 | [Oldest supported version](#oldest-supported-version)       | `Cargo.toml` promises Rust 1.85, but CI tests only 1.88                       | Rust, Go          |
@@ -560,4 +560,4 @@ the module providing named packages contains one or more replace directives".
 
 ---
 
-← [Recipes](README.md) · [README](../../README.md)
+← [Examples](README.md) · [README](../../README.md)

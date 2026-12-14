@@ -4,7 +4,7 @@ Each locale file repeats the keys of the main one, usually `en.json`. A key adde
 shows English text, or the raw key. A key renamed in English keeps its old name in every translation. A
 placeholder renamed in one file reaches the screen as is, such as `{{typ}}`.
 
-| Recipe                                    | Bug                                                                            | Stacks                     |
+| Example                                   | Bug                                                                            | Stacks                     |
 |-------------------------------------------|--------------------------------------------------------------------------------|----------------------------|
 | [Locale keys](#locale-keys)               | `fr.json` lacks a key from `en.json`, or keeps one that English renamed        | next-intl, i18next, Fluent |
 | [Placeholders](#placeholders)             | `pl.json` has `{{typ}}` where `en.json` has `{{type}}`, so users see `{{typ}}` | i18next, Fluent            |
@@ -284,4 +284,4 @@ Fails: `README.zh-CN.md` has `cargo install --git https://github.com/acme/tool`,
 
 ---
 
-← [Recipes](README.md) · [README](../../README.md)
+← [Examples](README.md) · [README](../../README.md)

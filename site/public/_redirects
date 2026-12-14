@@ -1,0 +1,3 @@
+# Cloudflare Pages reads this file. The examples were called recipes at first, and links to the old pages are out there.
+/docs/recipes/ /docs/examples/ 301
+/docs/recipes/* /docs/examples/:splat 301

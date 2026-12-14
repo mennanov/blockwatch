@@ -4,7 +4,7 @@ Docs repeat what the code says: the flags, the features, the values an option ta
 Change the code, and the docs keep the old text. The build still passes, and readers see the error only when they
 follow the docs.
 
-| Recipe                                              | Bug                                                                  | Stacks   |
+| Example                                             | Bug                                                                  | Stacks   |
 |-----------------------------------------------------|----------------------------------------------------------------------|----------|
 | [CLI flags](#cli-flags)                             | `README.md` lacks the new `--proxy` flag, or shows an old default    | Go, Rust |
 | [Feature flags](#feature-flags)                     | `README.md` lists a feature that `Cargo.toml` no longer has          | Rust     |
@@ -390,4 +390,4 @@ fails too, because the rule points at `Unreleased`.
 
 ---
 
-← [Recipes](README.md) · [README](../../README.md)
+← [Examples](README.md) · [README](../../README.md)

@@ -4,7 +4,7 @@ An environment variable's name sits in the code that reads it, in `.env.example`
 Rename it in one place, and the others keep the old name. Nothing fails: the app uses a default, or reads an empty
 string.
 
-| Recipe                                        | Bug                                                                    | Stacks        |
+| Example                                       | Bug                                                                    | Stacks        |
 |-----------------------------------------------|------------------------------------------------------------------------|---------------|
 | [Code and .env.example](#code-and-envexample) | `src/env.ts` reads `SENTRY_DSN`, but `.env.example` doesn't list it    | Next.js       |
 | [Code and the docs](#code-and-the-docs)       | `docs/configuration.md` lacks the new `APP_LOG_LEVEL`                  | Go, Rust      |
@@ -217,4 +217,4 @@ container sets it at run time.
 
 ---
 
-← [Recipes](README.md) · [README](../../README.md)
+← [Examples](README.md) · [README](../../README.md)

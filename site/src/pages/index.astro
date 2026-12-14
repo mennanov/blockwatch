@@ -6,7 +6,15 @@ import { Code } from 'astro:components';
 import logo from '../assets/logo.svg?raw';
 import Icon from '../components/Icon.astro';
 import { githubIcon, installIcon, languageIcon, lookIcon, setUpIcon } from '../lib/icons';
-import { agentPrompt, installs, languages, license, pluginInstall, validators, version } from '../lib/repo';
+import {
+	agentPrompt,
+	installs,
+	languages,
+	license,
+	examplePages,
+	validators,
+	version,
+} from '../lib/repo';
 import { umamiScript } from '../lib/analytics.mjs';
 
 const title = 'blockwatch: keep code, docs and configs in sync';
@@ -97,6 +105,9 @@ PORT = 8080
 	},
 };
 
+// A card lists the first few bugs of its page, so the cards stay short enough to scan.
+const shownBugs = 2;
+
 const faq = [
 	{
 		q: 'I don\'t know what "drift" means. Do I need to?',
@@ -174,24 +185,20 @@ const faq = [
 			<nav>
 				<a href="/docs/">Docs</a>
 				<a class="github" href="https://github.com/mennanov/blockwatch" aria-label="blockwatch on GitHub"
-					><Icon icon={githubIcon} />GitHub</a
+					><Icon icon={githubIcon} /><span class="github-label">GitHub</span></a
 				>
 			</nav>
 		</header>
 
 		<main>
 			<section class="hero wrap">
-				<h1>Catch drift before it ships</h1>
-				<p class="lead">
-					Some values have to change together: a port in three configs, a version in the docs, a constant and the
-					test that checks it. Write a rule in a comment next to them. When a change breaks it, your pre-commit hook
-					or CI fails.
-				</p>
+				<h1>Catch drift on commit</h1>
 				<div class="actions">
 					<a class="button primary" href="#install" data-umami-event="install-click">Install</a>
-					<a class="button" href="/docs/">Read the docs</a>
+					<a class="button outline" href="/docs/examples/" data-umami-event="examples-click">Examples</a>
+					<a class="button" href="/docs/">Docs</a>
 					<a class="button" href="https://github.com/mennanov/blockwatch" data-umami-event="github-click"
-						><Icon icon={githubIcon} />View on GitHub</a
+						><Icon icon={githubIcon} />GitHub</a
 					>
 				</div>
 
@@ -255,6 +262,29 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 				<p class="note">
 					* A simplified demo. blockwatch prints its findings as JSON. <a href="/docs/#how-it-works">See the real output.</a>
 				</p>
+			</section>
+
+			<section class="wrap catches">
+				<h2><span class="hash">#</span> Examples</h2>
+				<div class="grid topics">
+					{
+						examplePages.map((page) => (
+							<a class="card" href={page.url}>
+								<h3 set:html={page.title} />
+								<ul>
+									{page.bugs.slice(0, shownBugs).map((bug) => (
+										<li set:html={bug} />
+									))}
+								</ul>
+								{page.bugs.length > shownBugs && <p class="more">and {page.bugs.length - shownBugs} more</p>}
+							</a>
+						))
+					}
+					<a class="card all-examples" href="/docs/examples/">
+						<h3>All examples <span class="arrow" aria-hidden="true">→</span></h3>
+						<p>Each bug with a rule to copy, and a few checks you may not have thought of</p>
+					</a>
+				</div>
 			</section>
 
 			<section id="install" class="wrap">
@@ -387,10 +417,6 @@ same-as = 'app/settings.py#/PORT'`}
 
 			<section class="wrap">
 				<h2><span class="hash">#</span> {validators.length} validators</h2>
-				<p class="section-lead">
-					Two work across files. The rest check one block on its own: the things you would otherwise point out in code
-					review.
-				</p>
 				<div class="grid">
 					{
 						validators.map((validator) => (
@@ -415,9 +441,6 @@ same-as = 'app/settings.py#/PORT'`}
 
 			<section class="wrap">
 				<h2><span class="hash">#</span> {languages.length} languages</h2>
-				<p class="section-lead">
-					blockwatch reads the comments of each language with a real parser, so a tag inside a string is not a block.
-				</p>
 				<ul class="languages">
 					{
 						languages.map((language) => (
@@ -428,33 +451,6 @@ same-as = 'app/settings.py#/PORT'`}
 						))
 					}
 				</ul>
-			</section>
-
-			<section class="wrap">
-				<h2><span class="hash">#</span> Made for coding agents</h2>
-				<div class="split">
-					<ul class="facts">
-						<li>
-							Agents edit one file and miss the other three that depend on it. Code review catches some of that. A failed
-							commit catches all of it.
-						</li>
-						<li>
-							<code><span class="tk-f">blockwatch</span> <span class="tk-s">skill</span></code> prints a skill that tells an agent where blocks make sense and how to write
-							them.
-						</li>
-						<li>Install the plugin once, or save the skill stub in a project so every agent reads the same rules.</li>
-						<li>
-							The skill runs <code><span class="tk-f">blockwatch</span> <span class="tk-s">skill</span></code> each time it loads, so it always matches the installed
-							version.
-						</li>
-					</ul>
-					<figure class="terminal">
-						<figcaption><span></span><span></span><span></span></figcaption>
-						<pre><code>{pluginInstall.map((line) => { const words = line.split(' '); return <Fragment><span class="prompt">&gt;</span> <span class="tk-k">{words[0]}</span>{` ${words.slice(1, -1).join(' ')} `}<span class="tk-s">{words.at(-1)}</span>{'\n'}</Fragment>; })}
-<span class="tk-c"># Claude Code now knows when to add
-# a block, and checks its own work.</span></code></pre>
-					</figure>
-				</div>
 			</section>
 
 			<section class="wrap">
@@ -479,9 +475,10 @@ same-as = 'app/settings.py#/PORT'`}
 				<p class="section-lead">Install blockwatch, then let your agent add the first blocks.</p>
 				<div class="actions">
 					<a class="button primary" href="#install" data-umami-event="install-click-bottom">Install</a>
-					<a class="button" href="/docs/">Read the docs</a>
+					<a class="button outline" href="/docs/examples/" data-umami-event="examples-click-bottom">Examples</a>
+					<a class="button" href="/docs/">Docs</a>
 					<a class="button" href="https://github.com/mennanov/blockwatch" data-umami-event="github-click-bottom"
-						><Icon icon={githubIcon} />View on GitHub</a
+						><Icon icon={githubIcon} />GitHub</a
 					>
 				</div>
 			</section>
@@ -840,17 +837,22 @@ same-as = 'app/settings.py#/PORT'`}
 		padding: 0 1rem;
 	}
 	section.wrap {
-		padding-top: 5rem;
+		padding-top: 2rem;
 	}
-	/* Two classes, so the smaller padding also wins over the phone-width rule for section.wrap below. */
 	section.hero.wrap {
 		padding-top: 1.5rem;
+	}
+	/* This section goes on from the hero's demo, so it sits closer to it than one section to the next. */
+	section.catches.wrap {
+		padding-top: 1rem;
 	}
 
 	.top {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
+		/* On a phone the brand and the links fill the row, so without a gap the badge touches the first link. */
+		gap: 1rem;
 		max-width: 72rem;
 		margin: 0 auto;
 		padding: 1rem;
@@ -924,15 +926,11 @@ same-as = 'app/settings.py#/PORT'`}
 		margin: 0 0 0.5rem;
 		font-size: 1.1rem;
 	}
-	.lead {
-		font-size: 1.15rem;
-		color: var(--muted);
-		max-width: 42rem;
-	}
 	.section-lead {
 		color: var(--muted);
 		max-width: 42rem;
 		margin: 0 0 2rem;
+		text-wrap: balance;
 	}
 	.muted {
 		color: var(--muted);
@@ -968,6 +966,15 @@ same-as = 'app/settings.py#/PORT'`}
 		background: var(--accent);
 		border-color: var(--accent);
 		color: var(--bg);
+	}
+	/* Second only to Install: the accent's color without its fill. */
+	.button.outline {
+		border-color: var(--accent);
+		background: color-mix(in srgb, var(--accent) 10%, transparent);
+		color: var(--accent);
+	}
+	.button.outline:hover {
+		background: color-mix(in srgb, var(--accent) 18%, transparent);
 	}
 
 	figure {
@@ -1526,10 +1533,12 @@ same-as = 'app/settings.py#/PORT'`}
 		stroke-dasharray: 4 4;
 		opacity: 0.7;
 	}
+	/* A track that can shrink below the tag example, so on a phone the example scrolls instead of the whole page. */
 	.facts {
 		margin: 0;
 		padding-left: 1.1rem;
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 0.75rem;
 	}
 	.facts li::marker {
@@ -1580,6 +1589,68 @@ same-as = 'app/settings.py#/PORT'`}
 		background: var(--bg) !important;
 		font-size: 0.75rem;
 		overflow-wrap: anywhere;
+	}
+
+	/* Titles and bugs here come from the examples as HTML strings, which Astro doesn't scope, so the rule for code above
+	   doesn't reach the code in them. */
+	.catches :global(code) {
+		font-family: var(--sl-font-mono);
+		font-size: 0.9em;
+	}
+	/* Each page lists its bugs with many file names in them, so the code chips stay small. */
+	.topics :global(code) {
+		font-size: 0.8em;
+		color: var(--text);
+	}
+	/* Seven pages and the card for all examples make eight, so a column count that divides eight leaves no row half empty. */
+	.topics {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+	@media (max-width: 68rem) {
+		.topics {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+	@media (max-width: 40rem) {
+		.topics {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+	.topics h3 {
+		font-size: 1rem;
+		color: var(--accent);
+	}
+	.topics ul {
+		flex: 1;
+		margin: 0;
+		padding-left: 1rem;
+		color: var(--muted);
+		font-size: 0.9rem;
+	}
+	.topics li::marker {
+		color: var(--sl-color-gray-4);
+	}
+	.topics li + li {
+		margin-top: 0.25rem;
+	}
+	/* The count is the reason to open the card, so it takes the link color. */
+	.topics .more {
+		flex: none;
+		margin: 0.5rem 0 0;
+		font-size: 0.85rem;
+		color: var(--accent);
+	}
+	/* Not a page of examples but a way into all of them, so it looks lighter than the cards next to it. */
+	.all-examples {
+		border-style: dashed;
+		background: none;
+	}
+	.all-examples .arrow {
+		display: inline-block;
+		transition: translate 0.15s;
+	}
+	.all-examples:hover .arrow {
+		translate: 0.25rem 0;
 	}
 
 	.languages {
@@ -1692,6 +1763,10 @@ same-as = 'app/settings.py#/PORT'`}
 		.badge-long {
 			display: none;
 		}
+		/* The brand, the version and two links don't fit one row on a phone, so the GitHub link shows its logo only. */
+		.github-label {
+			display: none;
+		}
 		/* The longest line in the demo's Dockerfile is 35 characters, which only fits a phone at this size. */
 		.demo pre {
 			font-size: 0.75rem;
@@ -1718,9 +1793,6 @@ same-as = 'app/settings.py#/PORT'`}
 		.two,
 		.split {
 			grid-template-columns: minmax(0, 1fr);
-		}
-		section.wrap {
-			padding-top: 3.5rem;
 		}
 	}
 </style>

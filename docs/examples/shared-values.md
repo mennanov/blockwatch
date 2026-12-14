@@ -4,7 +4,7 @@ A backend and its frontend repeat each other: the fields of an API type, a size 
 code and its build config, and a server and its Kubernetes manifest. Change one side, and the other side still
 compiles against the old copy. The bug appears at run time.
 
-| Recipe                                                                  | Bug                                                                 | Stacks               |
+| Example                                                                 | Bug                                                                 | Stacks               |
 |-------------------------------------------------------------------------|---------------------------------------------------------------------|----------------------|
 | [Types shared with the frontend](#types-shared-with-the-frontend)       | The Go struct has `expires_at`, but the TypeScript type doesn't     | Go, Rust, TypeScript |
 | [Constants](#constants)                                                 | The server allows 10 files in a post, but the frontend stops at 5   | Go, Rust, TypeScript |
@@ -327,4 +327,4 @@ Fails: Kubernetes kills the pod after 30 seconds, but the server waits up to 45 
 
 ---
 
-← [Recipes](README.md) · [README](../../README.md)
+← [Examples](README.md) · [README](../../README.md)

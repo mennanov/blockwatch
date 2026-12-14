@@ -93,8 +93,17 @@ section, and more. Because `same-as` compares values directly, it doesn't need a
 finds mismatches anywhere in the repository. The [other validators](#validators) make code and docs change together,
 keep lists sorted, and more.
 
-For ready rules that catch common bugs, such as a translation file that lacks a key, see
-[Recipes](docs/recipes/README.md).
+## Examples
+
+The [examples](docs/examples/README.md) are ready rules for bugs that projects get again and again: a version bumped in
+one file only, an environment variable missing from `.env.example`, a key missing from `fr.json`. Some check things
+that no tool checked before. Each of these fails the run:
+
+- [The folder map in `AGENTS.md`](docs/examples/ai-agents.md#folder-map) lists a folder that is gone.
+- [`CLAUDE.md` grows past 200 lines](docs/examples/ai-agents.md#size-limits), the limit in Claude Code's docs.
+- [A page of the app changes](docs/examples/docs.md#screenshots), but its screenshot in the docs doesn't.
+- [The Kubernetes grace period](docs/examples/shared-values.md#numbers-that-depend-on-each-other) is shorter than the
+  server's shutdown timeout.
 
 ## Validators
 
