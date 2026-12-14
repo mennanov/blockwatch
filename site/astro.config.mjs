@@ -20,8 +20,13 @@ const sidebar = [
 		label: 'Recipes',
 		items: [
 			{ label: 'All recipes', slug: 'docs/recipes' },
-			{ label: 'Web UI', slug: 'docs/recipes/web-ui' },
-			{ label: 'Rust', slug: 'docs/recipes/rust' },
+			{ label: 'Versions and dependencies', slug: 'docs/recipes/versions' },
+			{ label: 'Environment variables', slug: 'docs/recipes/environment-variables' },
+			{ label: 'Docs', slug: 'docs/recipes/docs' },
+			{ label: 'Values shared between languages', slug: 'docs/recipes/shared-values' },
+			{ label: 'Sorted and unique lists', slug: 'docs/recipes/sorted-lists' },
+			{ label: 'Translations', slug: 'docs/recipes/translations' },
+			{ label: 'Instructions for AI agents', slug: 'docs/recipes/ai-agents' },
 		],
 	},
 	{
