@@ -98,7 +98,6 @@ PORT = 8080
 
 // A card lists the first few bugs of its page, so the cards stay short enough to scan.
 const shownBugs = 2;
-const totalExamples = examplePages.reduce((sum, page) => sum + page.bugs.length, 0);
 
 const faq = [
 	{
@@ -271,10 +270,7 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 					}
 					<a class="card all-examples" href="/docs/examples/">
 						<h3>All examples <span class="arrow" aria-hidden="true">→</span></h3>
-						<p>
-							{totalExamples} rules across {examplePages.length} topics, ready to copy, plus a few checks you may not
-							have thought of
-						</p>
+						<p>The full list of bugs, with the rules to copy.</p>
 					</a>
 				</div>
 			</section>
