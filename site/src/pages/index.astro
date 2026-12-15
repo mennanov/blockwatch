@@ -5,7 +5,7 @@ import '../styles/theme.css';
 import { Code } from 'astro:components';
 import logo from '../assets/logo.svg?raw';
 import Icon from '../components/Icon.astro';
-import { githubIcon, installIcon, languageIcon, lookIcon, setUpIcon } from '../lib/icons';
+import { githubIcon, installIcon, languageIcon } from '../lib/icons';
 import {
 	agentPrompt,
 	installs,
@@ -20,25 +20,15 @@ import { umamiScript } from '../lib/analytics.mjs';
 const title = 'blockwatch: keep code, docs and configs in sync';
 // The agent reads the README's install commands itself, so this prompt doesn't repeat them and can't fall behind them.
 const installTabs = [
+	...installs.map((install) => ({ ...install, prompt: false })),
 	{
 		label: 'AI agent',
 		command:
 			`Install the blockwatch CLI. Pick the install command from ${new URL('/docs/#installation', Astro.site)} that fits this machine, and prefer a package manager that is already installed. Then run \`blockwatch --version\` to check that it works.`,
 		prompt: true,
 	},
-	...installs.map((install) => ({ ...install, prompt: false })),
 ];
-const agentPrompts = [
-	{
-		label: 'Look first, change nothing',
-		prompt:
-			"Run `blockwatch skill` and read it. Don't edit any file yet. List the places in this repo where two or more files must stay in sync. Say which of them already disagree, and which blockwatch validator would guard each one.",
-		event: 'copy-agent-prompt-look',
-		icon: lookIcon,
-	},
-	{ label: 'Set it up', prompt: agentPrompt, event: 'copy-agent-prompt', icon: setUpIcon },
-];
-const description = `Write a rule in a comment next to the code. When a change breaks it, pre-commit or CI fails. ${languages.length} languages, open source.`;
+const description = `A linter for codebase hygiene and cross-file drift. Write rules in comments or blockwatch.toml, fail on commit or in CI. ${languages.length} languages, open source.`;
 
 // One short example per validator, shown on its card. The names must be the ones in the README's validator table; a
 // validator without an example here gets a card with its description only.
@@ -107,12 +97,33 @@ PORT = 8080
 
 // A card lists the first few bugs of its page, so the cards stay short enough to scan.
 const shownBugs = 2;
+const totalExamples = examplePages.reduce((sum, page) => sum + page.bugs.length, 0);
 
 const faq = [
 	{
-		q: 'I don\'t know what "drift" means. Do I need to?',
+		q: 'Why not just avoid duplicating values?',
+		short: "Sometimes you can't",
+		a: 'When you can share a value or generate a file, do that. blockwatch is for places where different tools own different files and can\'t read each other: <code class="tk-s">go.mod</code>, a <code class="tk-s">Dockerfile</code>, <code class="tk-s">en.json</code>, <code class="tk-s">README.md</code> or a Kubernetes manifest.',
+	},
+	{
+		q: 'Do I have to put <block> comments in my code?',
 		short: 'No',
-		a: "No. Drift is when two places that should match stop matching: the port in your code and the port in your Dockerfile, or a function and the README that describes it. You don't have to find these yourself. The agent finds them and adds the blocks.",
+		a: 'No. Every rule can go in <code class="tk-s">blockwatch.toml</code> instead, around a symbol such as <code class="tk-s">Cargo.toml#/package/version</code>, a regex match or a whole file. Put tags in comments only when you want the rule right next to the lines it checks.',
+	},
+	{
+		q: 'Does it just grep comments with a regex?',
+		short: 'No',
+		a: 'No. blockwatch parses each language with tree-sitter, so <code>&lt;block&gt;</code> inside a string or backticks is ignored. A tag can span wrapped line comments, and a broken tag fails the run instead of being skipped.',
+	},
+	{
+		q: 'Does it need an LLM, or send my code anywhere?',
+		short: 'No',
+		a: 'No. blockwatch runs locally with no LLM. The one exception is <code class="tk-k">check-ai</code>, which only runs on blocks you add it to and calls the API you set up.',
+	},
+	{
+		q: `What if my file format isn't in the ${languages.length} languages?`,
+		short: 'Still works',
+		a: 'Any UTF-8 text file can hold a whole-file or regex block in <code class="tk-s">blockwatch.toml</code>, even one with no parser such as <code class="tk-s">.ftl</code> or <code class="tk-s">.go-version</code>. To put tags in comments of another extension, map it to a supported language with <code>-E cu=cpp</code> or <code class="tk-k">[extensions]</code>.',
 	},
 	{
 		q: 'Does it need Git?',
@@ -120,29 +131,9 @@ const faq = [
 		a: 'No. A plain <code>blockwatch</code> run checks every block in the folder. Rules such as <code class="tk-k">affects</code> need to know what changed, so they read a unified diff from stdin. Git, Mercurial and Jujutsu all print one.',
 	},
 	{
-		q: 'Does it send my code anywhere?',
-		short: 'No',
-		a: 'No. blockwatch runs on your machine. The one exception is opt-in: a block you mark with <code class="tk-k">check-ai</code> sends its text to the AI API you set up for it.',
-	},
-	{
-		q: 'Which languages does it read?',
-		short: `${languages.length}`,
-		a: `${languages.length} languages and formats, from Python and Rust to YAML, Markdown and Dockerfiles. A file that can't hold a comment, such as JSON, gets its rules from <code class="tk-s">blockwatch.toml</code>.`,
-	},
-	{
-		q: 'Do I have to write the blocks myself?',
-		short: 'No',
-		a: 'No. blockwatch ships a skill for coding agents. Paste one prompt, and the agent finds the places that must stay in sync and adds the blocks. You review them like any other change. You can also write them by hand: a block is two comments.',
-	},
-	{
-		q: 'Does it replace code review, or my review agent?',
-		short: 'No',
-		a: 'No. It takes over the checks a machine can do: do these files still agree, is this list sorted, did the docs change with the code. Reviewers still make the judgment calls.',
-	},
-	{
-		q: 'Is it free?',
+		q: 'Can I turn a rule on as a warning, or skip it once?',
 		short: 'Yes',
-		a: 'Yes. blockwatch is open source under the MIT license. There is no paid plan and no account.',
+		a: 'Yes. Set <code class="tk-k">severity="warning"</code> on a block to report violations without failing CI. To skip one failing check without editing the rule, pass <code>--suppress</code> or add a <code>blockwatch-suppress:</code> trailer to the commit message.',
 	},
 ];
 ---
@@ -183,6 +174,7 @@ const faq = [
 				<p class="badge"><span class="badge-long">Free, open source, {license} licensed · </span>v{version}</p>
 			</div>
 			<nav>
+				<a href="/docs/examples/">Examples</a>
 				<a href="/docs/">Docs</a>
 				<a class="github" href="https://github.com/mennanov/blockwatch" aria-label="blockwatch on GitHub"
 					><Icon icon={githubIcon} /><span class="github-label">GitHub</span></a
@@ -265,7 +257,7 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 			</section>
 
 			<section class="wrap catches">
-				<h2><span class="hash">#</span> Examples</h2>
+				<h2>Examples</h2>
 				<div class="grid topics">
 					{
 						examplePages.map((page) => (
@@ -276,19 +268,21 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 										<li set:html={bug} />
 									))}
 								</ul>
-								{page.bugs.length > shownBugs && <p class="more">and {page.bugs.length - shownBugs} more</p>}
 							</a>
 						))
 					}
 					<a class="card all-examples" href="/docs/examples/">
 						<h3>All examples <span class="arrow" aria-hidden="true">→</span></h3>
-						<p>Each bug with a rule to copy, and a few checks you may not have thought of</p>
+						<p>
+							{totalExamples} rules across {examplePages.length} topics, ready to copy, plus a few checks you may not
+							have thought of
+						</p>
 					</a>
 				</div>
 			</section>
 
 			<section id="install" class="wrap">
-				<h2><span class="hash">#</span> Quick start</h2>
+				<h2>Quick start</h2>
 				<ol class="steps">
 					<li data-tab-group>
 						<h3>Install blockwatch</h3>
@@ -323,32 +317,14 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 						}
 						</div>
 					</li>
-					<li data-tab-group>
+					<li>
 						<h3>Let your coding agent add the blocks</h3>
 						<p>Paste this prompt into Claude Code, Codex, Cursor or any other agent:</p>
-						<div class="tabs" role="tablist">
-							{
-								agentPrompts.map((item, i) => (
-									<button role="tab" aria-selected={i === 0 ? 'true' : 'false'} data-tab={i}>
-										<Icon icon={item.icon} />
-										{item.label}
-									</button>
-								))
-							}
+						<div class="copy-box prompt-box">
+							<code>{agentPrompt}</code>
+							<button class="copy" data-copy={agentPrompt} data-umami-event="copy-agent-prompt">Copy</button>
 						</div>
-						<div class="panels">
-							{
-								agentPrompts.map((item, i) => (
-									<div class="copy-box prompt-box" data-panel={i} hidden={i !== 0}>
-										<code>{item.prompt}</code>
-										<button class="copy" data-copy={item.prompt} data-umami-event={item.event}>
-											Copy
-										</button>
-									</div>
-								))
-							}
-						</div>
-						<p class="muted" data-panel={agentPrompts.findIndex((item) => item.label === 'Set it up')} hidden>
+						<p class="muted">
 							Review the blocks it adds and commit them. Want future agent runs to know the rules too? <a
 								href="/docs/agents/">Install the skill</a>
 						</p>
@@ -377,7 +353,7 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 			</section>
 
 			<section class="wrap">
-				<h2><span class="hash">#</span> How it works</h2>
+				<h2>How it works</h2>
 				<div class="split">
 					<ul class="facts">
 						<li>A <strong>block</strong> is a pair of tags in comments, around the lines a rule covers.</li>
@@ -396,7 +372,7 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 						</li>
 						<li>
 							<code>blockwatch</code> checks the whole repository. <code><span class="tk-f">git</span> <span class="tk-s">diff --patch</span> <span class="tk-k">|</span> <span class="tk-f">blockwatch</span> <span class="tk-s">--diff</span></code> also
-							checks the rules that need a change.
+							runs rules such as <code class="tk-k">affects</code>, which check whether linked files were edited together.
 						</li>
 					</ul>
 					<svg class="toml-link" aria-hidden="true"><path /></svg>
@@ -416,7 +392,8 @@ same-as = 'app/settings.py#/PORT'`}
 			</section>
 
 			<section class="wrap">
-				<h2><span class="hash">#</span> {validators.length} validators</h2>
+				<h2>{validators.length} validators</h2>
+				<p class="section-lead">Cross-file checks and codebase hygiene rules, run locally in one binary.</p>
 				<div class="grid">
 					{
 						validators.map((validator) => (
@@ -440,7 +417,7 @@ same-as = 'app/settings.py#/PORT'`}
 			</section>
 
 			<section class="wrap">
-				<h2><span class="hash">#</span> {languages.length} languages</h2>
+				<h2>{languages.length} languages</h2>
 				<ul class="languages">
 					{
 						languages.map((language) => (
@@ -454,7 +431,7 @@ same-as = 'app/settings.py#/PORT'`}
 			</section>
 
 			<section class="wrap">
-				<h2><span class="hash">#</span> FAQ</h2>
+				<h2>FAQ</h2>
 				<div class="faq">
 					{
 						faq.map((item) => (
@@ -918,9 +895,6 @@ same-as = 'app/settings.py#/PORT'`}
 		font-size: clamp(1.5rem, 3.5vw, 2.25rem);
 		letter-spacing: -0.02em;
 		margin: 0 0 1rem;
-	}
-	.hash {
-		color: var(--accent);
 	}
 	h3 {
 		margin: 0 0 0.5rem;
@@ -1597,9 +1571,12 @@ same-as = 'app/settings.py#/PORT'`}
 		font-family: var(--sl-font-mono);
 		font-size: 0.9em;
 	}
-	/* Each page lists its bugs with many file names in them, so the code chips stay small. */
-	.topics :global(code) {
-		font-size: 0.8em;
+	/* Narrow cards hold many file names, so plain monospace reads cleaner than bordered chips. */
+	.topics li > :global(code) {
+		padding: 0;
+		border: none;
+		background: none;
+		font-size: 0.85em;
 		color: var(--text);
 	}
 	/* Seven pages and the card for all examples make eight, so a column count that divides eight leaves no row half empty. */
@@ -1633,23 +1610,19 @@ same-as = 'app/settings.py#/PORT'`}
 	.topics li + li {
 		margin-top: 0.25rem;
 	}
-	/* The count is the reason to open the card, so it takes the link color. */
-	.topics .more {
-		flex: none;
-		margin: 0.5rem 0 0;
-		font-size: 0.85rem;
-		color: var(--accent);
-	}
 	/* Not a page of examples but a way into all of them, so it looks lighter than the cards next to it. */
 	.all-examples {
 		border-style: dashed;
 		background: none;
 	}
-	.all-examples .arrow {
+	.all-examples p {
+		margin-bottom: 0;
+	}
+	.topics .arrow {
 		display: inline-block;
 		transition: translate 0.15s;
 	}
-	.all-examples:hover .arrow {
+	.topics .card:hover .arrow {
 		translate: 0.25rem 0;
 	}
 
@@ -1763,7 +1736,10 @@ same-as = 'app/settings.py#/PORT'`}
 		.badge-long {
 			display: none;
 		}
-		/* The brand, the version and two links don't fit one row on a phone, so the GitHub link shows its logo only. */
+		/* The brand, the version and three links don't fit one row on a phone, so the GitHub link shows its logo only. */
+		.top nav {
+			gap: 0.85rem;
+		}
 		.github-label {
 			display: none;
 		}
@@ -1786,6 +1762,12 @@ same-as = 'app/settings.py#/PORT'`}
 		}
 		.tab-phone-label {
 			display: block;
+		}
+	}
+	@media (max-width: 28rem) {
+		/* Narrow phones don't have room for the version pill next to three nav links. */
+		.badge {
+			display: none;
 		}
 	}
 	@media (max-width: 52rem) {

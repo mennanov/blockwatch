@@ -7,18 +7,17 @@ README.
 | Example                                                     | Bug                                                                           | Stacks            |
 |-------------------------------------------------------------|-------------------------------------------------------------------------------|-------------------|
 | [Language version](#language-version)                       | `go.mod` moves to Go 1.27, but the Dockerfile still builds with 1.26          | Go, Rust, Node.js |
+| [Packages released together](#packages-released-together)   | `k8s.io/apimachinery` is on v0.35.0, while `k8s.io/api` is on v0.34.1         | Go, Node.js       |
+| [Supported versions](#supported-versions)                   | `SECURITY.md` marks only 5.x as supported after 6.0 ships                     | Node.js, Rust     |
 | [Oldest supported version](#oldest-supported-version)       | `Cargo.toml` promises Rust 1.85, but CI tests only 1.88                       | Rust, Go          |
 | [Tool versions](#tool-versions)                             | `make lint` runs golangci-lint v1, while CI runs v2                           | Go                |
-| [Packages released together](#packages-released-together)   | `k8s.io/apimachinery` is on v0.35.0, while `k8s.io/api` is on v0.34.1         | Go, Node.js       |
 | [Your own version](#your-own-version)                       | `README.md` says `mycrate = "0.3"` after 0.4 ships                            | Rust              |
-| [Supported versions](#supported-versions)                   | `SECURITY.md` marks only 5.x as supported after 6.0 ships                     | Node.js, Rust     |
 | [Forks that break go install](#forks-that-break-go-install) | A `replace` directive in `go.mod` breaks the `go install` line in `README.md` | Go                |
 
 ## Language version
 
 The manifest says which version of the language builds the code. The Dockerfile, the linter config and the docs copy
-it. The rules compare only the major and minor numbers, so `1.27.3`
-matches `1.27`.
+it. The rules compare only the major and minor numbers, so `1.27.3` matches `1.27`.
 
 **go.mod**:
 
@@ -167,6 +166,172 @@ Fails: the Dockerfile builds with Node.js 20, while `.nvmrc` says 22. Production
 - If `engines` in `package.json` asks for a newer Node.js than the image has, `engine-strict=true` in `.npmrc` makes
   `npm ci` fail. The rule also catches an image that is newer than `.nvmrc`, which `engines` allows.
 - CI needs no rule if `actions/setup-node` uses `node-version-file: .nvmrc`.
+
+## Packages released together
+
+Some packages ship as a set, and their versions must stay together. A routine update moves one of them, and the rest
+keep the old version.
+
+**go.mod**:
+
+```go-mod
+module github.com/acme/operator
+
+go 1.27.3
+
+require (
+    k8s.io/api v0.34.1
+    k8s.io/apimachinery v0.35.0
+    k8s.io/client-go v0.34.1
+    sigs.k8s.io/controller-runtime v0.22.3
+)
+```
+
+**blockwatch.toml**:
+
+```toml
+[[block]]
+target = 'go.mod#/require/k8s.io~1apimachinery'
+same-as = 'go.mod#/require/k8s.io~1api'
+
+[[block]]
+target = 'go.mod#/require/k8s.io~1client-go'
+same-as = 'go.mod#/require/k8s.io~1api'
+```
+
+Fails: `k8s.io/apimachinery` is on `v0.35.0`, while `k8s.io/api` is on `v0.34.1`.
+
+- These rules go in `blockwatch.toml`. `go mod tidy` sorts the `require` lines with their comments, which can move a
+  start tag below its end tag.
+- Add an entry for each other `k8s.io` module you import, such as `k8s.io/apiextensions-apiserver`.
+- A Dependabot group for `k8s.io/*` keeps routine updates together. This rule catches a stray `go get`.
+
+### React types
+
+`@types/react` must have the same major version as `react`. Otherwise TypeScript checks your code against the types of
+another React, and accepts calls that your React doesn't have.
+
+**package.json**:
+
+```json
+{
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^18.3.0"
+  }
+}
+```
+
+**blockwatch.toml**:
+
+```toml
+[[block]]
+target = 'package.json#/devDependencies/@types~1react'
+same-as = '#/dependencies/react'
+same-as-pattern = '^\D*(?P<value>\d+)'
+
+[[block]]
+target = 'package.json#/devDependencies/@types~1react-dom'
+same-as = '#/dependencies/react-dom'
+same-as-pattern = '^\D*(?P<value>\d+)'
+```
+
+Fails: `@types/react` is 19, while `react` is 18. Code that calls `use` type-checks, then fails in the browser, because
+React 18 has no `use`.
+
+- A `same-as` that starts with `#` points into the same file.
+- The pattern compares the major version only, so `^18.3.0` matches `^18.3.1`.
+- Renovate's `group:react` preset updates `react` and its types in one pull request. The rule also catches a change
+  made by hand.
+
+### Same version in every package
+
+In a monorepo, every app that depends on React can use the root's version.
+
+**package.json**:
+
+```json
+{
+  "dependencies": {
+    "react": "19.1.0"
+  }
+}
+```
+
+**apps/admin/package.json**:
+
+```json
+{
+  "dependencies": {
+    "react": "19.0.0"
+  }
+}
+```
+
+**blockwatch.toml**:
+
+```toml
+[[block]]
+target = '{apps,packages}/*/package.json#/dependencies/react'
+target-if = { symbols = ['#/dependencies/react'] }
+same-as = 'package.json#/dependencies/react'
+```
+
+Fails: `apps/admin` uses React 19.0.0, while the root uses 19.1.0.
+
+- `target-if` skips packages that don't depend on React.
+- Not needed with pnpm catalogs, or if `syncpack` or `sherif` already checks your versions.
+
+## Supported versions
+
+`SECURITY.md` tells people which versions still get security fixes. After a major release, the table often still
+marks only the old major as supported. Users of the new version read that it gets no fixes. Someone who finds a bug
+in it doesn't know whether to report it.
+
+**package.json**:
+
+```json
+{
+  "name": "app",
+  "version": "6.1.2"
+}
+```
+
+**SECURITY.md**:
+
+```markdown
+# Security Policy
+
+## Supported versions
+
+<!-- <block name="supported" same-as-pattern="^\| (?P<value>\d+)\.\S* +\| :white_check_mark:"> -->
+| Version | Supported          |
+|---------|--------------------|
+| 5.x     | :white_check_mark: |
+| 4.x     | :x:                |
+<!-- </block> -->
+```
+
+**blockwatch.toml**:
+
+```toml
+[[block]]
+target = 'package.json#/version'
+same-as = 'SECURITY.md:supported'
+same-as-mode = 'subset'
+same-as-pattern = '^(?P<value>\d+)\.'
+```
+
+Fails: `SECURITY.md` doesn't mark 6.x as supported, but the current version is 6.1.2.
+
+- The pattern of the named block reads only the rows marked `:white_check_mark:`.
+- `same-as-mode = 'subset'` lets the table support older versions too.
+- To compare major and minor versions, such as a table with `5.1.x`, read `(?P<value>\d+\.\d+)` on both sides.
+- For a crate, use `target = 'Cargo.toml#/package/version'`.
 
 ## Oldest supported version
 
@@ -318,125 +483,6 @@ Fails: the `Makefile` runs `v1.64.8` and `CONTRIBUTING.md` installs `v2.1.6`, wh
 - To compare only the major and minor versions, such as `v2.4` in CI against `v2.4.0` locally, change every block to
   `same-as-pattern="v\d+\.\d+"`.
 
-## Packages released together
-
-Some packages ship as a set, and their versions must stay together. A routine update moves one of them, and the rest
-keep the old version.
-
-**go.mod**:
-
-```go-mod
-module github.com/acme/operator
-
-go 1.27.3
-
-require (
-    k8s.io/api v0.34.1
-    k8s.io/apimachinery v0.35.0
-    k8s.io/client-go v0.34.1
-    sigs.k8s.io/controller-runtime v0.22.3
-)
-```
-
-**blockwatch.toml**:
-
-```toml
-[[block]]
-target = 'go.mod#/require/k8s.io~1apimachinery'
-same-as = 'go.mod#/require/k8s.io~1api'
-
-[[block]]
-target = 'go.mod#/require/k8s.io~1client-go'
-same-as = 'go.mod#/require/k8s.io~1api'
-```
-
-Fails: `k8s.io/apimachinery` is on `v0.35.0`, while `k8s.io/api` is on `v0.34.1`.
-
-- These rules go in `blockwatch.toml`. `go mod tidy` sorts the `require` lines with their comments, which can move a
-  start tag below its end tag.
-- Add an entry for each other `k8s.io` module you import, such as `k8s.io/apiextensions-apiserver`.
-- A Dependabot group for `k8s.io/*` keeps routine updates together. This rule catches a stray `go get`.
-
-### React types
-
-`@types/react` must have the same major version as `react`. Otherwise TypeScript checks your code against the types of
-another React, and accepts calls that your React doesn't have.
-
-**package.json**:
-
-```json
-{
-  "dependencies": {
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
-  },
-  "devDependencies": {
-    "@types/react": "^19.1.0",
-    "@types/react-dom": "^18.3.0"
-  }
-}
-```
-
-**blockwatch.toml**:
-
-```toml
-[[block]]
-target = 'package.json#/devDependencies/@types~1react'
-same-as = '#/dependencies/react'
-same-as-pattern = '^\D*(?P<value>\d+)'
-
-[[block]]
-target = 'package.json#/devDependencies/@types~1react-dom'
-same-as = '#/dependencies/react-dom'
-same-as-pattern = '^\D*(?P<value>\d+)'
-```
-
-Fails: `@types/react` is 19, while `react` is 18. Code that calls `use` type-checks, then fails in the browser, because
-React 18 has no `use`.
-
-- A `same-as` that starts with `#` points into the same file.
-- The pattern compares the major version only, so `^18.3.0` matches `^18.3.1`.
-- Renovate's `group:react` preset updates `react` and its types in one pull request. The rule also catches a change
-  made by hand.
-
-### Same version in every package
-
-In a monorepo, every app that depends on React can use the root's version.
-
-**package.json**:
-
-```json
-{
-  "dependencies": {
-    "react": "19.1.0"
-  }
-}
-```
-
-**apps/admin/package.json**:
-
-```json
-{
-  "dependencies": {
-    "react": "19.0.0"
-  }
-}
-```
-
-**blockwatch.toml**:
-
-```toml
-[[block]]
-target = '{apps,packages}/*/package.json#/dependencies/react'
-target-if = { symbols = ['#/dependencies/react'] }
-same-as = 'package.json#/dependencies/react'
-```
-
-Fails: `apps/admin` uses React 19.0.0, while the root uses 19.1.0.
-
-- `target-if` skips packages that don't depend on React.
-- Not needed with pnpm catalogs, or if `syncpack` or `sherif` already checks your versions.
-
 ## Your own version
 
 A crate's README shows how to add it to `Cargo.toml`. After a release, the snippet still shows the old version, and
@@ -464,56 +510,9 @@ mycrate = "0.3"
 
 Fails: `README.md` shows 0.3, while `Cargo.toml` is on 0.4.2.
 
-- For a 1.x crate whose README shows `"1"`, compare the major version only: `(?P<value>\d+)`.
+- For a 1.x crate whose README shows `"1"`, compare the major version only with `^(?:mycrate = ")?(?P<value>\d+)`.
 - For a crate with `version.workspace = true`, point at `Cargo.toml#/workspace/package/version` in the workspace root.
 - Replaces the README check of the `version-sync` crate.
-
-## Supported versions
-
-`SECURITY.md` tells people which versions still get security fixes. After a major release, the table often still
-marks only the old major as supported. Users of the new version read that it gets no fixes. Someone who finds a bug
-in it doesn't know whether to report it.
-
-**package.json**:
-
-```json
-{
-  "name": "app",
-  "version": "6.1.2"
-}
-```
-
-**SECURITY.md**:
-
-```markdown
-# Security Policy
-
-## Supported versions
-
-<!-- <block name="supported" same-as-pattern="^\| (?P<value>\d+)\.\S* +\| :white_check_mark:"> -->
-| Version | Supported          |
-|---------|--------------------|
-| 5.x     | :white_check_mark: |
-| 4.x     | :x:                |
-<!-- </block> -->
-```
-
-**blockwatch.toml**:
-
-```toml
-[[block]]
-target = 'package.json#/version'
-same-as = 'SECURITY.md:supported'
-same-as-mode = 'subset'
-same-as-pattern = '^(?P<value>\d+)\.'
-```
-
-Fails: `SECURITY.md` doesn't mark 6.x as supported, but the current version is 6.1.2.
-
-- The pattern of the named block reads only the rows marked `:white_check_mark:`.
-- `same-as-mode = 'subset'` lets the table support older versions too.
-- To compare major and minor versions, such as a table with `5.1.x`, read `(?P<value>\d+\.\d+)` on both sides.
-- For a crate, use `target = 'Cargo.toml#/package/version'`.
 
 ## Forks that break go install
 

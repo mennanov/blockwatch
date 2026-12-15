@@ -21,12 +21,12 @@ const sidebar = [
 		items: [
 			{ label: 'All examples', slug: 'docs/examples' },
 			{ label: 'Versions and dependencies', slug: 'docs/examples/versions' },
-			{ label: 'Environment variables', slug: 'docs/examples/environment-variables' },
 			{ label: 'Docs', slug: 'docs/examples/docs' },
-			{ label: 'Values shared between languages', slug: 'docs/examples/shared-values' },
-			{ label: 'Sorted and unique lists', slug: 'docs/examples/sorted-lists' },
-			{ label: 'Translations', slug: 'docs/examples/translations' },
+			{ label: 'Shared values', slug: 'docs/examples/shared-values' },
 			{ label: 'Instructions for AI agents', slug: 'docs/examples/ai-agents' },
+			{ label: 'Environment variables', slug: 'docs/examples/environment-variables' },
+			{ label: 'Translations', slug: 'docs/examples/translations' },
+			{ label: 'Lists and registries', slug: 'docs/examples/lists' },
 		],
 	},
 	{
@@ -102,7 +102,7 @@ export default defineConfig({
 		repositoryDocs(),
 		starlight({
 			title: 'blockwatch',
-			description: 'A linter that keeps code, docs and configs that must change together in sync.',
+			description: 'A linter for codebase hygiene and cross-file drift: keep code, docs and configs in sync.',
 			logo: { src: './src/assets/logo.svg', replacesTitle: false },
 			favicon: '/favicon.svg',
 			head: [
@@ -117,6 +117,12 @@ export default defineConfig({
 				'@fontsource-variable/geist-mono',
 				'./src/styles/theme.css',
 			],
+			expressiveCode: {
+				shiki: {
+					// Shiki doesn't bundle a go.mod grammar, so fall back to Go highlighting instead of plain text.
+					langAlias: { 'go-mod': 'go' },
+				},
+			},
 			sidebar,
 		}),
 	],

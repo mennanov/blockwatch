@@ -199,15 +199,3 @@ export function installIcon(label: string): Icon {
 
 /** The GitHub logo, in the color of the text around it. */
 export const githubIcon: Icon = { path: siGithub.path, style: 'fill' };
-
-/** An eye, for the agent prompt that only reads the repository. */
-export const lookIcon: Icon = {
-	path: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
-	style: 'stroke',
-};
-
-/** A wrench, for the agent prompt that adds blocks. */
-export const setUpIcon: Icon = {
-	path: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9Z',
-	style: 'stroke',
-};

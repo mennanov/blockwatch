@@ -7,13 +7,13 @@ follow the docs.
 | Example                                             | Bug                                                                  | Stacks   |
 |-----------------------------------------------------|----------------------------------------------------------------------|----------|
 | [CLI flags](#cli-flags)                             | `README.md` lacks the new `--proxy` flag, or shows an old default    | Go, Rust |
+| [Screenshots](#screenshots)                         | The settings page changes, but its screenshot doesn't                | Any      |
+| [Changelog entries](#changelog-entries)             | An API change lands without a line under `## Unreleased`             | Any      |
 | [Feature flags](#feature-flags)                     | `README.md` lists a feature that `Cargo.toml` no longer has          | Rust     |
 | [Option values](#option-values)                     | The docs list 3 of the 4 values that `--format` takes                | Rust     |
 | [Component props](#component-props)                 | The props table lacks a new prop, or shows one under an old name     | Vue      |
 | [Docs navigation](#docs-navigation)                 | `SUMMARY.md` doesn't list a new page, so the book doesn't include it | mdBook   |
 | [Docs that describe code](#docs-that-describe-code) | A wire struct changes, but `docs/protocol.md` doesn't                | Rust     |
-| [Screenshots](#screenshots)                         | A diff changes the settings page, but not its screenshot             | Any      |
-| [Changelog entries](#changelog-entries)             | An API change lands without a line under `## Unreleased`             | Any      |
 
 ## CLI flags
 
@@ -106,6 +106,77 @@ pub struct Args {
 Fails: `docs/cli.md` shows `10000`, but `DEFAULT_TIMEOUT_MS` is `5_000`.
 
 - `same-as-format="numeric"` reads `10_000` and `10000` as the same number.
+
+## Screenshots
+
+The docs show screenshots of the app. Change a page, and its screenshot still shows the old one. Nothing can compare
+an image with code, but a diff can require both to change together.
+
+**src/SettingsPage.tsx**:
+
+```tsx
+export function SettingsPage() {
+  return (
+    // <block affects="docs/images/settings.png">
+    <form>
+      <h1>Settings</h1>
+      <label>Theme <select name="theme" /></label>
+      <label>Language <select name="language" /></label>
+    </form>
+    // </block>
+  );
+}
+```
+
+Fails when a diff adds the `Language` field but doesn't change `docs/images/settings.png`.
+
+- `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
+- Any change to the image passes, so a new screenshot is enough.
+
+## Changelog entries
+
+A change to the public API needs a line in the changelog. A rule for every pull request is too broad: most changes
+need no entry. A rule that points at the `Unreleased` section asks for one only when the API changes.
+
+**api/openapi.yaml**:
+
+```yaml
+openapi: 3.1.0
+info:
+  title: Acme API
+  version: 2.3.0
+paths:
+  /uploads:
+    get:
+      summary: List uploads
+```
+
+**CHANGELOG.md**:
+
+```markdown
+# Changelog
+
+## Unreleased
+
+## 2.3.0
+
+- Added `GET /uploads`.
+```
+
+**blockwatch.toml**:
+
+```toml
+[[block]]
+target = 'api/openapi.yaml#/paths'
+affects = 'CHANGELOG.md#/Changelog/Unreleased'
+```
+
+Fails when a diff adds a path to `api/openapi.yaml` but nothing under `## Unreleased`. A new line under `## 2.3.0`
+fails too, because the rule points at `Unreleased`.
+
+- `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
+- `#/paths` limits the rule to the endpoints, so a change to `info` needs no entry.
+- For a library, point `target` at the file that lists the public API, such as `src/lib.rs` or `src/index.ts`.
 
 ## Feature flags
 
@@ -248,6 +319,8 @@ export default defineComponent({
 Fails: the table lists `custom-class`, which isn't a prop, and it lacks `custom-style`.
 
 - `same-as-format="identifier"` reads `customStyle` and `custom-style` as the same name.
+- Keep each prop on one line. A multi-line `{ type, default }` object also matches `type` and `default` as prop names,
+  because `same-as-pattern` trims each line. A TypeScript interface with `defineProps<OverlayProps>()` avoids that.
 - The pattern starts with a lowercase letter, so it skips the header row.
 - React libraries usually build this table from the props type, with Storybook's autodocs. Use the rule when you
   write the table by hand.
@@ -316,77 +389,6 @@ Fails when a diff changes `Event` but not the `## Event` section of `docs/protoc
 - `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
 - A code comment such as "if you change this, update the diagram in `docs/`" asks for the same thing. Replace it with
   a block that has `affects`.
-
-## Screenshots
-
-The docs show screenshots of the app. Change a page, and its screenshot still shows the old one. Nothing can compare
-an image with code, but a diff can require both to change together.
-
-**src/SettingsPage.tsx**:
-
-```tsx
-export function SettingsPage() {
-  return (
-    // <block affects="docs/images/settings.png">
-    <form>
-      <h1>Settings</h1>
-      <label>Theme <select name="theme" /></label>
-      <label>Language <select name="language" /></label>
-    </form>
-    // </block>
-  );
-}
-```
-
-Fails when a diff adds the `Language` field but doesn't change `docs/images/settings.png`.
-
-- `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
-- Any change to the image passes, so a new screenshot is enough.
-
-## Changelog entries
-
-A change to the public API needs a line in the changelog. A rule for every pull request is too broad: most changes
-need no entry. A rule that points at the `Unreleased` section asks for one only when the API changes.
-
-**api/openapi.yaml**:
-
-```yaml
-openapi: 3.1.0
-info:
-  title: Acme API
-  version: 2.3.0
-paths:
-  /uploads:
-    get:
-      summary: List uploads
-```
-
-**CHANGELOG.md**:
-
-```markdown
-# Changelog
-
-## Unreleased
-
-## 2.3.0
-
-- Added `GET /uploads`.
-```
-
-**blockwatch.toml**:
-
-```toml
-[[block]]
-target = 'api/openapi.yaml#/paths'
-affects = 'CHANGELOG.md#/Changelog/Unreleased'
-```
-
-Fails when a diff adds a path to `api/openapi.yaml` but nothing under `## Unreleased`. A new line under `## 2.3.0`
-fails too, because the rule points at `Unreleased`.
-
-- `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
-- `#/paths` limits the rule to the endpoints, so a change to `info` needs no entry.
-- For a library, point `target` at the file that lists the public API, such as `src/lib.rs` or `src/index.ts`.
 
 ---
 

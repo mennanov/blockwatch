@@ -1,4 +1,4 @@
-# Values shared between languages
+# Shared values
 
 A backend and its frontend repeat each other: the fields of an API type, a size limit, the name of a command. So do Go
 code and its build config, and a server and its Kubernetes manifest. Change one side, and the other side still
@@ -7,10 +7,10 @@ compiles against the old copy. The bug appears at run time.
 | Example                                                                 | Bug                                                                 | Stacks               |
 |-------------------------------------------------------------------------|---------------------------------------------------------------------|----------------------|
 | [Types shared with the frontend](#types-shared-with-the-frontend)       | The Go struct has `expires_at`, but the TypeScript type doesn't     | Go, Rust, TypeScript |
+| [Numbers that depend on each other](#numbers-that-depend-on-each-other) | The server needs 45 s to stop, but Kubernetes kills it after 30     | Go, Kubernetes       |
 | [Constants](#constants)                                                 | The server allows 10 files in a post, but the frontend stops at 5   | Go, Rust, TypeScript |
 | [Tauri commands](#tauri-commands)                                       | The frontend calls `pause_download`, which Rust doesn't register    | Rust, TypeScript     |
 | [Linker flags](#linker-flags)                                           | A `-X` flag targets a renamed variable, so the binary reports `dev` | Go                   |
-| [Numbers that depend on each other](#numbers-that-depend-on-each-other) | The server needs 45 s to stop, but Kubernetes kills it after 30     | Go, Kubernetes       |
 
 ## Types shared with the frontend
 
@@ -127,6 +127,66 @@ export type JobStatus =
 ```
 
 Fails: `JobStatus` lacks `"canceled"`.
+
+## Numbers that depend on each other
+
+Some numbers in different files must keep an order, not stay equal. When Kubernetes stops a pod, it gives the app
+`terminationGracePeriodSeconds` to stop, then kills it. If the server needs longer to finish its requests, the
+requests still running fail on every deploy.
+
+**internal/server/shutdown.go**:
+
+```go
+package server
+
+import "time"
+
+// <block check-lua="scripts/grace_period.lua" check-lua-pattern="= (?P<value>\d+) \* time\.Second" affects="deploy/deployment.yaml#/spec/template/spec/terminationGracePeriodSeconds">
+const ShutdownTimeout = 45 * time.Second
+// </block>
+```
+
+**deploy/deployment.yaml**:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: api
+          image: ghcr.io/acme/api:1.4.0
+```
+
+**scripts/grace_period.lua**:
+
+```lua
+-- Kubernetes kills the container when the grace period ends, so it must outlast the shutdown timeout.
+function validate(ctx, content)
+    local timeout = tonumber(content[1])
+    local grace = tonumber(ctx.affects[1].content)
+    if grace <= timeout then
+        return "terminationGracePeriodSeconds is " .. grace .. ", but the server needs up to " .. timeout
+            .. " seconds to shut down"
+    end
+    return nil
+end
+```
+
+Fails: Kubernetes kills the pod after 30 seconds, but the server waits up to 45 seconds for its requests to finish.
+
+- `check-lua` reads the manifest through `affects`. So with `--diff`, a change to the timeout must also touch the
+  manifest.
+- Lowering `terminationGracePeriodSeconds` without touching `shutdown.go` doesn't run this block under `--only-changed`.
+  Run `blockwatch` without `--only-changed` (the default in CI) to catch edits on either side.
+- Set `terminationGracePeriodSeconds` in the manifest, even to the default of 30. The rule can't read a value that
+  isn't there.
+- The same script fits any pair of numbers that must keep an order. An example is a client timeout that must stay
+  below the idle timeout of the load balancer.
 
 ## Constants
 
@@ -266,64 +326,6 @@ Fails: the `-X` flags lack `/v2` in the module path, and `internal/version` has 
 - If a `Makefile` builds the import path from a variable, as in `-X $(PKG)/internal/version.Version=...`, wrap the
   `PKG` line with `same-as="go.mod:module" same-as-pattern="= (?P<value>\S+)"` instead.
 - For `-X main.version=...`, wrap `version` in the `package main` file that declares it.
-
-## Numbers that depend on each other
-
-Some numbers in different files must keep an order, not stay equal. When Kubernetes stops a pod, it gives the app
-`terminationGracePeriodSeconds` to stop, then kills it. If the server needs longer to finish its requests, the
-requests still running fail on every deploy.
-
-**internal/server/shutdown.go**:
-
-```go
-package server
-
-import "time"
-
-// <block check-lua="scripts/grace_period.lua" check-lua-pattern="= (?P<value>\d+) \* time\.Second" affects="deploy/deployment.yaml#/spec/template/spec/terminationGracePeriodSeconds">
-const ShutdownTimeout = 45 * time.Second
-// </block>
-```
-
-**deploy/deployment.yaml**:
-
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: api
-spec:
-  template:
-    spec:
-      terminationGracePeriodSeconds: 30
-      containers:
-        - name: api
-          image: ghcr.io/acme/api:1.4.0
-```
-
-**scripts/grace_period.lua**:
-
-```lua
--- Kubernetes kills the container when the grace period ends, so it must outlast the shutdown timeout.
-function validate(ctx, content)
-    local timeout = tonumber(content[1])
-    local grace = tonumber(ctx.affects[1].content)
-    if grace <= timeout then
-        return "terminationGracePeriodSeconds is " .. grace .. ", but the server needs up to " .. timeout
-            .. " seconds to shut down"
-    end
-    return nil
-end
-```
-
-Fails: Kubernetes kills the pod after 30 seconds, but the server waits up to 45 seconds for its requests to finish.
-
-- `check-lua` reads the manifest through `affects`. So with `--diff`, a change to the timeout must also touch the
-  manifest.
-- Set `terminationGracePeriodSeconds` in the manifest, even to the default of 30. The rule can't read a value that
-  isn't there.
-- The same script fits any pair of numbers that must keep an order. An example is a client timeout that must stay
-  below the idle timeout of the load balancer.
 
 ---
 

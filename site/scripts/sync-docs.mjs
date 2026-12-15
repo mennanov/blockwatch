@@ -81,7 +81,8 @@ function convert(pages, source, markdown) {
 		}
 		out.push(line.replace(/\]\(([^)\s]+)\)/g, (_, target) => `](${rewriteTarget(pages, source, target)})`));
 	}
-	return out.join('\n');
+	// Starlight adds its own sidebar and Previous/Next links, so drop the GitHub-only backlink footer.
+	return out.join('\n').replace(/\n---\n\n(?:← |\[← )[^\n]+\s*$/, '\n');
 }
 
 /** Returns the text of the first `# ` heading in `markdown`, without backticks. */

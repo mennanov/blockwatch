@@ -6,9 +6,9 @@
 [![Downloads](https://img.shields.io/crates/d/blockwatch)](https://crates.io/crates/blockwatch)
 
 [//]: # (<block name="pitch">)
-Some parts of a codebase have to change together: a function and its docs, or a value duplicated across configs.
-blockwatch lets you write those rules in comments, right next to the code, or in `blockwatch.toml`. If they fall out of
-sync, your pre-commit hook or CI run fails.
+Some parts of a codebase have to change together: a function and its docs, or a value duplicated across configs. Others
+are codebase hygiene: keeping lists sorted, `CLAUDE.md` short, or `replace` lines out of `go.mod`. Write those rules in
+comments or in `blockwatch.toml`, and your pre-commit hook or CI fails when a change breaks them.
 
 Supports [39 languages](#supported-languages).
 
