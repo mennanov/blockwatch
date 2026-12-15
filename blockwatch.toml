@@ -251,6 +251,13 @@ same-as = 'src/validators/validator.rs:validator-registry'
 same-as-format = 'identifier'
 same-as-pattern = "^'?(?P<value>[a-z-]+)'?: \\{$"
 
+# The link preview image shows the landing page's heading. A new heading needs a new image.
+[[block]]
+target = 'site/src/pages/index.astro'
+target-pattern = '<h1>(?P<value>[^<]+)</h1>'
+name = 'landing-heading'
+affects = 'site/public/social-preview.png'
+
 # Every custom color and syntax token defined for dark mode must have a light-mode value too.
 [[block]]
 target = 'site/src/styles/theme.css#/:root'

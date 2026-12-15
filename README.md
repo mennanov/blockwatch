@@ -5,9 +5,10 @@
 [![Crates.io](https://img.shields.io/crates/v/blockwatch)](https://crates.io/crates/blockwatch)
 [![Downloads](https://img.shields.io/crates/d/blockwatch)](https://crates.io/crates/blockwatch)
 
-[//]: # (<block name="pitch">)
-Lints cross-file rules and codebase hygiene: keep values equal across files, require docs to change with code, keep
-lists sorted, or cap line counts. Put rules in comments or `blockwatch.toml`, and run them in pre-commit or CI.
+[//]: # (<block name="pitch" affects="site/public/social-preview.png">)
+Keeps code, configs and docs in sync, enforces codebase hygiene.
+
+Annotate your code with rules and check them on pre-commit or in CI.
 
 Supports [39 languages](#supported-languages).
 
