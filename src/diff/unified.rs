@@ -1,55 +1,29 @@
 //! Reads a unified diff into the per-file line changes that decide which blocks are checked.
 
+use super::patch::{FileTarget, Hunk, HunkLine, PatchedFileKind};
+use super::patch_parser::parse_patch;
 use super::target_path::target_path;
 use super::{DiffChanges, LineChange, LineChangeKind, LineChanges};
 use crate::fs::FileSystem;
+use crate::repo_path::RepoPath;
 use anyhow::Context;
 use similar::DiffOp;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::str::FromStr;
-use unidiff::{Line, PatchSet, PatchedFile};
+use std::path::Path;
 
-/// Rejects input that cannot be a unified diff, with a message naming the likely cause. Accepts
-/// empty or whitespace-only input as a diff with no changes.
-pub(crate) fn validate_diff_input(diff: &str) -> anyhow::Result<()> {
-    if diff.trim().is_empty() {
-        // A diff tool prints nothing when nothing changed, such as on a clean working tree.
-        return Ok(());
-    }
-    if diff.lines().any(|line| line.starts_with('\u{1b}')) {
-        anyhow::bail!("stdin carries ANSI color escapes, which cannot be parsed as a diff");
-    }
-    if !diff
-        .lines()
-        .any(|line| line.starts_with("diff --git ") || line.starts_with("--- "))
-    {
-        anyhow::bail!("stdin is not a unified diff: no line starts with `diff --git ` or `--- `");
-    }
-    Ok(())
-}
-
-/// Extracts line changes from a unified diff patch string.
+/// Parses a unified diff into the changes it makes, grouped by repository path.
 ///
-/// Parses a patch/diff string and extracts all line changes grouped by file path.
-/// Deleted files are ignored and not included in the result.
-pub(crate) fn line_changes_from_diff(
-    patch_diff: &str,
-    file_system: &impl FileSystem,
-) -> anyhow::Result<DiffChanges> {
-    let mut result = HashMap::new();
-    for patched_file in PatchSet::from_str(patch_diff)? {
-        if patched_file.is_removed_file() {
-            // Deleted files are ignored.
-            continue;
-        }
-        let Some(target_path) = target_path(
-            &patched_file.source_file,
-            &patched_file.target_file,
-            file_system,
-        )?
-        else {
-            // The header points at no file, e.g. the "/dev/null" side of a deletion.
+/// A changed binary file maps to empty [`LineChanges`], so whole-file checks see that it changed.
+/// Deleted files and symlinks are left out.
+///
+/// # Errors
+/// Returns an error if `diff` is malformed, or a path in it can't be resolved inside the
+/// repository.
+pub(crate) fn parse(diff: &str, file_system: &impl FileSystem) -> anyhow::Result<DiffChanges> {
+    let mut result: HashMap<RepoPath, LineChanges> = HashMap::new();
+    for patched_file in parse_patch(diff)? {
+        let Some(target_path) = resolve_target(patched_file.target, file_system)? else {
             continue;
         };
         if file_system.is_symlink(&target_path) {
@@ -57,58 +31,81 @@ pub(crate) fn line_changes_from_diff(
             // the lines of that file.
             continue;
         }
-        let changes = line_changes(&patched_file).with_context(|| {
-            format!("failed to extract line changes from the diff for \"{target_path}\"")
-        })?;
-        result.insert(target_path, changes);
+        match patched_file.kind {
+            PatchedFileKind::Text(hunks) => {
+                let changes = line_changes(&hunks).with_context(|| {
+                    format!("failed to extract line changes from the diff for \"{target_path}\"")
+                })?;
+                result.insert(target_path, changes);
+            }
+            PatchedFileKind::Binary => {
+                result.entry(target_path).or_default();
+            }
+        }
     }
     Ok(DiffChanges(result))
 }
 
-fn line_changes(patched_file: &PatchedFile) -> anyhow::Result<LineChanges> {
-    let mut line_changes = Vec::new();
-    let mut removed: Vec<&Line> = Vec::new();
-    let mut added: Vec<&Line> = Vec::new();
-    for hunk in patched_file.hunks() {
-        // Target-file line of the last added/context line seen, so pure-deletion groups can be
-        // anchored in target coordinates. A zero-length target start denotes the line before the
-        // deletion gap; a non-zero start is the hunk's first target line.
-        let mut last_target_line = if hunk.target_length == 0 {
-            hunk.target_start
-        } else {
-            hunk.target_start.saturating_sub(1)
-        };
-        for line in hunk.lines() {
-            if line.is_added() {
-                added.push(line);
-                last_target_line = line
-                    .target_line_no
-                    .expect("an added or context line is in the target file");
-            } else if line.is_removed() {
-                removed.push(line);
-            } else if line.is_context() {
-                flush_group(
-                    &mut removed,
-                    &mut added,
-                    last_target_line + 1,
-                    &mut line_changes,
-                )?;
-                last_target_line = line
-                    .target_line_no
-                    .expect("an added or context line is in the target file");
-            }
-            // Other line types (the "\ No newline at end of file" marker) can appear between the
-            // removed and added runs of a group and must not affect grouping.
+/// Resolves a parsed file target to its repository path. Returns `None` for a
+/// [`FileTarget::RepoRelative`] path that is not in the working tree.
+fn resolve_target(
+    target: FileTarget<'_>,
+    file_system: &impl FileSystem,
+) -> anyhow::Result<Option<RepoPath>> {
+    match target {
+        FileTarget::Header { source, target } => target_path(source, target, file_system).map(Some),
+        FileTarget::RepoRelative(path) => {
+            let path = RepoPath::from_relative(Path::new(path))?;
+            // Plain `hg diff` prints the same `Binary file … has changed` line for a deleted file
+            // as for a changed one.
+            Ok(file_system.exists(path.as_path()).then_some(path))
         }
-        // Change groups never span hunks.
-        flush_group(
-            &mut removed,
-            &mut added,
-            last_target_line + 1,
-            &mut line_changes,
-        )?;
+    }
+}
+
+/// One added line in a change group, paired with its 1-based target line number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct AddedLine<'a> {
+    line_no: usize,
+    text: &'a str,
+}
+
+fn line_changes(hunks: &[Hunk<'_>]) -> anyhow::Result<LineChanges> {
+    let mut line_changes = Vec::new();
+    for hunk in hunks {
+        collect_hunk_changes(hunk, &mut line_changes)?;
     }
     Ok(line_changes.into_iter().collect())
+}
+
+fn collect_hunk_changes(hunk: &Hunk<'_>, line_changes: &mut Vec<LineChange>) -> anyhow::Result<()> {
+    let mut removed: Vec<&str> = Vec::new();
+    let mut added: Vec<AddedLine<'_>> = Vec::new();
+    // Target-file line of the last added/context line seen, so pure-deletion groups can be
+    // anchored in target coordinates. A zero-length target start denotes the line before the
+    // deletion gap; a non-zero start is the hunk's first target line.
+    let mut last_target_line = if hunk.target_length == 0 {
+        hunk.target_start
+    } else {
+        hunk.target_start.saturating_sub(1)
+    };
+    for &line in &hunk.lines {
+        match line {
+            HunkLine::Added { line_no, text } => {
+                added.push(AddedLine { line_no, text });
+                last_target_line = line_no;
+            }
+            HunkLine::Removed { text } => {
+                removed.push(text);
+            }
+            HunkLine::Context { line_no } => {
+                flush_group(&mut removed, &mut added, last_target_line + 1, line_changes)?;
+                last_target_line = line_no;
+            }
+        }
+    }
+    // Change groups never span hunks.
+    flush_group(&mut removed, &mut added, last_target_line + 1, line_changes)
 }
 
 /// Appends `line_change` to `line_changes`, enforcing ascending order by line.
@@ -137,8 +134,8 @@ fn push_line_change(
 /// A change group is a contiguous run of removed and added lines between context lines (or hunk
 /// boundaries).
 fn flush_group(
-    removed: &mut Vec<&Line>,
-    added: &mut Vec<&Line>,
+    removed: &mut Vec<&str>,
+    added: &mut Vec<AddedLine<'_>>,
     deletion_anchor_line: usize,
     line_changes: &mut Vec<LineChange>,
 ) -> anyhow::Result<()> {
@@ -154,8 +151,8 @@ fn flush_group(
 /// Gives one [`LineChangeKind::Deleted`] at `deletion_anchor_line` when the group only removed
 /// lines, one change for each added line otherwise, and none for an empty group.
 fn group_changes(
-    removed: &[&Line],
-    added: &[&Line],
+    removed: &[&str],
+    added: &[AddedLine<'_>],
     deletion_anchor_line: usize,
 ) -> Vec<LineChange> {
     if added.is_empty() {
@@ -176,9 +173,7 @@ fn group_changes(
         .iter()
         .enumerate()
         .map(|(i, added_line)| LineChange {
-            line: added_line
-                .target_line_no
-                .expect("an added line is in the target file"),
+            line: added_line.line_no,
             kind: match &matched_removed_idxes {
                 // The group removed nothing, so the line is an insertion: it brings a line break
                 // that was not there before, on top of the characters it holds.
@@ -186,7 +181,7 @@ fn group_changes(
                 // The group rewrote the lines it removed into these, so it added no line break.
                 Some(idxes) => LineChangeKind::Modified(changed_ranges(
                     idxes[i].map(|j| removed[j]),
-                    added_line,
+                    added_line.text,
                 )),
             },
         })
@@ -195,13 +190,13 @@ fn group_changes(
 
 /// The character ranges of `added_line` that differ from `counterpart`, the removed line it is
 /// paired with, in order. The whole line when it has no counterpart.
-fn changed_ranges(counterpart: Option<&Line>, added_line: &Line) -> Vec<Range<usize>> {
+fn changed_ranges(counterpart: Option<&str>, added_line: &str) -> Vec<Range<usize>> {
     match counterpart {
-        Some(removed_line) => line_diff(&removed_line.value, &added_line.value),
+        Some(removed_line) => line_diff(removed_line, added_line),
         // A line the pairing found no counterpart for is still part of the group's rewrite, and
         // every character it holds differs - but nothing past them does.
         None => {
-            let whole_line = 0..added_line.value.chars().count();
+            let whole_line = 0..added_line.chars().count();
             vec![whole_line]
         }
     }
@@ -225,14 +220,14 @@ const MAX_SIMILARITY_PAIRING_BYTES: usize = 1 << 16;
 /// even when the group's removed/added counts differ, instead of degrading it to a whole-line
 /// change.
 /// If no lines are removed returns `None`.
-fn align_added_to_removed(removed: &[&Line], added: &[&Line]) -> Option<Vec<Option<usize>>> {
+fn align_added_to_removed(removed: &[&str], added: &[AddedLine<'_>]) -> Option<Vec<Option<usize>>> {
     if removed.is_empty() {
         return None;
     }
     let total_bytes: usize = removed
         .iter()
-        .chain(added.iter())
-        .map(|line| line.value.len())
+        .map(|line| line.len())
+        .chain(added.iter().map(|line| line.text.len()))
         .sum();
     if removed.len() * added.len() > MAX_SIMILARITY_PAIRING_PAIRS
         || total_bytes > MAX_SIMILARITY_PAIRING_BYTES
@@ -246,11 +241,7 @@ fn align_added_to_removed(removed: &[&Line], added: &[&Line]) -> Option<Vec<Opti
             added
                 .iter()
                 .map(|added_line| {
-                    similar::TextDiff::from_chars(
-                        removed_line.value.as_str(),
-                        added_line.value.as_str(),
-                    )
-                    .ratio()
+                    similar::TextDiff::from_chars(*removed_line, added_line.text).ratio()
                 })
                 .collect()
         })
@@ -433,75 +424,6 @@ mod modified_line_ranges_tests {
 }
 
 #[cfg(test)]
-mod validate_diff_input_tests {
-    use super::*;
-
-    #[test]
-    fn colorized_input_returns_error() {
-        // What `git diff --color=always` produces: the header lines carry SGR escapes.
-        let diff = "\u{1b}[1mdiff --git a/rules.py b/rules.py\u{1b}[m\n\
-\u{1b}[1m--- a/rules.py\u{1b}[m\n\
-\u{1b}[1m+++ b/rules.py\u{1b}[m\n\
-\u{1b}[36m@@ -1 +1 @@\u{1b}[m\n\
-\u{1b}[31m-apple\u{1b}[m\n\
-\u{1b}[32m+banana\u{1b}[m\n";
-
-        let err = validate_diff_input(diff).unwrap_err();
-
-        assert!(
-            err.to_string().contains("ANSI color escapes"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn input_without_a_diff_header_returns_error() {
-        let err = validate_diff_input("apple\nbanana\n").unwrap_err();
-
-        assert!(
-            err.to_string().contains("not a unified diff"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn deletion_only_diff_is_accepted() -> anyhow::Result<()> {
-        let diff = "diff --git a/rules.py b/rules.py\n\
-deleted file mode 100644\n\
-index 1234567..0000000\n\
---- a/rules.py\n\
-+++ /dev/null\n\
-@@ -1,2 +0,0 @@\n\
--apple\n\
--banana\n";
-
-        validate_diff_input(diff)
-    }
-
-    #[test]
-    fn empty_input_is_accepted() -> anyhow::Result<()> {
-        validate_diff_input("")
-    }
-
-    #[test]
-    fn whitespace_only_input_is_accepted() -> anyhow::Result<()> {
-        validate_diff_input(" \n\t\n")
-    }
-
-    #[test]
-    fn diff_without_git_headers_is_accepted() -> anyhow::Result<()> {
-        // Not every unified diff comes from Git; `diff -u` output has no `diff --git` line.
-        let diff = "--- rules.py\n\
-+++ rules.py\n\
-@@ -1 +1 @@\n\
--apple\n\
-+banana\n";
-
-        validate_diff_input(diff)
-    }
-}
-
-#[cfg(test)]
 #[expect(
     clippy::single_range_in_vec_init,
     reason = "a `Vec` of one range is the expected value here"
@@ -559,7 +481,7 @@ mod tests {
 
     /// Parses `diff` against an ordinary working tree.
     fn changes(diff: &str) -> anyhow::Result<DiffChanges> {
-        line_changes_from_diff(diff, &TypicalRepo)
+        parse(diff, &TypicalRepo)
     }
 
     /// A working tree containing exactly the named files.
@@ -570,41 +492,6 @@ mod tests {
                 .map(|path| ((*path).to_string(), String::new()))
                 .collect::<HashMap<_, _>>(),
         )
-    }
-
-    #[test]
-    fn keeps_a_top_level_directory_named_like_the_git_prefix() -> anyhow::Result<()> {
-        // Git writes `b/b/rules.py` for a file in a top-level directory named `b`. Stripping every
-        // repeated prefix would leave `rules.py` and validate an unrelated file.
-        let diff = "diff --git a/b/rules.py b/b/rules.py\n\
---- a/b/rules.py\n\
-+++ b/b/rules.py\n\
-@@ -1 +1 @@\n\
--apple\n\
-+banana\n";
-        let files = tree(&["b/rules.py", "rules.py"]);
-        let result = line_changes_from_diff(diff, &files)?;
-        assert!(result.mentions(&key("b/rules.py")));
-        assert!(!result.mentions(&key("rules.py")));
-        Ok(())
-    }
-
-    #[test]
-    fn decodes_a_quoted_non_ascii_target_path() -> anyhow::Result<()> {
-        let diff = "diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n\
---- \"a/caf\\303\\251.py\"\n\
-+++ \"b/caf\\303\\251.py\"\n\
-@@ -1 +1 @@\n\
--apple\n\
-+banana\n";
-        let files = tree(&["café.py"]);
-        let result = line_changes_from_diff(diff, &files)?;
-        assert!(
-            result.mentions(&key("café.py")),
-            "unexpected keys: {:?}",
-            result.files().collect::<Vec<_>>()
-        );
-        Ok(())
     }
 
     #[test]
@@ -841,7 +728,7 @@ index f384549..46c7533 100644
  four
 -five brown foxes
 +five own boxes
- ",
+",
         )?;
         assert_eq!(
             line_changes.for_file(&key("a.txt")).0,
@@ -1017,23 +904,6 @@ index f384549..a9c7698 100644
         // Consecutive deleted lines are treated as a single one-line range because they no longer
         // exist in the target file.
         assert_eq!(line_changes.for_file(&key("a.txt")).0, vec![deleted(2)]);
-        Ok(())
-    }
-
-    #[test]
-    fn all_lines_deleted_treated_as_deleted_file() -> anyhow::Result<()> {
-        let line_changes = changes(
-            r"diff --git a/a.txt b/a.txt
-index f384549..e69de29 100644
---- a/a.txt
-+++ b/a.txt
-@@ -1,4 +0,0 @@
--one
--two
--three
--four",
-        )?;
-        assert!(line_changes.0.is_empty());
         Ok(())
     }
 
@@ -1257,27 +1127,6 @@ index f384549..b4b0c67 100644
         Ok(())
     }
     #[test]
-    fn modified_last_line_without_trailing_newline_returns_single_line_change_with_ranges()
-    -> anyhow::Result<()> {
-        let line_changes = changes(
-            r"diff --git a/a.txt b/a.txt
-index f384549..b4b0c67 100644
---- a/a.txt
-+++ b/a.txt
-@@ -5 +5 @@
--#  </block>
-\ No newline at end of file
-+# </block>
-\ No newline at end of file",
-        )?;
-        let changes = &line_changes.for_file(&key("a.txt")).0;
-        assert_eq!(changes.len(), 1, "unexpected changes: {changes:?}");
-        assert_eq!(changes[0].line, 5);
-        assert!(matches!(changes[0].kind, LineChangeKind::Modified(_)));
-        Ok(())
-    }
-
-    #[test]
     fn new_file_diff_returns_line_changes_for_every_line() -> anyhow::Result<()> {
         let line_changes = changes(
             r#"diff --git a/example.rs b/example.rs
@@ -1295,24 +1144,6 @@ index 0000000..710d1d9
             line_changes.for_file(&key("example.rs")).0,
             vec![added(1), added(2), added(3)]
         );
-        Ok(())
-    }
-
-    #[test]
-    fn deleted_file_diff_is_ignored() -> anyhow::Result<()> {
-        let line_changes = changes(
-            r"diff --git a/a.txt b/a.txt
-deleted file mode 100644
-index f384549..0000000
---- a/a.txt
-+++ /dev/null
-@@ -1,4 +0,0 @@
--one
--two
--three
--four",
-        )?;
-        assert!(line_changes.0.is_empty());
         Ok(())
     }
 
@@ -1336,7 +1167,7 @@ new file mode 120000
 
         let files = tree(&["AGENTS.md"]).with_symlinks(&[("CLAUDE.md", "AGENTS.md")]);
 
-        let result = line_changes_from_diff(diff, &files)?;
+        let result = parse(diff, &files)?;
 
         assert!(result.mentions(&key("AGENTS.md")));
         assert!(!result.mentions(&key("CLAUDE.md")));
@@ -1344,42 +1175,67 @@ new file mode 120000
     }
 
     #[test]
-    fn diff_with_parent_dir_traversal_target_path_returns_error() {
-        let err = changes(
-            r"diff --git a/../../../etc/passwd b/../../../etc/passwd
-new file mode 100644
-index 0000000..710d1d9
---- /dev/null
-+++ b/../../../etc/passwd
-@@ -0,0 +1,1 @@
-+pwned
+    fn changed_binary_file_is_mentioned_without_line_changes() -> anyhow::Result<()> {
+        let result = changes(
+            r"diff --git a/docs/red.png b/docs/red.png
+index d919ccf..fe5d88c 100644
+Binary files a/docs/red.png and b/docs/red.png differ
 ",
-        )
-        .unwrap_err();
+        )?;
         assert!(
-            err.to_string().contains("escapes the repository root"),
-            "unexpected error: {err}"
+            result.mentions(&key("docs/red.png")),
+            "expected binary file to be mentioned"
         );
+        assert!(
+            result.for_file(&key("docs/red.png")).is_empty(),
+            "binary file should have no line changes"
+        );
+        Ok(())
     }
 
     #[test]
-    fn diff_with_absolute_target_path_returns_error() {
-        // Git never writes an absolute target, so this is rejected for carrying no path prefix
-        // before the traversal check is ever reached. Either way it must not resolve.
-        let err = changes(
-            r"diff --git a/etc/passwd b/etc/passwd
-new file mode 100644
-index 0000000..710d1d9
---- /dev/null
-+++ /etc/passwd
-@@ -0,0 +1,1 @@
-+pwned
-",
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("no recognized path prefix"),
-            "unexpected error: {err}"
+    fn binary_entry_after_text_entry_for_same_file_keeps_line_changes() -> anyhow::Result<()> {
+        let diff = r"diff --git a/file.txt b/file.txt
+--- a/file.txt
++++ b/file.txt
+@@ -1 +1,2 @@
+ one
++two
+diff --git a/file.txt b/file.txt
+Binary files a/file.txt and b/file.txt differ
+";
+        let result = changes(diff)?;
+        assert_eq!(
+            result.for_file(&key("file.txt")).0,
+            vec![added(2)],
+            "binary entry must not erase text line changes"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mercurial_binary_file_is_mentioned() -> anyhow::Result<()> {
+        let diff = r"diff -r fda217069c47 docs/red.png
+Binary file docs/red.png has changed
+";
+        let result = parse(diff, &tree(&["docs/red.png"]))?;
+        assert!(
+            result.mentions(&key("docs/red.png")),
+            "expected Mercurial binary file to be mentioned"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deleted_mercurial_binary_file_is_ignored() -> anyhow::Result<()> {
+        let diff = r"diff -r fda217069c47 docs/gone.png
+Binary file docs/gone.png has changed
+";
+        let result = parse(diff, &tree(&["docs/kept.png"]))?;
+        assert!(
+            !result.mentions(&key("docs/gone.png")),
+            "a deleted file must not be marked changed"
+        );
+        Ok(())
     }
 }

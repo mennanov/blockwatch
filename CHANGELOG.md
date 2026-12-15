@@ -12,6 +12,16 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Fixed
+
+- `affects` now recognizes changed binary files in a diff, so whole-file targets such as
+  `affects="docs/images/settings.png"` pass when the binary file changes alongside the block. It
+  works with default unified diffs (`Binary files … differ`), `git diff --binary` and `hg diff --git`
+  (`GIT binary patch`), `jj diff --git`, and plain `hg diff` (`Binary file … has changed`)
+  ([#196](https://github.com/mennanov/blockwatch/issues/196)).
+- `--diff` now fails when a hunk holds more changed lines than its `@@` line says. Before, the extra
+  lines were skipped, so blocks they changed went unchecked.
+
 ## [0.23.3] - 2026-12-10
 
 ### Fixed

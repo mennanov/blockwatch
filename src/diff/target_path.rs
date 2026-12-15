@@ -10,7 +10,7 @@ use winnow::prelude::*;
 use winnow::token::{one_of, take_while};
 
 /// The stand-in Git writes for the missing side of an added or deleted file.
-const DEV_NULL: &str = "/dev/null";
+pub(super) const DEV_NULL: &str = "/dev/null";
 
 /// The one-component prefixes Git puts ahead of a diff path: `a/` and `b/` by default, and the
 /// four `diff.mnemonicPrefix` spellings. Any other prefix, or none, is rejected — see
@@ -25,16 +25,12 @@ const DIFF_PATH_PREFIXES: [&str; 6] = ["a/", "b/", "i/", "w/", "c/", "o/"];
 /// none is rejected rather than guessed at. See "Supported Diff Input" in `docs/cli.md`.
 ///
 /// The path is returned whether or not it points at an existing file; `parse_blocks` decides
-/// whether an absent one matters.
+/// whether an absent one matters. A `/dev/null` target carries no prefix, so it is rejected too.
 pub(super) fn target_path(
     source: &str,
     target: &str,
     file_system: &impl FileSystem,
-) -> anyhow::Result<Option<RepoPath>> {
-    if target == DEV_NULL {
-        // The missing side of a deleted file; there is nothing to validate.
-        return Ok(None);
-    }
+) -> anyhow::Result<RepoPath> {
     let decoded_target = unquote_git_path(target)?;
     let decoded_source = if source == DEV_NULL {
         None
@@ -81,7 +77,7 @@ pub(super) fn target_path(
         path
     };
 
-    Ok(Some(path))
+    Ok(path)
 }
 
 /// Decodes a diff-header path, undoing the C-style quoting Git applies to paths that contain
@@ -173,9 +169,7 @@ mod tests {
     fn diff_target_strips_the_default_prefix() -> anyhow::Result<()> {
         let files = tree(&["src/main.rs"]);
         assert_eq!(
-            target_path("a/src/main.rs", "b/src/main.rs", &files)?
-                .unwrap()
-                .as_str(),
+            target_path("a/src/main.rs", "b/src/main.rs", &files)?.as_str(),
             "src/main.rs"
         );
         Ok(())
@@ -187,9 +181,7 @@ mod tests {
         // component is Git's prefix.
         let files = tree(&["b/rules.py"]);
         assert_eq!(
-            target_path("a/b/rules.py", "b/b/rules.py", &files)?
-                .unwrap()
-                .as_str(),
+            target_path("a/b/rules.py", "b/b/rules.py", &files)?.as_str(),
             "b/rules.py"
         );
         Ok(())
@@ -199,9 +191,7 @@ mod tests {
     fn diff_target_strips_a_mnemonic_prefix() -> anyhow::Result<()> {
         let files = tree(&["rules.py"]);
         assert_eq!(
-            target_path("i/rules.py", "w/rules.py", &files)?
-                .unwrap()
-                .as_str(),
+            target_path("i/rules.py", "w/rules.py", &files)?.as_str(),
             "rules.py"
         );
         Ok(())
@@ -225,19 +215,12 @@ mod tests {
         // has one. Under --no-prefix the unstripped reading is the real file.
         let files = tree(&["b/x.py"]);
         assert_eq!(
-            target_path("/dev/null", "b/x.py", &files)?
-                .unwrap()
-                .as_str(),
+            target_path("/dev/null", "b/x.py", &files)?.as_str(),
             "b/x.py"
         );
         // With prefixes the stripped reading is.
         let files = tree(&["x.py"]);
-        assert_eq!(
-            target_path("/dev/null", "b/x.py", &files)?
-                .unwrap()
-                .as_str(),
-            "x.py"
-        );
+        assert_eq!(target_path("/dev/null", "b/x.py", &files)?.as_str(), "x.py");
         Ok(())
     }
 
@@ -288,20 +271,11 @@ mod tests {
     }
 
     #[test]
-    fn diff_target_of_a_deleted_file_is_skipped() -> anyhow::Result<()> {
-        let files = tree(&["rules.py"]);
-        assert_eq!(target_path("a/rules.py", "/dev/null", &files)?, None);
-        Ok(())
-    }
-
-    #[test]
     fn diff_target_of_a_new_file_drops_the_prefix() -> anyhow::Result<()> {
         // An added file's target carries a prefix like any other.
         let files = tree(&["src/added.py"]);
         assert_eq!(
-            target_path("/dev/null", "b/src/added.py", &files)?
-                .unwrap()
-                .as_str(),
+            target_path("/dev/null", "b/src/added.py", &files)?.as_str(),
             "src/added.py"
         );
         Ok(())
@@ -311,9 +285,7 @@ mod tests {
     fn diff_target_decodes_a_quoted_path() -> anyhow::Result<()> {
         let files = tree(&["café.py"]);
         assert_eq!(
-            target_path(r#""a/caf\303\251.py""#, r#""b/caf\303\251.py""#, &files)?
-                .unwrap()
-                .as_str(),
+            target_path(r#""a/caf\303\251.py""#, r#""b/caf\303\251.py""#, &files)?.as_str(),
             "café.py"
         );
         Ok(())

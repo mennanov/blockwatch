@@ -147,7 +147,8 @@ Each diff header points at a file, and `blockwatch` resolves that path against t
 
 - **Path prefixes are required.** Git writes each diff path behind a one-component prefix — `a/`
   and `b/` by default, or `i/`, `w/`, `c/` and `o/` under `diff.mnemonicPrefix`. Exactly one is removed, so a repository
-  directory that happens to share a prefix's name (a top-level `b/`, for example) is preserved.
+  directory that happens to share a prefix's name (a top-level `b/`, for example) is preserved. Plain Mercurial binary
+  lines (`Binary file path has changed`) have no prefix and are resolved from the repository root directly.
 - **Quoted paths are decoded.** Git's default `core.quotePath` writes a name containing non-ASCII characters, tabs,
   quotes or backslashes in an escaped form such as `"b/caf\303\251.py"`; the real name is recovered from it.
 

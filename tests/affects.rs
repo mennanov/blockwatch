@@ -306,7 +306,7 @@ diff --git a/tests/testdata/affects/sibling.md b/tests/testing_data
 index abc123..def456 100644
 --- a/tests/testdata/affects/sibling.md
 +++ b/tests/testdata/affects/sibling.md
-@@ -1,11 +1,9 @@
+@@ -1,11 +1,10 @@
  # Testing data for integration tests
 
  [//]: # (<block affects=":foo">)
@@ -877,5 +877,50 @@ index abc123..def456 100644
         .failure()
         .stderr(predicate::str::contains(
             "is modified, but tests/testdata/affects/nested_mapping_target.yaml#/image is not",
+        ));
+}
+
+const BINARY_SOURCE_DIFF: &str = r#"
+diff --git a/tests/testdata/affects/binary_source.rs b/tests/testdata/affects/binary_source.rs
+index abc123..def456 100644
+--- a/tests/testdata/affects/binary_source.rs
++++ b/tests/testdata/affects/binary_source.rs
+@@ -1,3 +1,3 @@
+ // <block affects="tests/testdata/affects/binary_target.png">
+-const COLOR: &str = "blue";
++const COLOR: &str = "red";
+ // </block>
+"#;
+
+#[test]
+fn diff_touching_a_binary_target_succeeds() {
+    let diff_content = format!(
+        "{BINARY_SOURCE_DIFF}{}",
+        r"diff --git a/tests/testdata/affects/binary_target.png b/tests/testdata/affects/binary_target.png
+index d919ccf..fe5d88c 100644
+Binary files a/tests/testdata/affects/binary_target.png and b/tests/testdata/affects/binary_target.png differ
+"
+    );
+
+    let mut cmd = cargo_bin_cmd!();
+    cmd.args(["--diff", "--only-changed"]);
+    cmd.write_stdin(diff_content)
+        .output()
+        .unwrap()
+        .assert()
+        .success();
+}
+
+#[test]
+fn diff_touching_only_the_source_of_a_binary_target_fails() {
+    let mut cmd = cargo_bin_cmd!();
+    cmd.args(["--diff", "--only-changed"]);
+    cmd.write_stdin(BINARY_SOURCE_DIFF)
+        .output()
+        .unwrap()
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "is modified, but tests/testdata/affects/binary_target.png is not",
         ));
 }

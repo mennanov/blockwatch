@@ -1,10 +1,12 @@
 //! The changes a diff makes to the files of the repository, line by line, and whether they touch a
 //! range of a file.
 
+mod patch;
+mod patch_parser;
 mod target_path;
 mod unified;
 
-pub(crate) use unified::{line_changes_from_diff, validate_diff_input};
+pub(crate) use unified::parse;
 
 use crate::position::Position;
 use crate::repo_path::RepoPath;
@@ -80,8 +82,8 @@ impl DiffChanges {
         self.0.get(file).unwrap_or(&NO_CHANGES)
     }
 
-    /// Whether the diff lists `file`. A listed file can have no line changes, such as a renamed
-    /// file whose lines are the same.
+    /// Whether the diff lists `file`. A listed file can have no line changes, such as a changed
+    /// binary file or a newly created empty file.
     pub(crate) fn mentions(&self, file: &RepoPath) -> bool {
         self.0.contains_key(file)
     }

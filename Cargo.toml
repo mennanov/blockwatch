@@ -93,7 +93,6 @@ tree-sitter-toml-ng = "0.7"
 tree-sitter-typescript = "0.23"
 tree-sitter-xml = "0.7"
 tree-sitter-yaml = "0.7"
-unidiff = "0.4.1"
 winnow = "1.0"
 
 [dev-dependencies]

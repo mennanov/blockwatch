@@ -87,7 +87,8 @@ diff --git a/tests/testdata/keep_sorted/orderings.py b/tests/testdata/keep_sorte
 index 1111111..2222222 100644
 --- a/tests/testdata/keep_sorted/orderings.py
 +++ b/tests/testdata/keep_sorted/orderings.py
-@@ -17,6 +17,7 @@ items = [
+@@ -17,6 +17,7 @@
+ items = [
      # <block keep-sorted="asc" keep-sorted-pattern="id: (?P<value>\d+)">
      "id: 1 apple",
      "id: 3 cherry",
@@ -109,7 +110,8 @@ diff --git a/tests/testdata/keep_sorted/orderings.py b/tests/testdata/keep_sorte
 index 1111111..2222222 100644
 --- a/tests/testdata/keep_sorted/orderings.py
 +++ b/tests/testdata/keep_sorted/orderings.py
-@@ -25,6 +25,7 @@ items = [
+@@ -25,6 +25,7 @@
+ more_items = [
      # <block keep-sorted="asc" keep-sorted-pattern="id: (?P<value>\d+)">
      "id: 1 apple",
      "id: 3 cherry",
@@ -233,7 +235,8 @@ diff --git a/tests/testdata/keep_sorted/orderings.py b/tests/testdata/keep_sorte
 index 1111111..2222222 100644
 --- a/tests/testdata/keep_sorted/orderings.py
 +++ b/tests/testdata/keep_sorted/orderings.py
-@@ -33,6 +33,7 @@ defaults_unsorted = [
+@@ -33,6 +33,7 @@
+ defaults_unsorted = [
      # <block keep-sorted>
      'b',
      'a',

@@ -12,7 +12,7 @@ diff --git a/tests/testdata/keep_unique/basic_and_pattern.py b/tests/testdata/ke
 index d69398d..c5cbb7f 100644
 --- a/tests/testdata/keep_unique/basic_and_pattern.py
 +++ b/tests/testdata/keep_unique/basic_and_pattern.py
-@@ -2,7 +2,7 @@ fruits = [
+@@ -2,6 +2,6 @@ fruits = [
      # <block keep-unique=>
      'apple',
      'banana',
