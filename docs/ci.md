@@ -17,7 +17,7 @@ Add to `.pre-commit-config.yaml` (installs a prebuilt binary from PyPI; no Rust 
 
 ```yaml
 - repo: https://github.com/mennanov/blockwatch
-  rev: v0.23.3  # Use latest release
+  rev: v0.23.4  # Use latest release
   hooks:
     - id: blockwatch
 ```
@@ -51,7 +51,7 @@ Or use a local hook with an already-installed `blockwatch` (e.g. Homebrew):
 
 ```yaml
 - repo: https://github.com/mennanov/blockwatch
-  rev: v0.23.3  # Use latest release
+  rev: v0.23.4  # Use latest release
   hooks:
     - id: blockwatch-commit-msg
 ```

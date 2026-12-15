@@ -533,15 +533,15 @@ blockwatch --format sarif 2> blockwatch.sarif
       "tool": {
         "driver": {
           "name": "blockwatch",
-          "version": "0.23.3",
-          "semanticVersion": "0.23.3",
+          "version": "0.23.4",
+          "semanticVersion": "0.23.4",
           "informationUri": "https://github.com/mennanov/blockwatch",
           "rules": [
             {
               "id": "keep-sorted",
               "name": "keep-sorted",
               "shortDescription": { "text": "Requires the lines of a block to stay in order." },
-              "helpUri": "https://github.com/mennanov/blockwatch/blob/v0.23.3/docs/validators/keep-sorted.md"
+              "helpUri": "https://github.com/mennanov/blockwatch/blob/v0.23.4/docs/validators/keep-sorted.md"
             }
           ]
         }

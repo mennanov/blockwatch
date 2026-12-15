@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.23.4] - 2026-12-15
+
 ### Fixed
 
 - `affects` now recognizes changed binary files in a diff, so whole-file targets such as
