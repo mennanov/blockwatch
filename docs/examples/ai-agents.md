@@ -33,7 +33,7 @@ missing.
 
 ## Size limits
 
-Cap `AGENTS.md` and `CLAUDE.md` at 200 lines (Claude Code's limit).
+Cap `AGENTS.md` and `CLAUDE.md` at 200 lines (Claude Code's recommended size).
 
 **blockwatch.toml**:
 
@@ -49,7 +49,7 @@ Fails when any matching file has over 200 non-blank lines.
 
 ## Skills
 
-Agent Skills limits: `name` <= 64 chars, `description` <= 1,024 chars, body <= 500 lines.
+Agent Skills limits: `name` <= 64 chars, `description` <= 1,024 chars. The spec also recommends <= 500 lines.
 
 **blockwatch.toml**:
 

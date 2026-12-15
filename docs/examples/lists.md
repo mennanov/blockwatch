@@ -153,7 +153,7 @@ linters:
     # </block>
 ```
 
-Fails: `gosec` is after `misspell`.
+Fails: `gosec` is after `govet` and `misspell`.
 
 - Works the same on `disable` and nested lists like `gocritic`'s `enabled-checks`.
 

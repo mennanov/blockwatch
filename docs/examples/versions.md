@@ -422,7 +422,8 @@ GOLANGCI_LINT_VERSION ?= v1.64.8
 # </block>
 
 lint:
-	go run github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run
+	curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b bin $(GOLANGCI_LINT_VERSION)
+	bin/golangci-lint run
 ```
 
 **.pre-commit-config.yaml**:
@@ -522,7 +523,8 @@ Fails: `go.mod` has a `replace` directive.
 
 - Put this rule in `blockwatch.toml`: `go mod edit -replace` appends at the end of `go.mod`, below any inline end tag.
 - Matching `=>` also catches lines inside `replace (...)` blocks.
-- Not needed if golangci-lint's `gomoddirectives` linter is enabled.
+- Not needed if golangci-lint's `gomoddirectives` linter is enabled with `exclude-forbidden: true` (by default it
+  allows `exclude`).
 
 ---
 

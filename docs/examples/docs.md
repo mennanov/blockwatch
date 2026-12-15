@@ -302,7 +302,7 @@ Fails: the table lists `custom-class` instead of `custom-style`.
 
 - `same-as-format="identifier"` matches `customStyle` with `custom-style`.
 - Keep each prop on one line; a multi-line `{ type, default }` matches `type` and `default` too.
-  `defineProps<OverlayProps>()` avoids this.
+  `defineProps<OverlayProps>()` avoids this, with `^(?P<value>\w+)\??:` to read optional props like `show?: boolean`.
 - Pattern starts with `[a-z]` to skip the table header.
 - Not needed if Storybook autodocs generates the table.
 
