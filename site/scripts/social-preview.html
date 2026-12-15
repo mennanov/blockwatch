@@ -1,0 +1,89 @@
+<!doctype html>
+<!--
+  The link preview image, site/public/social-preview.png. Edit this page, then run `npm run social-preview` in
+  site/ to render it again. The script passes the number of languages in the URL, so the footer matches the README.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Geist; src: url("../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: GeistMono; src: url("../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1200px; height: 630px; overflow: hidden; }
+body {
+  position: relative;
+  background:
+    radial-gradient(420px 320px at 170px 90px, rgba(245,165,36,0.10), transparent 70%),
+    radial-gradient(380px 260px at 980px 600px, rgba(245,165,36,0.05), transparent 70%),
+    #0e0e10;
+  color: #ececef;
+  font-family: Geist, sans-serif;
+}
+.topline { position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, #f5a524, #e0605d 60%, rgba(224,96,93,0.2)); }
+.left { position: absolute; left: 64px; top: 0; bottom: 0; width: 470px; }
+.brand { position: absolute; top: 72px; display: flex; align-items: center; gap: 18px; font-family: GeistMono; font-weight: 700; font-size: 36px; letter-spacing: -0.5px; }
+.brand svg { width: 42px; height: 42px; }
+h1 { position: absolute; top: 228px; font-family: GeistMono; font-weight: 700; font-size: 50px; line-height: 54px; letter-spacing: -1.5px; color: #f4f4f5; }
+h1 .dot { color: #f5a524; }
+.sub { position: absolute; top: 352px; font-size: 22px; line-height: 34px; color: #a9a9b2; }
+.foot { position: absolute; top: 540px; font-family: GeistMono; font-size: 15px; color: #8a8a93; white-space: nowrap; }
+.foot b { color: #f5a524; font-weight: 600; }
+.foot i { font-style: normal; color: #55555c; margin: 0 10px; }
+.card { position: absolute; left: 572px; width: 516px; background: #18181b; border: 1px solid #2c2c31; border-radius: 10px; font-family: GeistMono; font-size: 17px; }
+.card .head { height: 37px; padding: 0 18px; line-height: 36px; font-size: 14px; color: #c4c4cc; border-bottom: 1px solid #2c2c31; }
+.card .body { padding: 16px 20px; line-height: 27px; }
+.c1 { top: 89px; } .c2 { top: 229px; } .c3 { top: 423px; height: 118px; border-color: #3a2526; }
+.c3::before { content: ""; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 4px; background: #e0605d; border-radius: 10px 0 0 10px; }
+.k { color: #c792ea; } .s { color: #67d1e6; } .cm { color: #e8a443; } .op { color: #c792ea; }
+.pill { display: inline-block; padding: 0 6px; line-height: 26px; border-radius: 4px; font-weight: 700; }
+.good { background: #133d24; border: 1px solid #2f7a48; color: #f4f4f5; }
+.bad { background: #3d1a1a; border: 1px solid #8a3434; color: #f4f4f5; }
+.c3 .body { padding: 16px 22px; line-height: 29px; }
+.dollar { color: #8a8a93; }
+.x { color: #e0605d; } .red { color: #f0716b; font-weight: 700; }
+svg.wire { position: absolute; left: 0; top: 0; }
+</style>
+</head>
+<body>
+<div class="topline"></div>
+<div class="left">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" fill="none" stroke="#f5a524" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M11 8 5 16l6 8"/><path d="M21 8l6 8-6 8"/><path d="M12 16.5l3 3 5.5-6.5"/></svg>
+    blockwatch
+  </div>
+  <h1>Catch drift<br>on commit<span class="dot">.</span></h1>
+  <p class="sub">Keeps code, configs and docs in sync,<br>enforces codebase hygiene.</p>
+  <div class="foot"><b>blockwatch.sh</b><i>·</i><span id="languages"></span> languages<i>·</i>Pre-commit &amp; CI</div>
+</div>
+
+<div class="card c1">
+  <div class="head">settings.py</div>
+  <div class="body">HOST <span class="op">=</span> <span class="s">"0.0.0.0"</span><br>PORT <span class="op">=</span> <span class="pill good" id="p1">9090</span></div>
+</div>
+<div class="card c2">
+  <div class="head">Dockerfile</div>
+  <div class="body"><span class="cm"># &lt;block same-as="settings.py#/PORT"<br>#&nbsp;&nbsp;&nbsp;same-as-pattern="\d+"&gt;</span><br><span class="k">EXPOSE</span> <span class="pill bad" id="p2">8080</span><br><span class="cm"># &lt;/block&gt;</span></div>
+</div>
+<div class="card c3">
+  <div class="body"><span class="dollar">$</span> git <span class="s">commit</span><br><span class="x">✕</span> <b>blockwatch</b><br>&nbsp;&nbsp;Dockerfile&nbsp;&nbsp;<span class="red">8080 ≠ 9090</span></div>
+</div>
+
+<svg class="wire" width="1200" height="630" id="wire"></svg>
+<script>
+document.fonts.ready.then(() => {
+  document.getElementById('languages').textContent = new URLSearchParams(location.search).get('languages');
+  const a = document.getElementById('p1').getBoundingClientRect();
+  const b = document.getElementById('p2').getBoundingClientRect();
+  const y1 = a.top + a.height / 2, y2 = b.top + b.height / 2, x1 = a.right + 9, x2 = b.right + 10, X = 1114, r = 14;
+  const mid = (y1 + y2) / 2;
+  document.getElementById('wire').innerHTML = `
+    <circle cx="${x1}" cy="${y1}" r="3.5" fill="#3ccf6e"/>
+    <path d="M${x1 + 5} ${y1} H${X - r} Q${X} ${y1} ${X} ${y1 + r} V${y2 - r} Q${X} ${y2} ${X - r} ${y2} H${x2 + 2}" stroke="#e0605d" stroke-width="2" fill="none"/>
+    <path d="M${x2 + 10} ${y2 - 6} L${x2 + 1} ${y2} L${x2 + 10} ${y2 + 6}" stroke="#e0605d" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${X}" cy="${mid}" r="18" fill="#2a1616" stroke="#e0605d" stroke-width="2"/>
+    <text x="${X}" y="${mid + 7}" text-anchor="middle" font-family="GeistMono" font-size="21" font-weight="700" fill="#f4f4f5">≠</text>`;
+});
+</script>
+</body>
+</html>

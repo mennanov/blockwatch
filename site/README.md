@@ -17,6 +17,10 @@ published, and the build fails if one is missing from the sidebar. Notes and dra
 The landing page, `src/pages/index.astro`, reads the version, the languages, the validators and the agent prompt from
 `../README.md` and `../Cargo.toml` at build time.
 
+The link preview image, `public/social-preview.png`, is rendered from `scripts/social-preview.html`. Edit the page,
+then run `npm run social-preview`. It needs Google Chrome, or a Chrome binary in the `CHROME` variable. The footer
+takes the number of languages from the README's pitch.
+
 The site is published at <https://blockwatch.sh>, from a Cloudflare Pages project named `blockwatch-cli`.
 `../.github/workflows/site.yml` builds and deploys it on every push to `main` that changes the site or a file it reads.
 A pull request only builds it. If the build fails, nothing is deployed and the old site stays live. The deploy uses

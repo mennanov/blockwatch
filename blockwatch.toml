@@ -258,6 +258,12 @@ target-pattern = '<h1>(?P<value>[^<]+)</h1>'
 name = 'landing-heading'
 affects = 'site/public/social-preview.png'
 
+# The image is rendered from this page by site/scripts/social-preview.mjs.
+[[block]]
+target = 'site/scripts/social-preview.html'
+name = 'social-preview-source'
+affects = 'site/public/social-preview.png'
+
 # Every custom color and syntax token defined for dark mode must have a light-mode value too.
 [[block]]
 target = 'site/src/styles/theme.css#/:root'
