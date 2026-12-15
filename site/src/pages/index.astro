@@ -5,7 +5,7 @@ import '../styles/theme.css';
 import { Code } from 'astro:components';
 import logo from '../assets/logo.svg?raw';
 import Icon from '../components/Icon.astro';
-import { githubIcon, installIcon, languageIcon } from '../lib/icons';
+import { githubIcon, installIcon } from '../lib/icons';
 import {
 	agentPrompt,
 	installs,
@@ -417,14 +417,7 @@ same-as = 'app/settings.py#/PORT'`}
 			<section class="wrap">
 				<h2>{languages.length} languages</h2>
 				<ul class="languages">
-					{
-						languages.map((language) => (
-							<li>
-								<Icon icon={languageIcon(language)} />
-								{language}
-							</li>
-						))
-					}
+					{languages.map((language) => <li>{language}</li>)}
 				</ul>
 			</section>
 
@@ -1599,20 +1592,18 @@ same-as = 'app/settings.py#/PORT'`}
 		margin: 0;
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
+		row-gap: 0.35rem;
+		font-family: var(--sl-font-mono);
+		font-size: 0.9rem;
+		color: var(--muted);
 	}
 	.languages li {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		padding: 0.25rem 0.75rem 0.25rem 0.6rem;
-		border: 1px solid var(--line);
-		border-radius: 999px;
-		font-family: var(--sl-font-mono);
-		font-size: 0.85rem;
+		white-space: nowrap;
 	}
-	.languages {
-		--icon-fallback: var(--muted);
+	.languages li:not(:last-child)::after {
+		content: '·';
+		margin: 0 0.55rem;
+		color: var(--line);
 	}
 
 	.faq {

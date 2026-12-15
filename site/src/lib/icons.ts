@@ -1,45 +1,6 @@
-// The icons on the landing page: one for each language, each way to install and each agent prompt, and the GitHub logo.
+// The icons on the landing page: one for each way to install, and the GitHub logo.
 
-import {
-	siApachegroovy,
-	siBazel,
-	siCmake,
-	siCplusplus,
-	siCss,
-	siDart,
-	siDocker,
-	siDotenv,
-	siDotnet,
-	siElixir,
-	siGithub,
-	siGnubash,
-	siGo,
-	siGraphql,
-	siHcl,
-	siHomebrew,
-	siHtml5,
-	siJavascript,
-	siJson,
-	siKotlin,
-	siLua,
-	siMake,
-	siMarkdown,
-	siMdx,
-	siNixos,
-	siOcaml,
-	siOpenjdk,
-	siPhp,
-	siPrisma,
-	siPython,
-	siRuby,
-	siRust,
-	siScala,
-	siSwift,
-	siToml,
-	siTypescript,
-	siXml,
-	siYaml,
-} from 'simple-icons';
+import { siGithub, siHomebrew, siPython, siRust } from 'simple-icons';
 
 /**
  * An icon on a 24 by 24 grid. Simple Icons are filled shapes in a brand color. The few drawn here by hand are outlines
@@ -101,73 +62,10 @@ const fill = (icon: { path: string; hex: string }): Icon => ({
 	color: { dark: visible(icon.hex, darkPage, lightPage), light: visible(icon.hex, lightPage, darkPage) },
 });
 
-// Simple Icons has no logo for these, so they get a generic picture of what they are.
-const database: Icon = {
-	path: 'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Zm0 0v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
-	style: 'stroke',
-};
 const terminal: Icon = {
 	path: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm3 4 3 3-3 3m5 0h5',
 	style: 'stroke',
 };
-const codeFile: Icon = {
-	path: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8Zm0 0v5h5M10 12l-2 2.5 2 2.5m4-5 2 2.5-2 2.5',
-	style: 'stroke',
-};
-
-// Keys are the names in the README's list of languages. A name missing here fails the build, in `languageIcon`.
-const languageIcons: Record<string, Icon> = {
-	Bash: fill(siGnubash),
-	'C#': fill(siDotnet),
-	'C/C++': fill(siCplusplus),
-	CMake: fill(siCmake),
-	CSS: fill(siCss),
-	Dart: fill(siDart),
-	Dockerfile: fill(siDocker),
-	Dotenv: fill(siDotenv),
-	Elixir: fill(siElixir),
-	Go: fill(siGo),
-	GraphQL: fill(siGraphql),
-	Groovy: fill(siApachegroovy),
-	HCL: fill(siHcl),
-	HTML: fill(siHtml5),
-	JSON: fill(siJson),
-	// Oracle's Java logo isn't in Simple Icons. OpenJDK is the open source Java.
-	Java: fill(siOpenjdk),
-	JavaScript: fill(siJavascript),
-	Kotlin: fill(siKotlin),
-	Lean: codeFile,
-	Lua: fill(siLua),
-	MDX: fill(siMdx),
-	Makefile: fill(siMake),
-	Markdown: fill(siMarkdown),
-	Nix: fill(siNixos),
-	OCaml: fill(siOcaml),
-	PHP: fill(siPhp),
-	Prisma: fill(siPrisma),
-	'Protocol Buffers': codeFile,
-	Python: fill(siPython),
-	Ruby: fill(siRuby),
-	Rust: fill(siRust),
-	SQL: database,
-	Scala: fill(siScala),
-	// Starlark has no logo. It is the language of Bazel's build files.
-	Starlark: fill(siBazel),
-	Swift: fill(siSwift),
-	TOML: fill(siToml),
-	TypeScript: fill(siTypescript),
-	XML: fill(siXml),
-	YAML: fill(siYaml),
-};
-
-/** Returns the icon of a language in the README's list. Throws if it has none, so a new language can't ship without one. */
-export function languageIcon(language: string): Icon {
-	const icon = languageIcons[language];
-	if (!icon) {
-		throw new Error(`no icon for the language "${language}": add one to src/lib/icons.ts`);
-	}
-	return icon;
-}
 
 // Keys are the tab names of the install commands in src/lib/repo.ts, plus the AI agent tab on the landing page.
 const installIcons: Record<string, Icon> = {

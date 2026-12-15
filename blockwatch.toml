@@ -251,15 +251,6 @@ same-as = 'src/validators/validator.rs:validator-registry'
 same-as-format = 'identifier'
 same-as-pattern = "^'?(?P<value>[a-z-]+)'?: \\{$"
 
-# Keep the landing page's language icon table sorted and matching README's supported languages (no orphaned icons).
-[[block]]
-target = 'site/src/lib/icons.ts#/languageIcons'
-name = 'language-icons'
-keep-sorted = true
-keep-sorted-pattern = "^'?(?P<value>[A-Za-z][^':]*)'?:"
-same-as = 'README.md:supported-grammar'
-same-as-pattern = "^'?(?P<value>[A-Za-z][^':]*)'?:"
-
 # Every custom color and syntax token defined for dark mode must have a light-mode value too.
 [[block]]
 target = 'site/src/styles/theme.css#/:root'
