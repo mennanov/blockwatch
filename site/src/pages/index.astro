@@ -5,7 +5,7 @@ import '../styles/theme.css';
 import { Code } from 'astro:components';
 import logo from '../assets/logo.svg?raw';
 import Icon from '../components/Icon.astro';
-import { githubIcon, installIcon } from '../lib/icons';
+import { githubIcon } from '../lib/icons';
 import {
 	agentPrompt,
 	installs,
@@ -288,7 +288,6 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 							{
 								installTabs.map((install, i) => (
 									<button role="tab" aria-selected={i === 0 ? 'true' : 'false'} data-tab={i}>
-										<Icon icon={installIcon(install.label)} />
 										{install.label}
 									</button>
 								))
@@ -343,9 +342,12 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 							</figure>
 							<figure class="file">
 								<figcaption>GitHub Actions</figcaption>
-								<Code code="- uses: mennanov/blockwatch-action@v1 # pin an exact release" lang="yaml" theme="css-variables" />
+								<Code code="- uses: mennanov/blockwatch-action@v1" lang="yaml" theme="css-variables" />
 							</figure>
 						</div>
+						<p class="muted">
+							See <a href="/docs/ci/#pinning-the-action">pinning the action</a> and other setups in <a href="/docs/ci/">CI and Git hooks</a>.
+						</p>
 					</li>
 				</ol>
 			</section>
@@ -1331,77 +1333,46 @@ same-as = 'app/settings.py#/PORT'`}
 		color: var(--accent);
 		font-family: var(--sl-font-mono);
 	}
-	/* The tabs sit on the top border of the box under them. The picked tab overlaps that border by 1px and paints over
-	   it, so the tab and the box read as one shape. */
 	.tabs {
-		position: relative;
-		z-index: 1;
 		display: flex;
 		flex-wrap: wrap;
-		margin-bottom: -1px;
+		gap: 0.25rem 1.25rem;
+		margin-bottom: 0.6rem;
+		border-bottom: 1px solid var(--line);
 	}
 	.tabs button {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.4rem;
 		font: inherit;
 		font-size: 0.85rem;
-		padding: 0.4rem 0.9rem;
-		/* A faint outline on every tab shows the bar's shape. The picked tab gets the full --line color. */
-		border: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+		padding: 0.35rem 0 0.5rem;
+		margin-bottom: -1px;
+		border: none;
+		border-bottom: 2px solid transparent;
 		background: none;
 		color: var(--muted);
 		cursor: pointer;
-	}
-	/* Neighbors share one border instead of drawing two side by side. */
-	.tabs button + button {
-		margin-left: -1px;
-	}
-	.tabs button:first-child {
-		border-top-left-radius: 0.5rem;
-	}
-	.tabs button:last-child {
-		border-top-right-radius: 0.5rem;
 	}
 	.tabs button:hover {
 		color: var(--text);
 	}
 	.tabs button[aria-selected='true'] {
-		position: relative;
-		border-color: var(--line);
-		border-bottom-color: var(--panel);
 		color: var(--text);
-		background: var(--panel);
-	}
-	.tabs + .panels > .copy-box {
-		border-top-left-radius: 0;
+		border-bottom-color: var(--accent);
 	}
 	.copy-box {
 		display: flex;
 		gap: 0.75rem;
-		align-items: flex-start;
+		align-items: center;
 		justify-content: space-between;
-		padding: 0.75rem;
+		padding: 0.65rem 0.75rem;
 		border: 1px solid var(--line);
 		border-radius: 0.5rem;
 		background: var(--panel);
 	}
+	.copy-box.prompt-box {
+		align-items: flex-start;
+	}
 	.copy-box[hidden] {
 		display: none;
-	}
-	/* All panels of a step share one cell and the hidden ones stay laid out, so the box is as tall as the tallest one.
-	   Without this the box would change height when a tab is picked, and the page below it would jump. */
-	.panels {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-	}
-	.panels > .copy-box {
-		grid-area: 1 / 1;
-		align-items: center;
-	}
-	.panels > .copy-box[hidden] {
-		display: flex;
-		visibility: hidden;
 	}
 	.copy-box code,
 	.copy-box :global(.astro-code) {
