@@ -6,9 +6,8 @@
 [![Downloads](https://img.shields.io/crates/d/blockwatch)](https://crates.io/crates/blockwatch)
 
 [//]: # (<block name="pitch">)
-Some parts of a codebase have to change together: a function and its docs, or a value duplicated across configs. Others
-are codebase hygiene: keeping lists sorted, `CLAUDE.md` short, or `replace` lines out of `go.mod`. Write those rules in
-comments or in `blockwatch.toml`, and your pre-commit hook or CI fails when a change breaks them.
+Lints cross-file rules and codebase hygiene: keep values equal across files, require docs to change with code, keep
+lists sorted, or cap line counts. Put rules in comments or `blockwatch.toml`, and run them in pre-commit or CI.
 
 Supports [39 languages](#supported-languages).
 
@@ -16,15 +15,13 @@ Supports [39 languages](#supported-languages).
 
 ## Quick Start
 
-Install blockwatch:
+Install (for Windows and other methods, see [Installation](#installation)):
 
 ```shell
 brew install mennanov/blockwatch/blockwatch
 ```
 
-For Windows and other ways to install, see [Installation](#installation).
-
-Then paste this prompt into your AI coding agent:
+Paste this prompt into your coding agent:
 
 <!-- <block name="agent-prompt"> -->
 
@@ -35,25 +32,23 @@ Verify your blocks with `blockwatch`, then list each block you added and the mis
 
 <!-- </block> -->
 
-Review the blocks it adds and commit them. To check every future change, add blockwatch to your
-[pre-commit hook or CI](#ci-integration). You can also [install the skill](#ai-agents) so future agent runs know the
-rules too.
+Review and commit the blocks, then add blockwatch to [pre-commit or CI](#ci-integration). Optionally
+[install the skill](#ai-agents) for future agent sessions.
 
 ## How it works
 
-A block is a pair of tags inside comments around some lines of code. The rules go in the start tag. A file that can't
-hold a comment, such as JSON, gets its rules from `blockwatch.toml` instead.
+Wrap lines in comment tags with rules in the start tag, or declare blocks in `blockwatch.toml` for files without
+comments (like JSON).
 
-In this example, a web service listens on port 8080, and three files must agree on that number.
+Example: keep port `8080` equal across three files.
 
-**app/settings.py** holds the value. It needs no tag, because the other files point at the constant by its name,
-`app/settings.py#/PORT`:
+**app/settings.py** (referenced by symbol `app/settings.py#/PORT`, no tags needed):
 
 ```python
 PORT = 8080
 ```
 
-**Dockerfile** wraps the line in a block. The pattern `\d+` picks `8080` out of `EXPOSE 8080`:
+**Dockerfile** (regex `\d+` extracts `8080` from `EXPOSE 8080`):
 
 ```dockerfile
 FROM python:3.13-slim
@@ -62,7 +57,7 @@ EXPOSE 8080
 # </block>
 ```
 
-**deploy.json** can't hold a comment:
+**deploy.json** (JSON has no comments, so declare the block in `blockwatch.toml`):
 
 ```json
 {
@@ -71,7 +66,7 @@ EXPOSE 8080
 }
 ```
 
-So **blockwatch.toml** declares its block, around the `port` key:
+**blockwatch.toml**:
 
 ```toml
 [[block]]
@@ -79,65 +74,49 @@ target = 'deploy.json#/port'
 same-as = 'app/settings.py#/PORT'
 ```
 
-If you change `PORT` to `9090` and forget the other two files, `blockwatch` fails with exit code 1 and these messages:
+Change `PORT` to `9090` without updating the other files, and `blockwatch` exits with `1`:
 
 ```text
 Block Dockerfile:port at line 2 disagrees with app/settings.py#/PORT: ["8080"] != ["9090"]
 Block deploy.json:(unnamed) at line 1 of "blockwatch.toml" disagrees with app/settings.py#/PORT: ["8080"] != ["9090"]
 ```
 
-The output shows the values on each side. Update both files, and the run passes.
-
-A name after `#` points at a [symbol](docs/symbols.md): a constant in code, a key in JSON, TOML or YAML, a Markdown
-section, and more. Because `same-as` compares values directly, it doesn't need a diff. Running `blockwatch` on its own
-finds mismatches anywhere in the repository. The [other validators](#validators) make code and docs change together,
-keep lists sorted, and more.
+Names after `#` target [symbols](docs/symbols.md) (code constants, JSON/TOML/YAML keys, Markdown sections, etc.).
+`same-as` checks values directly with no diff needed. See [Validators](#validators) for diff-based and single-block
+rules.
 
 ## Examples
 
-The [examples](docs/examples/README.md) are ready rules for bugs that projects get again and again: a version bumped in
-one file only, an environment variable missing from `.env.example`, a key missing from `fr.json`. Some check things
-that no tool checked before. Each of these fails the run:
+See [Examples](docs/examples/README.md) for copy-paste rules:
 
-- [The folder map in `AGENTS.md`](docs/examples/ai-agents.md#folder-map) lists a folder that is gone.
-- [`CLAUDE.md` grows past 200 lines](docs/examples/ai-agents.md#size-limits), the limit in Claude Code's docs.
-- [A page of the app changes](docs/examples/docs.md#screenshots), but its screenshot in the docs doesn't.
-- [The Kubernetes grace period](docs/examples/shared-values.md#numbers-that-depend-on-each-other) is shorter than the
-  server's shutdown timeout.
+- [Folder map in `AGENTS.md`](docs/examples/ai-agents.md#folder-map) out of sync with `src/*/`.
+- [`CLAUDE.md` over 200 lines](docs/examples/ai-agents.md#size-limits).
+- [UI code changed without updating its screenshot](docs/examples/docs.md#screenshots).
+- [Kubernetes grace period](docs/examples/shared-values.md#numbers-that-depend-on-each-other) shorter than the server's
+  shutdown timeout.
 
 ## Validators
 
-Two validators work across files:
-
-- `affects` fails when a diff touches a block without also changing what it points to.
-- `same-as` fails when a block and its target hold different values. It needs no diff.
-
-Both can point to a block, a whole file, a specific value in a file like `package.json#/version`, a section of a
-Markdown file, an element or attribute in an XML file such as `pom.xml` or a `.csproj`, a declaration in a CSS file,
-a constant in a Go, C, C++, Python, Rust, TypeScript, JavaScript, Java, C#, Kotlin, Swift, PHP or Dart file, a
-variable in a `.env` file, shell script or Makefile, a field in a Protocol Buffers or Prisma file, or a value in a
-Terraform or other HCL file (see [Symbols](docs/symbols.md)). The other validators check a single block on their own:
-the things you'd otherwise have to nitpick in code review.
+Cross-file validators (`affects`, `same-as`) can target another block, a file, or a [symbol](docs/symbols.md) (such as
+`package.json#/version`, a Markdown heading, or a code constant). All other validators check a single block.
 
 <!-- <block name="available-validators" same-as-pattern='^\|\s*\[`(?P<value>[a-z-]+)`\]'> -->
 
-| Validator                                         | Description                                                                                  | Attributes                                                                                         |
-|---------------------------------------------------|----------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------|
-| [`affects`](docs/validators/affects.md)           | Forces linked blocks to be edited together (e.g. code and its docs); needs a diff            | `affects`                                                                                          |
-| [`same-as`](docs/validators/same-as.md)           | Asserts two or more blocks hold the same value, across languages and formats; no diff needed | `same-as`, `same-as-paths`, `same-as-pattern`, `same-as-symbols`, `same-as-mode`, `same-as-format` |
-| [`keep-sorted`](docs/validators/keep-sorted.md)   | Enforces alphabetical or numerical ordering on list items                                    | `keep-sorted`, `keep-sorted-pattern`, `keep-sorted-format`                                         |
-| [`keep-unique`](docs/validators/keep-unique.md)   | Prevents duplicate lines within a block                                                      | `keep-unique`                                                                                      |
-| [`line-pattern`](docs/validators/line-pattern.md) | Enforces that every line matches a regex, or that no line matches a forbidden one            | `line-pattern`, `line-pattern-forbidden`                                                           |
-| [`line-count`](docs/validators/line-count.md)     | Enforces lower or upper bounds on the number of lines in a block                             | `line-count`, `line-count-pattern`                                                                 |
-| [`check-ai`](docs/validators/check-ai.md)         | Validates content against natural language rules using an LLM                                | `check-ai`, `check-ai-pattern`                                                                     |
-| [`check-lua`](docs/validators/check-lua.md)       | Runs custom validation logic written in Lua                                                  | `check-lua`, `check-lua-pattern`, `check-lua-timeout`                                              |
+| Validator                                         | Description                                                         | Attributes                                                                                         |
+|---------------------------------------------------|---------------------------------------------------------------------|----------------------------------------------------------------------------------------------------|
+| [`affects`](docs/validators/affects.md)           | Requires linked blocks to change together in a diff                 | `affects`                                                                                          |
+| [`same-as`](docs/validators/same-as.md)           | Checks that two or more targets hold the same value; no diff needed | `same-as`, `same-as-paths`, `same-as-pattern`, `same-as-symbols`, `same-as-mode`, `same-as-format` |
+| [`keep-sorted`](docs/validators/keep-sorted.md)   | Requires list items to be sorted alphabetically or numerically      | `keep-sorted`, `keep-sorted-pattern`, `keep-sorted-format`                                         |
+| [`keep-unique`](docs/validators/keep-unique.md)   | Rejects duplicate lines in a block                                  | `keep-unique`                                                                                      |
+| [`line-pattern`](docs/validators/line-pattern.md) | Requires every line to match a regex, or forbids lines matching one | `line-pattern`, `line-pattern-forbidden`                                                           |
+| [`line-count`](docs/validators/line-count.md)     | Sets min or max line count on a block                               | `line-count`, `line-count-pattern`                                                                 |
+| [`check-ai`](docs/validators/check-ai.md)         | Checks content against a plain-English rule using an LLM            | `check-ai`, `check-ai-pattern`                                                                     |
+| [`check-lua`](docs/validators/check-lua.md)       | Runs custom validation in Lua                                       | `check-lua`, `check-lua-pattern`, `check-lua-timeout`                                              |
 
 <!-- </block> -->
 
-Every block can also take an optional `name` so other blocks can point to it, and a
-[`severity`](docs/validators/README.md#severity). Only `error`, the default, fails the run.
-
-See the [Validators Reference](docs/validators/README.md) for full details.
+Every block also accepts `name` and [`severity`](docs/validators/README.md#severity) (default: `error`; only `error`
+fails the run). See [Validators Reference](docs/validators/README.md).
 
 ## Installation
 
@@ -162,13 +141,12 @@ cargo install blockwatch
 
 <!-- </block> -->
 
-Prebuilt binaries are on the [Releases](https://github.com/mennanov/blockwatch/releases) page. Each archive is signed.
-See [Verifying a Download](SECURITY.md#verifying-a-download).
+Signed prebuilt binaries are on [Releases](https://github.com/mennanov/blockwatch/releases)
+([verify a download](SECURITY.md#verifying-a-download)).
 
 ## AI Agents
 
-The [skill](src/skill.md) tells an agent where blocks make sense, how to format them, and how to check its own work.
-`blockwatch skill` prints it. To install it globally for every project in Claude Code:
+Run `blockwatch skill` to print the [agent skill](src/skill.md). To install it globally in Claude Code:
 
 <!-- <block name="plugin-install"> -->
 
@@ -179,13 +157,12 @@ The [skill](src/skill.md) tells an agent where blocks make sense, how to format 
 
 <!-- </block> -->
 
-See [docs/agents.md](docs/agents.md) to set up the skill per project or for Cursor, Copilot, Codex, and other tools.
+See [docs/agents.md](docs/agents.md) for per-project setup and Cursor, Copilot, Codex, or other tools.
 
 ## Usage
 
-Running `blockwatch` on its own checks every block in the repository. With `--diff`, blockwatch reads a unified diff
-from stdin to enforce rules that need one, like `affects`. Adding `--only-changed` limits the check to only the blocks
-touched by that diff:
+`blockwatch` checks every block in the repository. Pass `--diff` with a unified diff on stdin for diff-based rules like
+`affects`, and add `--only-changed` to limit checks to modified blocks:
 
 ```shell
 # Check every block in the repository
@@ -194,13 +171,13 @@ blockwatch
 # Check specific files, directories or globs
 blockwatch src/main.rs docs "**/*.md"
 
-# Check every block, and enforce the rules that need a diff, such as `affects`
+# Check every block, and enforce diff-based rules like `affects`
 git diff --patch | blockwatch --diff
 
-# Check only the blocks the diff changed
+# Check only blocks touched by the diff
 git diff --patch | blockwatch --diff --only-changed
 
-# The same, for staged and unstaged changes
+# Same, for staged and unstaged changes
 git diff --patch HEAD | blockwatch --diff --only-changed
 
 # Dump all discovered blocks as JSON
@@ -210,8 +187,8 @@ blockwatch list
 blockwatch explain Dockerfile:port
 ```
 
-Rules live in comments, next to the code they describe. Settings that apply to the whole project, such as ignored
-paths, extension mappings, disabled validators, and skipped blocks, go into `blockwatch.toml` at the repository root:
+Project-wide settings and [virtual blocks](docs/cli.md#blocks-in-the-config-file) (for files without comments) go in
+`blockwatch.toml` at the repository root:
 
 ```toml
 ignore = ['**/generated/**']
@@ -221,26 +198,12 @@ disable = ['check-ai']
 ino = 'cpp'
 ```
 
-The config file can also declare [blocks](docs/cli.md#blocks-in-the-config-file), as in [How it works](#how-it-works):
-around a symbol, around the text a regex matches, or around a whole file. That is how a file that can't hold a tag gets
-rules, such as `package.json`, a prompt, or a module that a build copies as it is.
-
-To keep a known violation from failing the run without editing the source, pass its `address` from the output to
-`--suppress`. The violation is still reported. For the `Dockerfile` failure in [How it works](#how-it-works):
-
-```shell
-blockwatch --suppress Dockerfile:port:same-as:1037fd9c
-```
-
-A shorter address like `src/lib.rs` covers more violations. See
-[Suppressing a Violation](docs/cli.md#suppressing-a-violation).
-
-To check only some blocks, or to skip some, pass `FILE:BLOCK_NAME` to `--only-block` or `--skip-block`. The
-`only-blocks` and `skip-blocks` keys of `blockwatch.toml` do the same for every run. See
-[Selecting Blocks](docs/cli.md#selecting-blocks).
-
-See [docs/cli.md](docs/cli.md) for all CLI flags, execution modes, the [config file](docs/cli.md#config-file), path
-exclusions, and custom extension mappings.
+- **Suppress a violation:** pass its `address` (or a shorter prefix like `src/lib.rs`) to `--suppress`
+  (e.g. `blockwatch --suppress Dockerfile:port:same-as:1037fd9c`). See
+  [Suppressing a Violation](docs/cli.md#suppressing-a-violation).
+- **Filter blocks:** use `--only-block` / `--skip-block` with `FILE:BLOCK_NAME`, or `only-blocks` / `skip-blocks` in
+  `blockwatch.toml`. See [Selecting Blocks](docs/cli.md#selecting-blocks).
+- **Full CLI & config reference:** see [docs/cli.md](docs/cli.md).
 
 ## CI Integration
 
@@ -257,30 +220,21 @@ exclusions, and custom extension mappings.
 
 <!-- </block> -->
 
-**GitHub Actions**:
+**GitHub Actions** ([pin to a commit](docs/ci.md#pinning-the-action) to avoid moving `v1` tags):
 
 ```yaml
 - uses: mennanov/blockwatch-action@v1
 ```
 
-The `v1` tag moves to each new release of the action. To run only a release you chose, pin the action to a commit. See
-[Pinning the action](docs/ci.md#pinning-the-action).
-
-blockwatch exits with `1` when it finds at least one `error` violation, and with `2` when it can't finish the run, such
-as for a malformed tag. Otherwise it exits with `0`. Warnings, info, and hints are printed, but won't fail the run. See
-[Exit Codes](docs/cli.md#exit-codes).
-
-For GitHub code scanning, `blockwatch --format sarif` writes violations as a SARIF log instead of JSON. See
-[SARIF Output](docs/cli.md#sarif-output).
-
-For plain git hooks, local pre-commit setups, and sandboxing untrusted Lua scripts in fork pull requests, see
-[docs/ci.md](docs/ci.md).
+- **Exit codes:** `0` = pass (warnings/info/hints don't fail), `1` = `error` violations found, `2` = run error (e.g.
+  malformed tag). See [Exit Codes](docs/cli.md#exit-codes).
+- **SARIF:** use `blockwatch --format sarif` for GitHub code scanning ([SARIF Output](docs/cli.md#sarif-output)).
+- **More setups:** plain git hooks, local pre-commit, and Lua sandboxing in [docs/ci.md](docs/ci.md).
 
 ## Supported Languages
 
-blockwatch reads blocks in these languages. [Language detection](docs/cli.md#language-detection) lists the file names
-of each, such as `Gemfile` for Ruby. It also says how variants such as `Dockerfile.ci` are read, and copies such as
-`config.toml.example`.
+See [Language detection](docs/cli.md#language-detection) for exact file names (like `Gemfile`), variants
+(`Dockerfile.ci`), and copy suffixes (`config.toml.example`).
 
 <!-- <block name="supported-grammar" keep-sorted="asc" affects=":pitch"
      same-as-pattern="^- (?P<value>[^(]+?)(?: \(|$)"
@@ -328,8 +282,7 @@ of each, such as `Gemfile` for Ruby. It also says how variants such as `Dockerfi
 
 <!-- </block> -->
 
-A file whose name has no language, such as `.cu` or `.cuh`, is skipped. To check it too, map it to a supported
-extension with `-E` or in the `extensions` table of `blockwatch.toml`:
+Unknown extensions are skipped. Map them to a supported language with `-E` or `[extensions]` in `blockwatch.toml`:
 
 ```shell
 blockwatch -E cu=cpp -E cuh=cpp
@@ -337,14 +290,12 @@ blockwatch -E cu=cpp -E cuh=cpp
 
 ## Known Limitations
 
-- **Deleting a block deletes its rule, quietly.** If you delete a file or strip its tags, its rules are gone. The run
-  passes without warning you that a rule disappeared. Blocks still *pointing* at the deleted one do fail, as a missing
-  reference.
-- **A file with blocks must be UTF-8.** A file in another encoding, such as Latin-1, is skipped if it has no blocks. If
-  it has blocks, the run fails and shows the file. A UTF-16 file is skipped even when it has tags, because blockwatch
-  can't find them.
-- **Unsupported extensions are skipped silently.** A run that read nothing looks identical to a run that found no
-  problems. Run `blockwatch --verbosity summary` to see how many files were actually checked.
+- **Deleting a block removes its rule silently.** Other blocks pointing at it fail as missing references, but standalone
+  rules disappear without warning.
+- **Files with blocks must be UTF-8.** Non-UTF-8 files with tags (like Latin-1) fail the run; UTF-16 files are skipped
+  even if they contain tags.
+- **Unsupported extensions are skipped silently.** Run `blockwatch --verbosity summary` to see how many files were
+  checked.
 
 ## Contributing
 

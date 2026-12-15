@@ -1,21 +1,15 @@
 # Annotating Codebases with AI Agents
 
-Annotating an existing repository with `<block>` tags by hand can be repetitive. AI coding tools can automate this
-process by scanning your codebase, adding `<block>` comments in the appropriate language syntax, and running
-`blockwatch` to verify their changes.
-
-blockwatch comes with a skill that guides agents on where blocks add value, how tag parameters work, and how to test
-the resulting blocks. `blockwatch skill` prints it, so the text always matches the installed version. Its source is
-[`src/skill.md`](../src/skill.md).
+`blockwatch skill` prints the [agent skill](../src/skill.md) for the installed version. It tells coding agents where to
+add `<block>` tags, how attributes work, and how to verify them with `blockwatch`.
 
 ## 1. Install the CLI
 
-Make sure the `blockwatch` binary is installed locally so your agent can verify its work.
-See [Installation](../README.md#installation).
+Install `blockwatch` locally so the agent can verify its work ([Installation](../README.md#installation)).
 
 ## 2. Run the Agent
 
-Paste this prompt into your agent. The agent reads the skill and adds blocks to your project:
+Paste this prompt into your agent:
 
 <!-- <block same-as="README.md:agent-prompt"> -->
 
@@ -26,20 +20,19 @@ Verify your blocks with `blockwatch`, then list each block you added and the mis
 
 <!-- </block> -->
 
-The agent does not install the skill or edit your hooks or CI. Inspect the generated diff before committing to make
-sure every added block is necessary and accurate.
+Review the diff before committing. This prompt doesn't install the skill or edit hooks or CI.
 
 ## 3. Enable Automated Checks
 
-Set up pre-commit hooks or CI workflows to enforce rules on future changes. See [CI Integration](ci.md).
+Add pre-commit hooks or CI to check future changes ([CI Integration](ci.md)).
 
 ## Installing the Skill for Future Runs
 
-To make agents follow blockwatch rules in future sessions without pasting the prompt again, install the skill once:
+Install the skill once so agents load it automatically in future sessions.
 
 ### Claude Code
 
-Install the plugin once to make the skill available across all projects:
+Install globally across all projects (runs `blockwatch skill` on load, so it stays up to date):
 
 <!-- <block same-as="README.md:plugin-install"> -->
 
@@ -50,12 +43,9 @@ Install the plugin once to make the skill available across all projects:
 
 <!-- </block> -->
 
-The plugin's skill runs `blockwatch skill` each time it loads, so it always matches the installed version.
-
 ### Other AI Tools
 
-To set up a project by hand, save the stub from
-[Installing this skill](../src/skill.md#installing-this-skill) where your agent reads it:
+Save the stub from [Installing this skill](../src/skill.md#installing-this-skill) to your tool's config path:
 
 | Agent               | Location                                               |
 |---------------------|--------------------------------------------------------|
@@ -64,10 +54,9 @@ To set up a project by hand, save the stub from
 | **GitHub Copilot**  | `.github/copilot-instructions.md`                      |
 | **Codex / generic** | `AGENTS.md`                                            |
 
-`.github/copilot-instructions.md` and `AGENTS.md` hold other instructions too. Add only the stub's description there,
-and the sentence "Then run `blockwatch skill` and follow what it prints."
-
-Don't save the output of `blockwatch skill` itself. A saved copy goes stale when blockwatch is upgraded.
+- In `.github/copilot-instructions.md` and `AGENTS.md`, add only the stub's description and:
+  "Then run `blockwatch skill` and follow what it prints."
+- Don't commit the full output of `blockwatch skill`; a saved copy goes stale on upgrades.
 
 ---
 

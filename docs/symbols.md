@@ -1,8 +1,6 @@
 # Symbols
 
-A **symbol** is one value inside a file, such as the `version` key in `package.json`. A block points at a symbol with
-a target like `package.json#/version`. The part after `#` is the symbol's **path**. A target like `#/version` points
-into the block's own file.
+A **symbol** is a single value inside a file (e.g. `package.json#/version`, or `#/version` in the same file).
 
 ```rust
 // <block same-as="package.json#/version">
@@ -10,14 +8,12 @@ pub const VERSION: &str = "1.4.2";
 // </block>
 ```
 
-Three validators use symbols:
+Used by:
 
-- [`same-as`](validators/same-as.md#symbols-as-targets) compares a block with a symbol's value.
-- [`affects`](validators/affects.md#symbols) counts a symbol as changed only when the diff touches it.
-- [`check-lua`](validators/check-lua.md) gives a script the value of each symbol the block's `affects` points at.
-
-A [virtual block](cli.md#blocks-in-the-config-file) can wrap a symbol too. It is a block that the config file
-declares, instead of tags in a comment.
+- [`same-as`](validators/same-as.md#symbols-as-targets): compares a block with a symbol's value.
+- [`affects`](validators/affects.md#symbols): marks a symbol changed only when the diff touches it.
+- [`check-lua`](validators/check-lua.md): passes `affects` symbol values to the script.
+- [Virtual blocks](cli.md#blocks-in-the-config-file): wrap a symbol from `blockwatch.toml` without tags.
 
 ## Files with symbols
 
@@ -57,39 +53,28 @@ declares, instead of tags in a comment.
 
 <!-- </block> -->
 
-Every other name in the same row of the table in [Language detection](cli.md#language-detection) has symbols too.
-
-Other files have no symbols yet. blockwatch still reads their blocks: see
-[Language detection](cli.md#language-detection). A path into one of them stops the run.
-
-A file you map to a language with `-E` gets that language's symbols. With `-E sarif=json`, `report.sarif#/version` works.
-
-A variant or a copy of a file in the table has the same symbols, such as `Makefile.am#/CFLAGS`,
-`Dockerfile-dev#/GO_VERSION` or `config.toml.example#/server/port`. [Language detection](cli.md#language-detection)
-says which names are variants and copies.
+- All other file names, variants (`Makefile.am`, `Dockerfile-dev`), and copy suffixes (`config.toml.example`) for these
+  languages have the same symbols ([Language detection](cli.md#language-detection)).
+- Files mapped with `-E` inherit that language's symbols (e.g. `-E sarif=json` enables `report.sarif#/version`).
+- Targeting a file without symbol support stops the run.
 
 ## Writing a path
 
-Paths follow [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901), also called JSON Pointer:
+Paths use [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901) (JSON Pointer): `/` separates keys
+(`#/dependencies/inngest`), 0-based indices pick array items (`#/files/0`).
 
-- `/` separates keys: `#/dependencies/inngest`.
-- An array item is its position, counted from 0: `#/files/0`.
+Escape special characters in keys (e.g. `@types/node` -> `#/dependencies/@types~1node`):
 
-Some characters must be escaped when a key contains them:
-
-| Character | Escape | Why                                   |
-|-----------|--------|---------------------------------------|
-| `/`       | `~1`   | it separates keys                     |
-| `~`       | `~0`   | it starts an escape                   |
-| `,`       | `%2C`  | it separates targets                  |
-| `%`       | `%25`  | it starts an escape                   |
-
-For example, the key `@types/node` is `#/dependencies/@types~1node`.
+| Character | Escape | Why                 |
+|-----------|--------|---------------------|
+| `/`       | `~1`   | separates keys      |
+| `~`       | `~0`   | starts an escape    |
+| `,`       | `%2C`  | separates targets   |
+| `%`       | `%25`  | starts an escape    |
 
 ## Picking an item by a key's value
 
-A position breaks when someone adds an item above the one you mean. A **filter** picks the item by what it holds
-instead: `~[key=value]` is the one item whose `key` holds `value`.
+Use a **filter** (`~[key=value]`) to select an item by value instead of brittle array index:
 
 ```yaml
 services:
@@ -104,45 +89,29 @@ services:
 | `#/services/1/port`              | `9090`    |
 | `#/services/~[name=worker]/port` | `9090`    |
 
-- **Exactly one item must match.** Zero or several matches are a violation: `no item matches ~[name=db]`, or
-  `2 items match ~[name=web], at 2:5, 6:5`. When the path before the filter does not exist, the violation shows that
-  path instead: `/servics not found`.
-- **The value compares as a symbol reads it:** a string without its quotes, any other value as written. So
-  `~[port=8080]` matches `port: 8080` and `port: "8080"`.
-- **A filter key can be nested with `/`.** `~[metadata/name=api]` picks the item whose `metadata/name` holds `api`,
-  and `~[spec/containers/0/name=web]` matches through a list index. A filter without `/` still checks only a key right
-  under the item, so a `name` deeper inside does not match `~[name=api]`.
-- **Chain `[key=value]` brackets to combine conditions on one item.** `~[kind=Rollout][metadata/name=api]` matches only
-  an item where `kind` is `Rollout` and `metadata/name` is `api`. For an ambiguous compound filter, the error reports
-  the position of the first condition's key for each matching item.
-- **Repeated matching keys inside one item count that item once.**
-- **A filter picks a map entry too.** In `{"a": {"name": "x"}}`, `#/~[name=x]` is `#/a`.
-- **A path can hold several filters**, such as `#/groups/~[name=api]/services/~[name=web]/port`. A filter can come
-  first, in a file that is a list or has several YAML documents: `#/~[name=web]`.
-- **When several items share a path, the rest of the path looks only inside the item the filter picked.** For
-  example, two `ingress` blocks in an HCL resource share a path.
-  `#/resource/aws_security_group/web/~[from_port=443]/to_port` is the `to_port` of the block whose `from_port` is
-  `443`.
-- **A filter that reaches an unreadable path stops the run**, as that path does. An unreadable path in an item that the
-  filter didn't pick doesn't. But an unreadable path at or above any condition's key in a child, such as one with a
-  syntax error, stops the filter because that item could match too.
-- **The value starts after the first `=` and ends at the closing `]`,** so `=` and a lone `]` work as written
-  (`~[k=a=b]c]`). Write `%5D` for a literal `]` before `[` (so `][` does not start another condition), and `%3D` for a
-  literal `=` inside a key. Escape each key segment and value like any key: `/` as `~1` (in both key segments and
-  values, such as `~[apiVersion=argoproj.io~1v1alpha1]`), `,` as `%2C`, and so on.
-
-Keys that look like filters still work. `[python]`, as in VS Code settings, needs no escape. A key that starts with
-`~[` is written `~0[`, as RFC 6901 already requires.
+- **Unique match required:** 0 or >1 matches fail (`no item matches ~[name=db]`, `2 items match ~[name=web], at 2:5, 6:5`).
+  Missing parent paths fail on the parent (`/servics not found`).
+- **Value matching:** compares decoded symbol values (`~[port=8080]` matches `8080` and `"8080"`).
+- **Nested keys:** use `/` inside a filter key (`~[metadata/name=api]`, `~[spec/containers/0/name=web]`). Without `/`,
+  only direct children are checked.
+- **Compound filters:** chain brackets for AND (`~[kind=Rollout][metadata/name=api]`). Repeated matching keys inside one
+  item count once.
+- **Works on maps, lists, multi-doc YAML, and sibling blocks:** `#/~[name=x]` matches `{"a": {"name": "x"}}`, `#/~[name=web]`
+  works at root, multiple filters can be chained, and subsequent path segments stay scoped to the matched item (e.g.
+  `#/resource/aws_security_group/web/~[from_port=443]/to_port` in HCL).
+- **Errors:** an unreadable path in the matched item or at/above any condition key stops the run; unreadable paths in
+  non-matching items are ignored.
+- **Escaping:** value runs from the first `=` to the closing `]` (`~[k=a=b]c]` works). Use `%5D` for `]` before `[`,
+  `%3D` for `=` in a key, and normal key escapes (`~1` for `/`, `%2C` for `,`, e.g.
+  `~[apiVersion=argoproj.io~1v1alpha1]`).
+- **Literal keys:** `[python]` needs no escape; keys starting with `~[` escape `~` as `~0[`.
 
 ## When a path does not resolve
 
-- **A missing key is a violation.** The message suggests similar paths: `symbol not found; did you mean: /version`.
-- **A broken file stops the run.** blockwatch does not guess what a broken file meant. In a code file, only a path to
-  a name near the error stops it: see [Code files](#code-files).
-- **A missing file stops the run**, and so does a file without symbols.
-
-A virtual block's target is stricter: a missing key, or a key written twice, stops the run too. Without one symbol to
-wrap, the block has no content.
+- **Missing key:** violation with suggestions (`symbol not found; did you mean: /version`).
+- **Syntax error:** stops the run (in [Code files](#code-files), only paths near the error stop it).
+- **Missing file or unsupported language:** stops the run.
+- **Virtual blocks:** stricter — missing or duplicate keys stop the run too.
 
 ## JSON
 
@@ -163,14 +132,10 @@ Every key and every array item is a symbol:
 | `#/files/1`       | `"README.md"`   |
 | `#/scripts/build` | `"tsc"`         |
 
-- **A file can be an array.** Then `#/0` is its first item.
-- **A comment is not an array item.** It does not shift the positions of the items after it.
-- **Comments are allowed** in `.json` and `.jsonc` alike. A trailing comma is an error in both, so it stops the run.
-- **Some JSON files allow more than JSON**, such as trailing commas in `*.code-workspace`, `*.sublime-settings` and
-  `*.hujson`, or JSON5 syntax, such as unquoted keys, in `*.json5` and `.babelrc`. Blocks in them work. A path into
-  one stops the run once the file uses that syntax.
-- **A key written twice is a violation**, because blockwatch can't tell which copy you mean. The message shows where
-  each copy is: `ambiguous symbol, defined at 2:3, 5:3`.
+- Root arrays use `#/0`, `#/1`, etc. Comments don't shift array indices.
+- Comments are allowed in `.json` and `.jsonc`. Trailing commas and JSON5 syntax (unquoted keys in `*.json5`,
+  `.babelrc`, `*.code-workspace`, `*.hujson`, etc.) stop symbol lookups (block tags still work).
+- Duplicate keys fail as ambiguous (`ambiguous symbol, defined at 2:3, 5:3`).
 
 ## TOML
 
@@ -185,16 +150,13 @@ __version__ = "0.8.4"
 This works whether `pyproject.toml` has `version = "0.8.4"` under `[project]`, or `project.version = "0.8.4"` at the
 top.
 
-- **Headers and dotted keys make one path.** `[tool.ruff]` with `line-length = 88` below it is
-  `#/tool/ruff/line-length`, and so is `tool.ruff.line-length = 88`.
-- **A quoted key is one part of the path**, dots and all. Under `[a]`, `"b.c" = 1` is `#/a/b.c`.
-- **Each `[[bin]]` entry has a position**, counted from 0: `#/bin/0/name`. Entries of other arrays, written in between,
-  don't count.
-- **A sub-table belongs to the entry above it.** `[fruits.physical]` after the first `[[fruits]]` is
-  `#/fruits/0/physical`.
-- **A table covers every place it is written.** `#/package` covers `[package]` and `[package.metadata.docs]`, even
-  with other tables in between.
-- **A key written twice breaks the file.** TOML does not allow it, so it stops the run.
+- Table headers and dotted keys merge: `[tool.ruff]` + `line-length = 88` and `tool.ruff.line-length = 88` both give
+  `#/tool/ruff/line-length`.
+- Quoted keys stay one segment: `"b.c" = 1` under `[a]` is `#/a/b.c`.
+- `[[bin]]` array tables are 0-indexed (`#/bin/0/name`); intervening tables don't shift indices. Sub-tables
+  (`[fruits.physical]`) attach to the preceding `[[fruits]]` entry (`#/fruits/0/physical`).
+- Table paths span all chunks (`#/package` covers `[package]` and `[package.metadata.docs]`).
+- Duplicate keys are invalid TOML and stop the run.
 
 ## YAML
 
@@ -215,18 +177,14 @@ jobs:
 | `#/jobs/test/steps`       | the whole list   |
 | `#/jobs/test/steps/1/run` | `cargo test`     |
 
-- **A string counts as the text it holds.** Quotes and escapes are removed. A string written on several lines, `|` and
-  `>` blocks included, counts as YAML reads it.
-- **Tags and anchors are not part of a value.** `!!str 123` gives `123`, and `&default 5` gives `5`.
-- **An empty value**, as after `key:`, is an empty string.
-- **An alias (`*name`) is not a symbol.** What it stands for is written elsewhere, so a path to it or through it is not
-  found. In a list, an alias still takes its position. `<<` is an ordinary key.
-- **A key that is a list or a mapping,** such as `? [a, b]`, is skipped with everything under it.
-- **A key written twice in one document is a violation**, because blockwatch can't tell which copy you mean.
+- Strings decode quotes, escapes, and block scalars (`|`, `>`). Tags (`!!str`) and anchors (`&default`) are stripped.
+  Empty values (`key:`) decode to `""`.
+- Aliases (`*name`) aren't symbols (still occupy list indices); `<<` is a normal key.
+- Sequence/mapping keys (`? [a, b]`) and their subtrees are skipped.
+- Duplicate keys in one document are a violation.
 
-A file with two or more non-empty documents indexes each document from 0 (`/0`, `/1`, ...) and nests its contents under
-that index. Empty and comment-only documents between `---` markers do not count, and a file with one document keeps its
-paths without an index:
+Multi-document files (2+ non-empty documents) prefix paths with 0-based document index (`/0`, `/1`, ...); empty or
+comment-only `---` docs don't count:
 
 ```yaml
 apiVersion: v1
@@ -272,28 +230,19 @@ Clone the repository.
 | `#/Guide/Install`             | `Run …` and the whole `From source` section |
 | `#/Guide/Install/From source` | `Clone the repository.`                     |
 
-- **The top `#` title is part of every path**, as above.
-- **A section holds its subsections.** `affects` counts a change to any of its lines, the heading included.
-- **A section's value is its text without the heading line.** `same-as` compares that text. The blank lines around it
-  don't count.
-- **A heading counts as a reader sees it.** ``## The `--diff` flag`` is `#/The --diff flag`. Code, emphasis and links
-  lose their markup.
-- **Headings underlined with `===` or `---` count.** A `#` line in a code block doesn't. Neither does a heading in a
-  quote, a list item or an HTML block.
-- **The same heading twice under one parent is a violation**, because blockwatch can't tell which one you mean. Two
-  `### Example` sections under different `##` headings are fine.
-- **Escape a heading like any key.** `## Input/Output` is `#/Input~1Output`.
-- **An `.mdx` file gets the same paths.** The text of a JSX element in a heading counts, and so does the code in
-  braces: `## Red <Badge>new</Badge> {version}` is `#/Red new version`. A heading inside a JSX element doesn't count.
-  A file that isn't valid MDX stops the run.
+- Top `#` title is part of every path.
+- Sections include subsections (`affects` covers the heading and all nested lines); `same-as` reads the body without the
+  heading or surrounding blank lines.
+- Headings strip inline formatting (``## The `--diff` flag`` -> `#/The --diff flag`).
+- Setext headings (`===`, `---`) count; headings in code blocks, quotes, lists, or HTML blocks don't.
+- Duplicate sibling headings under one parent fail; same heading under different parents is fine. Escape `/` as `~1`.
+- `.mdx` follows the same rules (JSX text and `{expr}` in headings count: `## Red <Badge>new</Badge> {version}` ->
+  `#/Red new version`; headings inside JSX don't). Invalid MDX stops the run.
 
 ## XML
 
-`.xml` files have symbols, and so do the MSBuild files (`.csproj`, `.fsproj`, `.vbproj`, `.vcxproj`, `.props`,
-`.targets`), `.xaml`, `.xsd`, `.xsl` and `.xslt`.
-
-Every element and every attribute is a symbol. A path is each element's name, from the root element down. An attribute
-is `@` and its name, under its element:
+Applies to `.xml`, MSBuild (`.csproj`, `.fsproj`, `.vbproj`, `.vcxproj`, `.props`, `.targets`), `.xaml`, `.xsd`,
+`.xsl`, and `.xslt`. Elements form the path from root down; attributes use `@name`:
 
 ```xml
 <project xmlns="http://maven.apache.org/POM/4.0.0">
@@ -323,35 +272,21 @@ is `@` and its name, under its element:
 | `#/project/dependencies/~[artifactId=guava]/@scope`  | `test`                          |
 | `#/project/description`                              | `Tools & helpers`               |
 
-- **Elements with one name under one parent share a path**, such as the two `dependency` elements above. A path through
-  them is a violation, so pick one with a [filter](#picking-an-item-by-a-keys-value). Its key can be a child element,
-  such as `artifactId`, or an attribute. In a `.csproj` file, `#/Project/ItemGroup/~[@Include=Serilog]/@Version` is
-  the `Version` of the `PackageReference` whose `Include` is `Serilog`. A position, such as
-  `#/project/modules/module/1`, is not found.
-- **A prefix is part of the name, as written:** `#/manifest/application/@android:name`. Namespaces play no part,
-  and `xmlns` attributes are not symbols. Names compare as written, case included.
-- **An element without child elements is its text.** Entities and character references are decoded, CDATA stays as
-  written, and comments are left out. The white space around the text is removed, but the line breaks and indents
-  inside it stay. `<a/>` and `<a></a>` are empty strings.
-- **An element with child elements has no value.** It gives its whole text, tags included, even when it also holds
-  text.
-- **An attribute is its decoded value.** Each tab and line break in it becomes a space, as XML requires. The white
-  space around it stays.
-- **An entity that the DOCTYPE declares stops the run for its path**, because it can stand for any text, even
-  elements. So does a reference to a character that XML forbids, such as `&#0;`.
-- **The XML declaration, the DOCTYPE, comments and processing instructions are not symbols.**
-- **An element covers its start tag, its content and its end tag.** An attribute covers `name="value"`. A comment
-  above an element is not part of it.
-- **A syntax error anywhere stops the run**, and so does an empty file. A few valid files stop it too, because of the
-  parser: a DOCTYPE without white space before its `]`, as in `[<!ENTITY e "x">]`, and a processing instruction with
-  data, such as `<?pi x?>`, inside an element.
+- **Sibling elements with the same name** fail as ambiguous; pick one with a [filter](#picking-an-item-by-a-keys-value)
+  by child element or attribute (e.g. `#/Project/ItemGroup/~[@Include=Serilog]/@Version`). Numeric indices don't work.
+- **Prefixes & case:** preserved literally (`#/manifest/application/@android:name`); `xmlns` attributes aren't symbols.
+- **Values:** leaf elements decode entities/char refs, keep CDATA, skip comments, and trim outer whitespace (`<a/>` ->
+  `""`). Elements with children return raw source with tags. Attributes decode entities and normalize tabs/newlines to
+  spaces (keeping outer whitespace).
+- **Spans:** elements cover start-to-end tags; attributes cover `name="value"`. XML declarations, DOCTYPE, comments, and
+  processing instructions aren't symbols.
+- **Errors:** DOCTYPE entities and forbidden char refs (`&#0;`) stop their path. Any syntax error, empty file, DOCTYPE
+  without space before `]`, or processing instruction with data inside an element stops the run.
 
 ## CSS
 
-`.css` files have symbols.
-
-Each rule is a symbol, and so is each at-rule with a block and each declaration in them. A path is the selector or
-at-rule of each rule, from the top down, then a property:
+Rules, block at-rules (`@media`, `@supports`, `@layer`, `@container`, `@font-face`, `@theme`, etc.), and declarations
+are symbols. Paths go from outer selector/at-rule down to property:
 
 ```css
 :root {
@@ -392,54 +327,33 @@ h1, h2 { margin: 0; }
 | `#/h1%2C h2/margin`                         | `0`                                       |
 | `#/@keyframes spin/to/rotate`               | `1turn`                                   |
 
-- **A segment is the selector or the at-rule as written.** Comments are left out, and each run of white space is one
-  space: `.card  >  a` is `#/.card > a`. An at-rule is its name and its prelude, such as `@media (max-width: 768px)`.
-  `@supports`, `@layer`, `@container`, `@font-face`, Tailwind's `@theme` and any other at-rule with a block work the
-  same way.
-- **A selector list is one segment.** `h1, h2 { }` is `#/h1%2C h2`, with its `,` escaped. `#/h2` doesn't find it.
-- **Escape `~` and `/` as in any key.** `a ~ b` is `#/a ~0 b`, and `@media (aspect-ratio: 16/9)` is
-  `#/@media (aspect-ratio: 16~19)`.
-- **A property needs its whole path.** `#/--brand` is not found. Write `#/:root/--brand`.
-- **A selector or a property written twice is a violation**, though CSS uses the last one. A fallback such as
-  `display: -webkit-box; display: flex;` does this, and so does one selector in two rules. Wrap the one you mean in a
-  block instead.
-- **Names compare as written, case included.** `#/.a/color` doesn't find `COLOR`. A position, such as `#/.card/0`, is
-  not found.
-- **A value runs from its first token to its last one.** The white space and comments around it are left out, and so
-  is `!important` at its end. A comment between its tokens stays.
-- **A value that is one string is decoded:** `"a\"b"` is `a"b`. Any other value stays as written, strings included,
-  such as `"Inter", sans-serif`.
-- **A rule covers its selector and its block. A declaration covers `name: value`, with `!important`.** A comment above
-  either is not part of it.
-- **At-rules without a block, such as `@import`, are not symbols.** Neither are `<style>` elements in HTML, nor
-  `.scss`, `.sass` and `.less` files.
-- **A part that CSS says to skip stops the run for each path with a word from it as a segment.** The IE hack
-  `*zoom: 1` stops `#/.btn/zoom`. A declaration outside a rule, or a stray `}`, is skipped with the rule after it.
-  Other paths in the file still resolve.
+- **Segments:** selectors/at-rules strip comments and collapse whitespace (`.card  >  a` -> `#/.card > a`). Selector
+  lists are one segment (`h1, h2` -> `#/h1%2C h2`). Escape `~` (`~0`), `/` (`~1`), `,` (`%2C`). Case-sensitive; no
+  numeric indices.
+- **Full path required:** properties require their enclosing rule (`#/:root/--brand`, not `#/--brand`).
+- **Duplicates:** repeated selectors or properties (e.g. CSS fallbacks) fail as ambiguous; wrap the target in a block.
+- **Values:** trimmed of outer whitespace, outer comments, and trailing `!important`. Single-string values decode
+  (`"a\"b"` -> `a"b`); multi-token values stay raw (`"Inter", sans-serif`).
+- **Not symbols:** blockless at-rules (`@import`), HTML `<style>`, `.scss`, `.sass`, `.less`.
+- **Error recovery:** skipped CSS regions (e.g. IE `*zoom: 1`, stray `}`) stop only paths using words from that region.
 
 ## Code files
 
-In a code file, each top-level name is a symbol: a constant, a variable, a type, a function or a macro. Its path is
-`#/NAME`.
-With `const MaxPorts = 8` in `consts.go`, `consts.go#/MaxPorts` points at `8`. In Java, C#, Kotlin, Swift,
-Protocol Buffers, PHP, Dart, Prisma, Python, TypeScript and JavaScript, the members of a type are symbols too, under
-the type's name: `Config.java#/Config/MAX_PORTS`.
-In HCL, each block, attribute and object key is a symbol: `main.tf#/variable/region/default`.
+Top-level constants, variables, types, functions, and macros are `#/NAME` (`consts.go#/MaxPorts` -> `8`). In Java, C#,
+Kotlin, Swift,
+Protocol Buffers, PHP, Dart, Prisma, Python, TypeScript and JavaScript, the members of a type are symbols too
+(`Config.java#/Config/MAX_PORTS`). In HCL, blocks, attributes, and object keys are symbols
+(`main.tf#/variable/region/default`).
 
-- **A value is the initializer as written.** blockwatch never works it out: `20 * 1024 * 1024` stays as it is, and so
-  does `0x10`. Use `same-as-pattern` to take the part you need.
-- **A string counts as the text it holds.** Quotes and escapes are removed.
-- **Parentheses around the whole value are removed.** `(32)` is `32`. In `(1) + (2)`, they stay.
-- **A name without a value**, such as a function or a type, gives the text of its whole definition.
-- **A symbol covers its own definition**, keywords included, but not the comments above it. `affects` counts a change
-  to that text only.
-- **A name defined twice is a violation**, because blockwatch can't tell which copy you mean.
-- **A syntax error stops the run only for the names near it**: a name whose definition holds the error, and every path
-  with a name from the text that the parser had to skip. Other names in the file still resolve. The message shows
-  where the error is.
-- **A path to a string that blockwatch can't decode stops the run.** Other paths in the file still resolve.
-- **Members are not symbols yet**, such as a method or a field, except in Java, C#, Kotlin, Swift, Protocol Buffers,
-  HCL, PHP, Dart, Prisma, Python, TypeScript and JavaScript.
+- **Values aren't evaluated:** `20 * 1024 * 1024` and `0x10` stay literal; use `same-as-pattern` to extract parts.
+  Strings decode escapes; outer parentheses are stripped (`(32)` -> `32`, `(1) + (2)` stays).
+- **Declarations without values** (functions, types) yield their full definition text.
+- **Spans:** include keywords/attributes, exclude leading comments.
+- **Duplicates fail** as ambiguous.
+- **Syntax & decode errors:** stop only paths on or near the broken syntax (or undecodable string); other symbols in
+  the file still resolve.
+- **Members aren't symbols yet**, except in Java, C#, Kotlin, Swift, Protocol Buffers, HCL, PHP, Dart, Prisma, Python,
+  TypeScript and JavaScript.
 
 ## Go
 
@@ -468,13 +382,11 @@ func Helper() {}
 | `#/Server`         | the whole `type Server struct{ port int }` |
 | `#/Helper`         | the whole function                         |
 
-- **In a group, such as `const ( ... )`, a name covers only its own line.** Outside a group, it covers the whole
-  declaration, `const` included.
-- **Names get their values by position.** In `var x, y = f()`, one call gives both names, so neither has a value.
-- **A type is not part of a value.** `const X Mode = 3` is `3`.
-- **Strings follow Go's escapes.** `"\xc3\xa9"` is `é`. A raw string loses its carriage returns. A rune, such as `'r'`,
-  stays as written. A path to a string whose bytes are not UTF-8 text stops the run.
-- **Methods, `func init` and `_` are not symbols.**
+- Grouped `const ( ... )` / `var ( ... )` items cover only their own line; standalone declarations include `const`/`var`.
+- Positional values: `var x, y = f()` leaves both without a value. Types are stripped (`const X Mode = 3` -> `3`).
+- Strings decode Go escapes (`"\xc3\xa9"` -> `é`); raw strings strip `\r`; runes (`'r'`) stay raw; non-UTF-8 strings
+  stop the run.
+- Not symbols: methods, `func init`, `_`.
 
 ## Go modules
 
@@ -501,22 +413,14 @@ require (
 | `#/require/golang.org~1x~1sync`     | `v0.8.0`          |
 | `#/require/github.com~1pkg~1errors` | `v0.9.1`          |
 
-- **Only `go.mod` has symbols.** `go.sum`, `go.work` and `go.work.sum` have none.
-- **`module`, `go`, `toolchain` and each required module are symbols.** `replace`, `exclude`, `retract`, `tool`,
-  `godebug` and `ignore` are not.
-- **A module path is one segment, with each `/` written as `~1`:** `#/require/golang.org~1x~1mod`.
-- **In a `require ( ... )` group, a module covers only its own line.** Outside a group, it covers the whole line,
-  `require` included.
-- **A comment is not part of a symbol.** Adding or removing `// indirect` doesn't touch the module's line.
-- **Quoted tokens follow Go's string rules.** `"v0.9.1"` and `` `v0.9.1` `` are `v0.9.1`, `"..."` decodes Go's escapes,
-  and a raw string loses its carriage returns. An invalid escape or a string whose bytes are not UTF-8 text stops the
-  run.
-- **A module required twice is a violation,** because blockwatch can't tell which line you mean.
-- **A syntax error stops the run for the paths near it.**
-- **Only `//` starts a comment,** as in Go. A block tag inside `/* */` is not found.
-
-- **Known limits.** blockwatch reads `go.mod` with the `tree-sitter-gomod-orchard` grammar. It reports an unquoted
-  token of one character, such as `m` in `module m`, as a syntax error, though Go reads it.
+- Applies only to `go.mod` (not `go.sum`, `go.work`, `go.work.sum`).
+- Symbols: `module`, `go`, `toolchain`, and `require` entries (not `replace`, `exclude`, `retract`, `tool`, `godebug`,
+  `ignore`).
+- Module paths are one segment with `/` escaped as `~1` (`#/require/golang.org~1x~1mod`).
+- `require ( ... )` entries cover only their line; comments (`// indirect`) aren't part of the span. Only `//` comments
+  are parsed (not `/* */`).
+- Quoted tokens decode Go string escapes (invalid escapes / non-UTF-8 stop the run). Duplicate `require` entries fail.
+- Parser limit (`tree-sitter-gomod-orchard`): unquoted 1-char tokens like `module m` fail as syntax errors.
 
 ## C and C++
 
@@ -542,19 +446,15 @@ int helper(void) { return 0; }
 | `#/THROTTLE_B`      | `2`                                              |
 | `#/helper`          | the whole function                               |
 
-- **A macro is a symbol wherever it is defined**, even inside an `#if` or a function. Its body reads like a variable's
-  value, without comments. A body over several lines keeps its backslashes. A body that is not one value, such as
-  `static inline`, is kept as written. `#define FOO_H` is the empty string. A macro with parameters has no value.
-- **A macro defined in each branch of an `#if` is defined twice.** Wrap the copy you mean in a block instead.
-- **A `/* */` comment inside a macro, such as `#define X 1 /* c */ + 2`, stops the run for that macro.** The parser
-  reads the rest of the line as code. A comment at the end of the line is fine.
-- **The enumerators of a plain `enum` are top-level names**, as in C. Those of an `enum class` are not.
-- **In `int a = 1, b = 2;`, a name covers only its own part.** Otherwise a name covers the whole declaration.
-- **Prototypes and `extern` variables are not symbols.** The definition is.
-- **`template <...>` and `extern "C"` are part of the definition.** The contents of `extern "C" { ... }` are top-level.
-- **Strings follow C's escapes, and strings written one after the other are joined.** A raw string, `R"(...)"`, is its
-  text, with each `\r\n` line end read as `\n`. `L`, `u` and `U` strings and character literals stay as written.
-- **Namespaces, class members and names such as `Foo::bar` are not symbols yet.**
+- **Macros:** symbols everywhere (even inside `#if` or functions). Multi-line bodies keep backslashes; `#define FOO_H`
+  -> `""`; function-like macros have no value. Macros defined in multiple `#if` branches fail as duplicates. Inline
+  `/* */` comments inside a macro (`#define X 1 /* c */ + 2`) stop that macro (trailing comments work).
+- **Enums & declarations:** plain `enum` enumerators are top-level (`enum class` aren't). In `int a = 1, b = 2;`, each
+  name covers its own declarator. `template <...>` and `extern "C"` are included; `extern "C" { ... }` items are
+  top-level.
+- **Strings:** decode C escapes and join adjacent literals; `R"(...)"` normalizes `\r\n` to `\n`; `L`/`u`/`U` strings
+  and char literals stay raw.
+- **Not symbols:** prototypes, `extern` declarations, namespaces, class members, `Foo::bar`.
 
 ## Python and Starlark
 
@@ -602,30 +502,21 @@ def load(path):
 | `#/PRESETS/fast-mode`   | `fast`                                  |
 | `#/load`                | the whole function                      |
 
-- **Class members are symbols too**, at any depth: class attributes, annotated fields, `Enum` members, methods, type
-  aliases and nested classes. A path goes from the outer class down: `#/Outer/Inner/X`. Local names and `self.x = 1`
-  inside a method are not symbols.
-- **String keys of a dict literal are symbols**, at any depth, for top-level dicts and dicts on class attributes:
-  `#/PRESETS/fast-mode` or `#/CONFIG/db/host`. Each key decodes like a string value, so `"a\"b"` is `a"b` and
-  `"a" "b"` is `ab`. Escape keys as in [Writing a path](#writing-a-path) (`/` as `~1`, `~` as `~0`, `,` as `%2C`,
-  `%` as `%25`). Bytes, f-strings with fields, undecodable escapes, non-string keys (such as numbers or names) and
-  `**other` are skipped, along with everything under them. Dict comprehensions and sets have no key symbols.
-- **The bodies of `if`, `try` or `with` at the top level or inside a class count**, as Python runs them. So a name
-  defined in two branches is defined twice, and so are two methods with one name (such as a `@property` and its setter).
-  The bodies of `for`, `while` and `match` don't count.
-- **`A = B = 5` gives both names the whole statement**, and `A = B = {"k": 1}` puts `k` under both `#/A/k` and `#/B/k`.
-  `X: int` has no value. `X += [...]` doesn't change the value of `X`.
-- **A decorator is part of the definition.**
-- **Imports, `as` targets, `a, b = 1, 2`, `obj.x = 1` and `_` are not symbols.** A type alias is one, without a value:
-  `type Pair[T] = tuple[T, T]` is `#/Pair`.
-- **Strings follow Python's escapes.** `"\xe9"` is `é`. An escape Python doesn't know, such as `\d`, stays as written.
-  A raw string is its text. An f-string without a field is its text, with `{{` as `{`. An f-string with a field and
-  bytes stay as written. A path to a string with a `\N{...}` escape stops the run, and so does a path to a string with
-  an escape that Python rejects, such as `"\x4"` or `"\N"`.
-- **Starlark files, such as `BUILD` and `.bzl`, follow the same rules**, dict keys included. A rule call, such as
-  `cc_library(name = "lib")`, is not a symbol.
-- **A syntax error stops the run for the member or dict entry that holds it, and for each class or dict around it.**
-  The other members and entries still resolve.
+- **Class members:** class attributes, annotated fields, `Enum` members, methods, type aliases, and nested classes at
+  any depth (`#/Outer/Inner/X`). Local names and `self.x = 1` aren't symbols.
+- **Dict literals:** string keys at any depth on top-level and class dicts (`#/PRESETS/fast-mode`, `#/CONFIG/db/host`).
+  Keys decode like strings and escape per [Writing a path](#writing-a-path). Bytes, f-strings with fields, non-string
+  keys, `**other`, dict comprehensions, and sets are skipped.
+- **Control flow:** `if`/`try`/`with` bodies at module or class level count (duplicate names across branches or
+  `@property` + setter fail); `for`/`while`/`match` don't.
+- **Assignments & decorators:** `A = B = 5` spans both names (`A = B = {"k": 1}` exposes `#/A/k` and `#/B/k`); `X: int`
+  has no value; `X += ...` is ignored; decorators are included.
+- **Strings:** decode Python escapes (unknown escapes like `\d` stay raw); raw strings and fieldless f-strings decode;
+  f-strings with fields and bytes stay raw; `\N{...}` and invalid escapes (`"\x4"`) stop their path.
+- **Starlark (`BUILD`, `.bzl`):** same rules (including dict keys); rule calls like `cc_library(...)` aren't symbols.
+- **Not symbols:** imports, `as` targets, unpacking (`a, b = 1, 2`), `obj.x = 1`, `_`. `type Pair[T] = ...` is a symbol
+  with no value.
+- **Errors:** syntax errors stop only the affected member/entry and its enclosing class/dict.
 
 ## Rust
 
@@ -654,15 +545,12 @@ fn run() {}
 | `#/LogLevel`         | the whole enum, `#[derive(Debug)]` included   |
 | `#/run`              | the whole function                            |
 
-- **Constants, statics, functions, types, traits, `macro_rules!` macros and modules are symbols.** A type is not part
-  of a value: `const X: u8 = 3` is `3`.
-- **The attributes above an item are part of it**, such as `#[cfg(...)]`. Its doc comments are not.
-- **A module with a body, such as `mod tests { ... }`, is a symbol, but the items in it are not yet.** `mod file;` is
-  not a symbol.
-- **`impl` blocks, `use`, `extern` blocks, `const _` and items that a macro makes, such as in `lazy_static!`, are not
-  symbols.**
-- **Strings follow Rust's escapes.** `"\u{e9}"` is `é`. A backslash at the end of a line also skips the spaces that
-  start the next line. A raw string is its text. Byte strings, C strings and characters stay as written.
+- **Symbols:** `const`, `static`, `fn`, `struct`/`enum`/`type`, `trait`, `macro_rules!`, and inline `mod foo { ... }`
+  (items inside `mod` aren't symbols yet; `mod file;` isn't). Types are stripped (`const X: u8 = 3` -> `3`).
+- **Spans:** include attributes (`#[cfg(...)]`), exclude doc comments.
+- **Strings:** decode Rust escapes (`"\u{e9}"` -> `é`) and line-continuation whitespace; raw strings decode; byte/C
+  strings and chars stay raw.
+- **Not symbols:** `impl`, `use`, `extern`, `const _`, macro-generated items (`lazy_static!`).
 
 ## TypeScript and JavaScript
 
@@ -722,33 +610,24 @@ function normalize(text: string): string {
 | `#/Mode`               | the whole type                      |
 | `#/normalize`          | the whole function                  |
 
-- **`const`, `let`, `var`, functions, classes, enums, interfaces, type aliases and namespaces are symbols.**
-  `export default function main() {}` is `#/main`.
-- **Object literal properties are symbols**, at any depth, on variables, class fields and parameter defaults:
-  `#/LIMITS/SLUG` or `#/CONFIG/db/host`. Shorthand properties (`{ PORT }`) keep the name as their value. Object
-  methods, getters, setters and plain decimal integer keys (such as `0` or `200`, up to `2^53 - 1`) are symbols too.
-  Other numeric keys (`0x10`, `1_000`, `1.5`, `1e2`, `1n`) are skipped, along with everything under them. String keys
-  decode like string values, so `"a\"b"` is `a"b`. Escape keys as in [Writing a path](#writing-a-path) (`/` as `~1`,
-  `~` as `~0`, `,` as `%2C`, `%` as `%25`). Computed keys (`[key]`), spreads (`...other`) and undecodable string keys
-  are skipped, with everything under them.
-- **Class, enum, interface and namespace members are symbols too.** Class members include fields, `#private` names
-  (`#/Box/%23secret`), getters, setters, methods, abstract methods, and TypeScript constructor parameter properties
-  (`public`, `private`, `protected`, `readonly` or `override`). A getter and a setter with one name are defined twice;
-  wrap the one you mean in a block instead. `constructor`, overload signatures, index signatures and `static {}` blocks
-  are not symbols. Dotted namespaces (`namespace A.B { export const C = 1; }`) nest each part (`#/A/B/C`).
-- **Type syntax is not part of a value.** `"dev" as const` is `dev`, `x satisfies T` is `x`, `<T>x` is `x`, and `x!` is
-  `x`. Object literals and class expressions wrapped in those forms still expose their members.
-- **A function or class method with overloads is its implementation**, the one with a body. Overloaded signatures in
-  an `interface` or `abstract class` have no body, so they are defined twice.
-- **`declare const`, `declare function`, `declare module "x"` and `declare global` are not symbols.** They only state
-  types. A `declare class`, `enum` or `namespace` and its members are symbols, except method signatures without a body.
-- **Imports, `export { ... }`, `const { a } = b`, `module.exports`, an anonymous `export default` and `_` are not
-  symbols.**
-- **Strings follow JavaScript's escapes.** `"\uD83D\uDE00"` is `😀`. A template without `${...}` is its text. A template
-  with a field and a tagged template, such as ``String.raw`a` ``, stay as written. A path to a string with a legacy
-  escape, such as `\07`, stops the run.
-- **A syntax error stops the run for the member or property that holds it, and for each type, namespace or object
-  around it.** The other members and properties still resolve.
+- **Top-level:** `const`/`let`/`var`, functions (including `export default function main()`), classes, enums,
+  interfaces, type aliases, namespaces (dotted `namespace A.B` nests as `#/A/B/...`).
+- **Object literals:** properties, methods, getters, setters, shorthand `{ PORT }`, and decimal integer keys (up to
+  `2^53 - 1`) at any depth on variables, class fields, and param defaults. String keys decode and escape per
+  [Writing a path](#writing-a-path). Non-decimal numbers (`0x10`, `1_000`, `1.5`, `1e2`, `1n`), computed `[key]`, and
+  `...spread` are skipped.
+- **Members:** class fields, `#private` (`#/Box/%23secret`), getters/setters (same name = duplicate), methods, abstract
+  methods, TS constructor parameter properties (`public`/`private`/`protected`/`readonly`/`override`). `constructor`,
+  overload signatures, index signatures, and `static {}` aren't symbols.
+- **Type wrappers stripped:** `as const`, `satisfies T`, `<T>x`, `x!` unwrap to the value (and still expose object/class
+  members).
+- **Overloads & ambient declarations:** functions/methods with overloads use the implementation (bodyless interface or
+  abstract overloads fail as duplicates). `declare const`/`function`/`module`/`global` aren't symbols; `declare class`/
+  `enum`/`namespace` (and members with bodies) are.
+- **Strings:** decode JS escapes (`"\uD83D\uDE00"` -> `😀`) and fieldless templates; templates with `${...}` and tagged
+  templates stay raw; legacy escapes (`\07`) stop their path.
+- **Not symbols:** imports, `export { ... }`, destructuring, `module.exports`, anonymous `export default`, `_`.
+- **Errors:** syntax errors stop only the affected member/property and its enclosing type/namespace/object.
 
 ## Java
 
@@ -781,22 +660,16 @@ public class Config {
 | `#/Config/Mode/GREEN`  | `GREEN`, as it has no value                   |
 | `#/Config/Limits/ID`   | `0x10L`                                       |
 
-- **Each type is a symbol, and so is each member in it**: a field, a method, an enum constant, an annotation element
-  or a nested type. A path goes from the top-level type down, as code refers to it: `#/Config/Limits/ID`.
-- **Overloads are defined twice, and so are a field and a method with one name**, such as `name` and `name()`. Wrap the
-  one you mean in a block instead.
-- **Annotations are part of a definition. Javadoc is not.** In `int a = 1, b = 2;`, a name covers only its own part.
-- **An annotation element's value is its `default`.** `String value() default "x";` is `x`.
-- **A method without a body, such as one in an interface, is a symbol.**
-- **Constructors, initializer blocks, record components, local and anonymous classes, and the members in the body of an
-  enum constant are not symbols.** An accessor you write in a record, such as `int x()`, is a method.
-- **A file with methods and fields at its top level, as Java 25 allows, gives them paths such as `#/main`.**
-- **Strings follow Java's escapes.** `"caf\u00e9"` is `café`. A text block counts as the text Java reads, without the
-  indentation its lines share and the white space at the ends of its lines. A character, such as `'a'`, and a string
-  template stay as written. A path to a string with `\u005c` stops the run. Java turns `\u005c` into a backslash
-  before it reads the other escapes, so `"\u005cn"` is `"\n"`.
-- **A syntax error stops the run for the member that holds it, and for each type around that member.** The other
-  members still resolve.
+- **Symbols:** types and all nested members — fields, methods (including bodyless interface methods), enum constants,
+  annotation elements (`default` is the value), nested types (`#/Config/Limits/ID`), and Java 25 top-level methods/
+  fields (`#/main`).
+- **Duplicates:** overloads and same-name field/method pairs (`name` + `name()`) fail as ambiguous.
+- **Spans:** include annotations, exclude Javadoc. Multi-declarators (`int a = 1, b = 2;`) cover only their own part.
+- **Strings:** decode Java escapes and text-block indentation; chars (`'a'`) and string templates stay raw; `\u005c`
+  stops its path.
+- **Not symbols:** constructors, initializers, record components (explicit record accessors are methods), local/anonymous
+  classes, enum-constant body members.
+- **Errors:** syntax errors stop only the affected member and enclosing types.
 
 ## C\#
 
@@ -834,27 +707,21 @@ public class Config
 | `#/Acme/Billing/Config/Mode/Green` | `Green`, as it has no value            |
 | `#/Acme/Billing/Config/Limits/Id`  | `0x10L`                                |
 
-- **A namespace is part of the path, but not a symbol.** `namespace Acme.Billing { }` and
-  `namespace Acme { namespace Billing { } }` give the same paths as `namespace Acme.Billing;`. `#/Acme/Billing` alone
-  is not found. A type outside any namespace starts at the top: `#/Config/MaxRetries`.
-- **Each type is a symbol, and so is each member in it**: a field, a constant, a property, a method, an event, an enum
-  member or a nested type. Classes, structs, interfaces, enums, records and delegates are types.
-- **Overloads are defined twice.** So are the copies of a name in `#if` and `#else`, and `Cache` next to `Cache<T>`,
-  as a path has no place for `<T>`. A member that only one of them has still resolves. Wrap the one you mean in a
-  block instead.
-- **A property's value is the one it starts with**: `v` in `X { get; set; } = v;` and in `X => v;`. A method has no
-  value, even with `=> v`.
-- **Attributes are part of a definition. `///` comments are not.** In `int a = 1, b = 2;`, a name covers only its own
-  part. The code in `#if`, `#elif` and `#else` counts as if the directives were not there.
-- **A name written with `@` keeps it**: `#/Config/@switch`.
-- **Constructors, finalizers, indexers, operators, explicit interface members such as `void IDisposable.Dispose()`,
-  record parameters and top-level statements are not symbols.** A property you write in a record's body is a symbol.
-- **Strings follow C#'s escapes.** A verbatim string, such as `@"C:\temp"`, has none. A raw string counts as the text
-  C# reads, without the white space before its closing quotes. `$"v1"` is `v1`. A string with a hole, such as
-  `$"v{Major}"`, stays as written, and so do `"abc"u8` and a character such as `'a'`. A path to a string that C#
-  rejects stops the run, such as `"\?"` or a raw string with a line less indented than its closing quotes.
-- **A syntax error stops the run for the member that holds it, and for each type around that member.** The other
-  members still resolve.
+- **Namespaces:** prefix the path (`namespace Acme.Billing;` -> `#/Acme/Billing/Config`), but aren't symbols themselves
+  (`#/Acme/Billing` isn't found). Types outside namespaces start at root (`#/Config`).
+- **Symbols:** classes, structs, interfaces, enums, records, delegates, and all nested members (fields, constants,
+  properties, methods, events, enum members, nested types). Names keep `@` (`#/Config/@switch`).
+- **Property values:** initializer (`X { get; set; } = v;`) or expression body (`X => v;`). Methods have no value even
+  with `=> v`.
+- **Duplicates:** overloads, `#if`/`#else` branches (preprocessor directives are flattened), and `Cache` + `Cache<T>`
+  fail as ambiguous (unique members inside one of them still resolve).
+- **Spans:** include attributes, exclude `///` comments. Multi-declarators (`int a = 1, b = 2;`) cover their own part.
+- **Strings:** decode C# escapes, verbatim `@"..."`, raw `"""..."""` (stripping closing-quote indent), and holeless
+  `$"v1"`. Interpolated strings with holes, `"abc"u8`, and chars stay raw. Invalid escapes or raw-string indentation
+  stop their path.
+- **Not symbols:** constructors, finalizers, indexers, operators, explicit interface implementations, record parameters
+  (body properties work), top-level statements.
+- **Errors:** syntax errors stop only the affected member and enclosing types.
 
 ## Kotlin
 
@@ -887,31 +754,20 @@ data class Config(val timeout: Int = 30, val name: String) {
 | `#/Config/ORIGIN`     | `0`                                        |
 | `#/Config/Mode/GREEN` | `GREEN`, as it has no value                |
 
-- **Each top-level property, function, type and type alias is a symbol, and so is each member of a type**: a property,
-  a function, an enum entry, or a nested class, interface or object. A path goes from the top-level type down:
-  `#/Config/Mode/GREEN`.
-- **A constructor parameter with `val` or `var` is a symbol.** Its value is its default. A parameter without `val` or
-  `var` is not a symbol.
-- **A companion object's members sit under the class**, as code reads them: `#/Config/ORIGIN`. A companion with a
-  name works the same way: `companion object Builder` still gives `#/Config/ORIGIN`.
-- **Overloads are defined twice.** So are a property and a function with one name, and two extension functions with
-  one name, such as `fun Foo.toDto()` and `fun Bar.toDto()`. Wrap the one you mean in a block instead.
-- **A property's value is its initializer, or the `v` of `get() = v`.** A property with `by`, such as
-  `by lazy { 3 }`, has no value, and neither has one whose getter has a block body.
-- **A name in backticks loses them.** `` fun `parses empty input`() `` in `Config` is
-  `#/Config/parses empty input`.
-- **Annotations are part of a definition. KDoc is not.** One case is left out: at the top of a file, an annotation with
-  arguments on its own line, before a `fun` or `val` with no other modifier. The parser reads it as a separate
-  expression.
-- **Constructors, `init` blocks, the companion object itself, local declarations, and the members in the body of an
-  enum entry are not symbols.** In a `.kts` script, the top-level properties, functions and types are symbols. Calls
-  such as `plugins { ... }` and everything inside them are not.
-- **Strings follow Kotlin's escapes.** `"caf\u00e9"` is `café`. A raw string (`"""..."""`) has no escapes, and each line
-  end in it is a line feed. A string with a template, such as `"v$major"` or `"${a + b}"`, stays as written, and so
-  does a character such as `'a'`. A path to a string that Kotlin rejects stops the run, such as `"\q"`.
-- **A syntax error stops the run for the member that holds it, and for each type around that member.** The other
-  members still resolve. The parser doesn't read some newer syntax, such as context parameters and `$$"..."` strings.
-  It also fails on a class body on one line with a property in it, such as `class A { val x = 1 }`.
+- **Symbols:** top-level properties, functions, types, type aliases, and all type members (properties, functions, enum
+  entries, nested types, `val`/`var` constructor params, companion object members directly under the class — even named
+  `companion object Builder` -> `#/Config/ORIGIN`). Backticks are stripped from names.
+- **Property values:** initializer or `get() = v` (`by lazy { ... }` and block-body getters have no value).
+- **Duplicates:** overloads, same-name property/function pairs, and extension functions sharing a name
+  (`Foo.toDto` + `Bar.toDto`) fail as ambiguous.
+- **Spans:** include annotations (except a top-of-file annotation with arguments on its own line before an un-modified
+  `fun`/`val`), exclude KDoc.
+- **Strings:** decode Kotlin escapes and raw `"""..."""` (LF line endings); template strings (`"$major"`) and chars stay
+  raw; invalid escapes (`"\q"`) stop their path.
+- **Not symbols:** constructors, `init`, companion object itself, locals, enum-entry body members, `.kts` DSL calls
+  (`plugins { ... }`).
+- **Errors & parser limits:** syntax errors stop only the affected member and enclosing types. Context parameters,
+  `$$"..."` strings, and single-line class bodies with a property (`class A { val x = 1 }`) fail to parse.
 
 ## Swift
 
@@ -948,32 +804,22 @@ extension Config {
 | `#/Config/Mode/green` | `green`, as its raw value is implicit      |
 | `#/Config/url`        | `https://example.com`                      |
 
-- **Each top-level property, function, type, type alias and macro is a symbol, and so is each member of a type**: a
-  property, a function, an enum case, an associated type or a nested type. A protocol is a type, and its requirements
-  are members. A path goes from the top-level type down: `#/Config/Mode/red`.
-- **An extension's members sit under the type it extends**, as code reads them: `#/Config/url`. The type can come from
-  another file too, so `String+Format.swift` can have `#/String/trimmed`. The path follows the type's name as written:
-  `extension Outer.Inner` gives `#/Outer/Inner/...`, and `extension Swift.String` gives `#/Swift/String/...`. An
-  extension of a type without a name, such as `extension [Int]`, has no symbols.
-- **Overloads are defined twice.** So are a property and a function with one name, copies of a name in `#if` and
-  `#else`, and a protocol requirement and its default in an extension. Wrap the one you mean in a block instead.
-- **A property's value is its initializer, or the `v` of `{ v }` or `{ return v }`.** A computed property with `get`
-  or `set`, with several statements, or with one statement that is not an expression, such as a `for` loop, has no
-  value. An enum case's value is its raw value, the `v` of `= v`. A case
-  without one has no value, even when Swift gives it one.
-- **In `let a = 1, b = 2` and `case a = 1, b`, each name covers only its own part.** The first part also covers the
-  attributes, the modifiers and `let`, `var` or `case`: `#/a` is `let a = 1`, and `#/b` is `b = 2`.
-- **A name in backticks loses them.** Attributes are part of a definition. Doc comments are not.
-- **`init`, `deinit`, `subscript`, operators, precedence groups, extensions themselves, local declarations and
-  top-level statements are not symbols.**
-- **Strings follow Swift's escapes.** `"caf\u{e9}"` is `café`. A raw string, such as `#"C:\new"#`, reads only the
-  escapes with as many `#` as its quotes, such as `\#n`. A multi-line string loses the white space before its closing
-  quotes on each line, and each line end in it is a line feed. A string with an interpolation, such as `"v\(major)"`,
-  stays as written, and so does a regex. A path to a string that Swift rejects stops the run, such as `"\u{D800}"`.
-- **A syntax error stops the run for the member that holds it, and for each type around that member.** The other
-  members still resolve. An extension is not part of the type it extends, so an error in an extension's member leaves
-  the type readable. The parser fails on an empty tuple passed to a function, as in `f(())`, so a function with one in
-  its body stops the run too.
+- **Symbols:** top-level properties, functions, types (including protocols), type aliases, macros, and all type members
+  (properties, functions, enum cases, associated types, nested types). Backticks are stripped.
+- **Extensions:** members sit under the extended type (`extension Outer.Inner` -> `#/Outer/Inner/...`,
+  `extension Swift.String` -> `#/Swift/String/...`). Extensions of unnamed types (`extension [Int]`) have no symbols.
+- **Values:** property initializer or `{ v }` / `{ return v }` (multi-statement, `get`/`set`, or non-expression bodies
+  have no value). Enum cases take explicit raw values (`= v`) only.
+- **Duplicates:** overloads, same-name property/function pairs, `#if`/`#else` copies, and protocol requirement +
+  extension default fail as ambiguous.
+- **Spans:** include attributes, exclude doc comments. In `let a = 1, b = 2` / `case a = 1, b`, `#/a` includes the
+  leading keyword/attributes and `#/b` covers `b = 2`.
+- **Strings:** decode Swift escapes, raw `#"..."#` (`\#n`), and multi-line indent (LF line endings). Interpolated
+  strings (`"\(major)"`) and regexes stay raw. Invalid escapes (`"\u{D800}"`) stop their path.
+- **Not symbols:** `init`, `deinit`, `subscript`, operators, precedence groups, extensions themselves, locals, top-level
+  statements.
+- **Errors & parser limits:** syntax errors stop only the affected member and enclosing type (errors inside an extension
+  don't affect the type itself). Empty tuple calls like `f(())` fail to parse.
 
 ## Protocol Buffers
 
@@ -1014,21 +860,15 @@ service Items {
 | `#/Item/cents`       | `3`                          |
 | `#/Items/Get`        | the whole rpc                |
 
-- **Each message, enum and service is a symbol, at any depth, and so is each field, map field, oneof, enum value and
-  rpc in it.** A proto2 group, such as `optional group Result = 4 { ... }` in `Item`, is a symbol too, with its
-  fields under it: `#/Item/Result/code`. It has no value, though it has a number.
-- **The package is not part of a path.** A file has only one, so `#/Item` is enough.
-- **An enum value sits under its enum:** `#/Item/Color/RED`.
-- **A field's value is its number, and an enum value's value is its number.** Both stay as written: `0x3` stays `0x3`,
-  and `- 2` stays `- 2`. Options after the number don't change it: `BLUE = -2 [deprecated = true]` is `-2`.
-- **A oneof's fields sit in its message**, as code reads them: `#/Item/cents`, not `#/Item/price/cents`.
-- **An extension field sits where its `extend` is written**, not in the message it extends.
-  `extend Other { int32 tag = 100; }` at the top of the file gives `#/tag`, and inside `Item` it gives `#/Item/tag`.
-- **A definition covers its whole statement**, with its label, its options and its `;`, but not the comments above it.
-- **Options are not symbols**, and neither are `syntax`, `package`, `import`, `extend` blocks, `reserved` and
-  `extensions`. To check an option such as `go_package`, wrap it in a `[[block]]` entry with a `target-pattern`.
-- **A syntax error stops the run for the definition that holds it, and for each message around it.** The other
-  definitions still resolve.
+- **Symbols:** messages, enums, services, fields, map fields, oneofs, enum values (`#/Item/Color/RED`), RPCs, and proto2
+  groups (`#/Item/Result/code`; group itself has no value). `package` is omitted from paths.
+- **Field & enum values:** raw field/enum numbers (`0x3`, `- 2`), without trailing `[...]` options.
+- **Placement:** `oneof` fields sit directly under their message (`#/Item/cents`). `extend` fields sit where `extend` is
+  written (`#/tag` at top level, `#/Item/tag` inside `Item`).
+- **Spans:** whole statement including label, options, and `;`, without leading comments.
+- **Not symbols:** `option`, `syntax`, `package`, `import`, `extend` blocks, `reserved`, `extensions` (use a virtual
+  block with `target-pattern` for options like `go_package`).
+- **Errors:** syntax errors stop only the affected definition and enclosing messages.
 
 ## HCL
 
@@ -1075,26 +915,16 @@ resource "aws_instance" "web" {
 | `#/resource/aws_instance/web/count`          | `3`                                       |
 | `#/resource/aws_instance/web/user_data`      | `#!/bin/sh` and `echo hi`, each on a line |
 
-- **Each block is a symbol, at any depth, and so is each attribute and each key of an object.** A block's path is its
-  type, then each of its labels: `#/resource/aws_instance/web`. In a `.tfvars` file, each attribute sits at the top:
-  `#/region`.
-- **A path with only some of a block's labels points at nothing.** `#/resource/aws_instance` is no symbol.
-- **A block written twice in one body makes its path a violation**, such as two `ingress` blocks in a resource. Two
-  `locals` blocks make `#/locals` a violation, but `#/locals/name` still resolves when only one of them sets `name`.
-  A filter picks one of the blocks: `#/resource/aws_security_group/web/~[from_port=443]/to_port`.
-- **A key of an object is a segment when it is a name, a plain string, `true` or `false`**, such as `Team` or
-  `"cost center"`. A key written as a number or an expression, such as `3` or `(var.k)`, is not. The items of a list
-  are not symbols.
-- **A label or key with an escape, such as `"a\"b"`, gives no symbol**, and neither does anything under it.
-- **A value is the expression as written**, without parentheses around it: `count = (3)` is `3`.
-- **Strings follow HCL's escapes.** `"caf\u00e9"` is `café`, `$${` is `${`, and `%%{` is `%{`. A heredoc is its text,
-  with each line end. A `<<-` heredoc loses the indent that HCL removes. A string or heredoc with `${...}` or `%{...}`
-  stays as written. blockwatch doesn't turn text into Unicode NFC, as HCL does. A path to an escape that stands for no
-  character, such as `"\uD800"`, stops the run.
-- **A block covers its type, labels and body.** An attribute or a key covers its name and its value. Comments above
-  them are not part of them.
-- **A syntax error stops the run for the definition that holds it, and for each block around it.** After an error, the
-  parser can read the rest of the file wrongly, so a later path may not resolve.
+- **Paths:** blocks use type + all labels (`#/resource/aws_instance/web`; partial labels like `#/resource/aws_instance`
+  aren't symbols). `.tfvars` attributes sit at root (`#/region`).
+- **Duplicate blocks:** fail on the block path (e.g. two `locals` or `ingress` blocks), though unique children still
+  resolve (`#/locals/name`) and filters pick one block (`#/resource/aws_security_group/web/~[from_port=443]/to_port`).
+- **Object keys:** identifiers, plain strings, `true`, and `false` are symbols. Numbers, expressions, list items, and
+  labels/keys with escapes (`"a\"b"`) aren't symbols.
+- **Values & strings:** expressions stay raw (outer parentheses stripped). Strings decode HCL escapes (`\u00e9`, `$${`,
+  `%%{`) without Unicode NFC; `<<-` heredocs strip common indent; strings/heredocs with `${...}` or `%{...}` stay raw;
+  invalid escapes (`"\uD800"`) stop their path.
+- **Errors:** syntax errors stop the affected definition and enclosing blocks (may also affect later paths).
 
 ## PHP
 
@@ -1144,39 +974,20 @@ enum Status: string
 | `#/Status/Paid`         | `paid`                                          |
 | `#/App`                 | nothing, as a namespace is not a symbol         |
 
-- **Each top-level constant, variable, function, class, interface, trait and enum is a symbol, and so is each member
-  of a type**: a constant, a property, a method or an enum case. Both `const NAME = value;` and
-  `define('NAME', value);` define a constant.
-- **The namespace is not part of a path.** Two namespaces in one file that define one name make that path a
-  violation.
-- **A property and a variable keep their `$`**: `#/Invoice/$perPage`. So `$table` and `table()` have different paths.
-- **A top-level variable is a symbol**: `$version = '2.4.1';` is `#/$version`. Only `$name = value` counts, not
-  `$items['key'] = 1` or `$object->name = 1`. In `$a = $b = 1`, only `$a` is a symbol, and its value is `$b = 1`.
-- **A constructor parameter with a visibility is a property**: `private readonly string $currency` gives
-  `#/Invoice/$currency`. Its value is its default.
-- **A definition in an `if`, `else`, `try`, `catch`, `finally`, `switch`, `declare` or `{ }` block counts**, such as a
-  function in `if (!function_exists('money'))`. One in a loop doesn't. A name defined in both branches of an `if` is a
-  violation.
-- **Inside a function or a method, only a `define` is a symbol, and its path has no parent.** `define('BOOTED', 1);`
-  in the method `Kernel::boot()` gives `#/BOOTED`. Local variables, and functions and classes declared in a function,
-  are not symbols. Neither are closures, arrow functions and anonymous classes, or a `define` in them.
-- **A `define` counts only as a whole statement whose name is plain text.** It covers the statement, with its `;`.
-  `define($name, 1)`, `define('A\\', 1)`, `defined('X') or define('X', 1)` and a call with named arguments are not
-  symbols.
-- **Names compare as written.** PHP ignores the case of class, function and method names, but `#/MONEY` doesn't find
-  `function money`.
-- **Attributes are part of a definition. Doc comments are not.** In `const A = 1, B = 2;` and `public $a = 1, $b;`,
-  each name covers only its own part.
-- **`namespace`, `use` imports, trait uses and `declare(strict_types=1)` are not symbols.** A trait's members sit under
-  the trait, not under the classes that use it. The keys of an array, such as `return ['timezone' => 'UTC']` in a
-  Laravel config file, are not symbols yet.
-- **Strings follow PHP's escapes.** `'it\'s'` is `it's`, and `"caf\u{e9}"` is `café`. A heredoc or a nowdoc loses the
-  closing marker's indent on each line. A string with a variable, such as `"v$major"` or `"{$a}"`, stays as written.
-  So does a string whose bytes are not UTF-8, such as `"\xFF"`, and a string that PHP rejects.
-- **In a template, the symbols come from the PHP code.** The HTML around it is skipped.
-- **A syntax error stops the run for the definition that holds it, and for each type around it.** The other
-  definitions still resolve. The parser fails on a constructor parameter with `readonly` but no visibility, such as
-  `__construct(readonly int $id)`, so a path into its class stops the run.
+- **Symbols:** top-level constants (`const` and plain-string statement `define('NAME', val);`), top-level `$var = val`
+  (in `$a = $b = 1`, only `$a`), functions, classes, interfaces, traits, enums, and type members (constants, properties,
+  methods, enum cases, constructor promoted properties). Case-sensitive; namespaces aren't in paths.
+- **Variables & properties keep `$`:** `#/Invoice/$perPage` vs `#/Invoice/table`.
+- **Control flow & scope:** `if`/`else`/`try`/`catch`/`finally`/`switch`/`declare`/`{ }` count (loops don't; duplicates
+  across branches fail). Inside functions/methods, only `define(...)` is a symbol, at root (`#/BOOTED`). HTML in PHP
+  templates is skipped.
+- **Spans:** include attributes, exclude doc comments. Multi-declarators (`const A = 1, B = 2;`) cover their own part.
+- **Strings:** decode PHP escapes and heredoc/nowdoc indent; strings with `$var`/`{$a}`, non-UTF-8 bytes (`"\xFF"`), or
+  invalid escapes stay raw.
+- **Not symbols:** `namespace`, `use`, trait uses (members sit under the trait), `declare(...)`, closures, arrow
+  functions, anonymous classes, dynamic/named-arg `define`, array keys.
+- **Errors & parser limits:** syntax errors stop only the affected definition and enclosing types. Visibility-less
+  `__construct(readonly int $id)` fails to parse.
 
 ## Shell
 
@@ -1213,33 +1024,20 @@ done
 | `#/SED`        | a violation, as both branches define it              |
 | `#/log`        | the whole function                                   |
 
-- **A variable or a function set outside functions, loops and subshells is a symbol.** The conditions and bodies of
-  `if`, the items of `case`, `{ ... }` groups and the commands of `&&` and `||` count. So a name set in two branches
-  is defined twice. Names set in `for`, `while` and `until` loops, in `( ... )`, in functions and in a statement that
-  ends with `&` don't count, as bash sets them in a subshell or each time the loop runs.
-- **`export`, `readonly`, `declare` and `typeset` set a name too**, with or without flags such as `-r`. When the
-  statement sets one name, the symbol covers the whole statement. In `export A=1 B=2`, `A` covers only `A=1`. The
-  value is still the one written: bash stores `abc` for `declare -l X=ABC` and `3` for `declare -i X=1+2`, but the
-  path gives `ABC` and `1+2`.
-- **These are not symbols:** `NAME+=value`, `A[0]=x`, `FOO=1 make` (it sets `FOO` only for `make`), `export NAME`
-  without `=`, `local`, `: "${NAME:=default}"`, and names set by `read`, `for` or `getopts`.
-- **Strings follow bash's quoting.** `'a b'` is `a b`. In `"..."`, only `\$`, `` \` ``, `\"` and `\\` lose their
-  backslash, and a `\` at the end of a line goes away with the line end. Outside quotes, every backslash goes:
-  `a\ b` is `a b`. Parts written together are joined: `"a"'b'c` is `abc`. `X=` is the empty string.
-- **A value that bash expands stays as written**, such as `$HOME`, `$(cmd)`, `` `cmd` `` or `~/bin`. So does a word
-  that starts with `~` after a quote, such as `"a"~/b`, and an array. Use `same-as-pattern` to take `8080` out of
-  `"${PORT:-8080}"`.
-- **A path to a `$'...'` or `$"..."` string stops the run.**
-- **A function's name can hold `-`, `.` and `:`,** such as `#/ns::helper`.
-- **zsh files (`.zsh`, `.zshrc`) have no symbols.** The parser misreads much of zsh's syntax.
-- **After a syntax error, the parser often skips a large part of the file**, and every name in that part stops the
-  run. It fails on `sed -e /^$/d`, on `${x/#$/y}`, and on a command whose name holds `::` after an assignment, such as
-  `V=2 ns::log "x"`. A comment in backticks, such as `` find . `# skip vendor` -name x ``, is worse: the parser reads
-  the rest of the file as the command's argument, so no name after it is found.
-- **A value outside quotes that goes on to the next line after a `\` is not found.** The parser reads `X=a\` and `b`
-  on the next line as `X=a` set only for a command `b`. Bash sets `X=ab`. Put the value in quotes instead.
-- **A value that ends with a lone `$` takes in the next line.** In `Z=$` followed by `W=1`, `#/Z` gives `$`, the line
-  end and `W=1`, as written, and `#/W` is not found. Bash sets `Z` to `$`. Write `Z='$'` instead.
+- **Scope:** variables and functions outside loops (`for`/`while`/`until`), functions, subshells `( ... )`, and
+  backgrounded commands (`&`). `if`, `case`, `{ ... }`, `&&`, and `||` count (duplicate branches fail). Function names
+  may contain `-`, `.`, `:` (`#/ns::helper`).
+- **Keywords:** `export`, `readonly`, `declare`, `typeset` (with flags like `-r`) work; `export A=1 B=2` spans each
+  pair separately. Values aren't evaluated (`declare -l X=ABC` -> `ABC`, `declare -i X=1+2` -> `1+2`).
+- **Not symbols:** `NAME+=val`, `A[0]=x`, command-scoped `FOO=1 make`, `export NAME` without `=`, `local`,
+  `: "${NAME:=default}"`, `read`/`for`/`getopts`, and zsh files (`.zsh`, `.zshrc`).
+- **Strings & expansion:** `'...'`, `"..."` (`\$`, `` \` ``, `\"`, `\\`, line continuations), unquoted `\`, and
+  adjacent parts (`"a"'b'c` -> `abc`) decode; `X=` -> `""`. Expanded values (`$HOME`, `$(cmd)`, `` `cmd` ``, `~/bin`,
+  `"a"~/b`) and arrays stay raw (use `same-as-pattern` to extract defaults like `8080` from `"${PORT:-8080}"`).
+  `$'...'` and `$"..."` stop their path.
+- **Parser limits:** syntax errors often skip large chunks (`sed -e /^$/d`, `${x/#$/y}`, `V=2 ns::log "x"`, or backtick
+  comments like `` `# comment` ``). Quote multi-line values (`X="a..."`) and trailing `$` (`Z='$'`), or the parser
+  misreads the next line.
 
 ## Makefile
 
@@ -1289,65 +1087,29 @@ bin/app: $(SRC)
 | `#/%25.o`      | not found, as a pattern rule is not a symbol      |
 | `#/.PHONY`     | not found, as a special target is not a symbol    |
 
-- **A variable or a target set at the top or in a conditional is a symbol.** Every branch of `ifeq`, `ifneq`,
-  `ifdef` and `ifndef` counts, at any depth. So a name set in two branches is defined twice. Variables and targets
-  share one set of names, so a variable and a target with the same name are defined twice too.
-- **Every assignment but `+=` sets a name:** `=`, `:=`, `::=`, `:::=`, `?=` and `!=`, with any of `export`,
-  `override` and `private` in front. So does `define NAME` ... `endef`, with the same keywords and operators.
-  `X ?= 1` next to `X = 2` is defined twice too.
-- **A target covers its whole rule.** In `a b: c`, both `a` and `b` cover the whole rule. A target in two rules is
-  defined twice, even with `::`. Write each `/` in a target as `~1`: `bin/app` is `#/bin~1app`.
-- **A rule ends at its last recipe line.** It takes in a conditional below it when a branch of the conditional starts
-  with a recipe line, since make could read that branch. A rule in a branch of a conditional ends with that branch,
-  since a path can't tell which branch make reads.
-- **A line that starts with a tab is a recipe line only in a rule, as in make.** It is one when the last statement
-  above it, apart from conditionals, comments and other recipe lines, is a rule. Each branch of a conditional starts
-  from the statements above the conditional. After `endif`, a tab line is a recipe line when any branch ended in a
-  rule. Anywhere else, an assignment on such a line sets a name, such as `CC = clang` after a tab, and a `#` on it
-  starts a comment. After `.RECIPEPREFIX = >`, a recipe line starts with `>` in place of a tab.
-- **These are not symbols:** `NAME += value`, a target-specific variable such as `build: NAME = x`, `export NAME`
-  without a value, a computed name such as `$(PKG)_VERSION = 1` or `$(BIN):`, a pattern rule such as `%.o`, a suffix
-  rule, and a special target. A suffix rule, such as `.c.o`, is the old way to write `%.o: %.c`. Its target is one or
-  two of the suffixes that make knows, such as `.c`, `.o` or `.sh`, and it has no prerequisites. So
-  `.sh: install.txt` is a symbol. A special target is `.` followed by only capital letters and `_`, such as
-  `.PHONY`. So `.venv` and `.coverage` are symbols. The files that `include` reads are not searched. A path into
-  such a file works.
-- **A value is read as GNU make reads it, but it is never expanded:**
-  - A `#` starts a comment, which is not part of the value. `\#` gives `#`.
-  - A `\` at the end of a line joins the next line, with one space between them. The white space after the operator
-    is left out, even when the value starts on the next line, as in `SRCS = \`.
-  - `$(...)`, `${...}` and `$$` stay as written, with any `#` in them.
-  - The white space at the end is left out. GNU make keeps it, but a `same-as` check would fail on spaces no one
-    can see.
-  - `X != cmd` gives `cmd`. The command is not run.
-  - A `define` body keeps its comments and its `\#`, as make does.
-  - `X =` gives the empty string.
-  - A carriage return before a line feed is left out, as make does.
-- **A line that make joins to a statement is part of it.** So it sets no name:
-  - After a comment that ends in `\`, the next line is part of the comment.
-  - In `A = a$\` with `B = 1` on the next line, `#/A` gives `a$ B = 1`, and `#/B` is not found.
-  - The lines of a `define` body are part of it, up to the `endef` that make matches to it. A `define` inside it
-    needs its own `endef`, and an `endef` after a tab doesn't count.
-- **BSD make's own lines, such as `.if` and `.include`, set nothing.** An assignment between `.if` and `.endif`
-  sets its name, as anywhere else.
-- **A file that make stops on stops the run:** one with a `define` without `endef`, a conditional without `endif`,
-  an `else` or `endif` outside a conditional, a second `else` in one conditional, or an `ifeq` without its arguments.
-  The message shows the line. For a missing `endif`, that is the end of the file, as in make's own message.
+- **Symbols:** variables (`=`, `:=`, `::=`, `:::=`, `?=`, `!=`, `define ... endef`, with optional `export`/`override`/
+  `private`) and targets at top level or inside `ifeq`/`ifneq`/`ifdef`/`ifndef` conditionals (every branch counts;
+  variables and targets share one namespace, so duplicates fail). Escape `/` as `~1` (`#/bin~1app`).
+- **Rule spans:** targets cover their full rule through the last recipe line (respects `.RECIPEPREFIX`; multi-target
+  `a b: c` gives both the full rule; duplicate targets fail even with `::`). Tab lines outside rules are parsed as
+  normal statements.
+- **Not symbols:** `+=`, target-specific vars (`build: NAME = x`), valueless `export NAME`, computed names
+  (`$(PKG)_VERSION = 1`), pattern rules (`%.o`), prerequisite-less suffix rules (`.c.o`), special targets (`.` +
+  uppercase/underscore like `.PHONY`; `.venv` works), `include`d files (target them directly), BSD make directives
+  (`.if`/`.include`).
+- **Values (unexpanded):** strips comments (`#`; `\#` -> `#`), trailing whitespace, `\r`, and operator-adjacent spaces;
+  joins `\` continuations with one space (including comments ending in `\` and `A = a$\`); keeps `$(...)`, `${...}`,
+  `$$`, and `define` comments/`\#` literal; `X != cmd` returns `cmd` without executing; `X =` -> `""`.
+- **Errors:** unclosed `define`/`ifeq`, stray `else`/`endif`, or missing `ifeq` args stop the run.
 
 <!-- <block name="makefile-nesting"> -->
 
-- **A file nested more than 128 levels deep stops the run too,** with conditionals or with `$(...)` references.
-  Make reads it, but the `makefile-lossless` crate skips the conditionals nested deeper, so a name set in them would
-  be missing.
+- **Nesting > 128 levels** (conditionals or `$(...)`) stops the run (`makefile-lossless` skips deeper conditionals).
 
 <!-- </block> -->
 
-- **Known limits.** blockwatch reads Makefiles with the `makefile-lossless` crate, and keeps what it finds:
-  - In a `define` body, a line that starts with a tab keeps a `\` at its end, and the line end after it. Make joins
-    the two lines with one space.
-  - A comment is found on a recipe line whose first character after the tab is `#`, and on a `define` body line that
-    starts with `#`, after any white space. So a block tag there is found. Make passes these lines on as they are,
-    without reading a comment. A `#` later in a `define` body line starts no comment, as in make.
+- **Parser limits (`makefile-lossless`):** tab-indented lines inside `define` keep trailing `\` + newline; `#` at the
+  start of a recipe or `define` line is parsed as a comment (so block tags there are read).
 
 ## Dart
 
@@ -1388,31 +1150,18 @@ extension StringX on String { bool get isBlank => trim().isEmpty; }
 | `#/Mode/code`        | `final String? code;`                             |
 | `#/StringX/isBlank`  | `trim().isEmpty`                                  |
 
-- **Each top-level variable, function, getter, setter, type and type alias is a symbol, and so is each member of a
-  type**: a field, a method, a getter, a setter, a named constructor or an enum value. Classes, mixins, enums,
-  extensions and extension types are types. Dart has no nested types, so a path has at most two names:
-  `#/Mode/dark`.
-- **A named constructor is a symbol**, as code calls it by its name: `Invoice.draft()` is `#/Invoice/draft`. The
-  unnamed constructor is not, even when it is written `Invoice.new()`. The header of an extension type can declare a
-  named constructor and a field: `extension type Meters.from(double value)` gives `#/Meters/from` and
-  `#/Meters/value`.
-- **A named extension's members sit under its name**: `#/StringX/isBlank`. Two extensions of `String` in one file
-  don't clash. An extension without a name has no symbols.
-- **A getter and a setter with one name are defined twice**, and so are a named constructor and a field with one
-  name, such as `Button.disabled()` and `disabled`. Wrap the one you mean in a block instead.
-- **A variable's value is its initializer, and a getter's is the `v` of `=> v`.** A getter with a block body has no
-  value, and neither has a function, a method or a constructor.
-- **Annotations are part of a definition. Doc comments are not.** In `int a = 1, b = 2;`, each name covers only its
-  own part.
-- **The unnamed constructor, operators, `external` declarations, `library`, `import` and `part` directives, local
-  declarations and closures are not symbols.** A file with `part of` has its own symbols.
-- **Strings follow Dart's escapes.** `'caf\u{e9}'` is `café`. Adjacent strings, such as `'a' "b"`, are joined. A raw
-  string, such as `r'C:\new'`, has no escapes. A `'''` or `"""` string loses a first line that holds only spaces and
-  tabs. Each line end in a string is a line feed, unless a backslash comes before it. A string with `$name` or
-  `${...}` in any part stays as written. A path to a string that Dart rejects, such as `'\u{110000}'`, or to half of a
-  character, such as `'\u{D800}'`, stops the run.
-- **A syntax error stops the run for the member that holds it, and for the type around it.** The other members still
-  resolve.
+- **Symbols:** top-level variables, functions, getters, setters, types (classes, mixins, enums, named extensions,
+  extension types), type aliases, and type members (fields, methods, getters, setters, named constructors including
+  extension-type header constructors/fields, enum values). Max path depth is 2 (`#/Mode/dark`).
+- **Values:** variable initializers and `=> v` getters (block-body getters, functions, methods, constructors have no
+  value).
+- **Duplicates:** same-name getter/setter or named constructor/field fail as ambiguous.
+- **Spans:** include annotations, exclude doc comments. Multi-declarators (`int a = 1, b = 2;`) cover their own part.
+- **Strings:** decode Dart escapes, raw `r'...'`, triple-quoted first-blank-line trim, and adjacent literals. Strings
+  with `$name`/`${...}` stay raw; invalid escapes (`'\u{110000}'`, `'\u{D800}'`) stop their path.
+- **Not symbols:** unnamed constructors (including `.new()`), unnamed extensions, operators, `external`,
+  `library`/`import`/`part`, locals, closures.
+- **Errors:** syntax errors stop only the affected member and enclosing type.
 
 ## Dockerfile
 
@@ -1455,30 +1204,18 @@ ENTRYPOINT ["/app"]
 | `#/APP_HOME`                                 | `/srv/app`                                         |
 | `#/PATH`                                     | `"${APP_HOME}/bin:${PATH}"`, as written            |
 
-- **Each `ARG` with a default, each `ENV`, each `LABEL` and each `FROM` stage is a symbol.**
-- **Every `FROM` stage has a 0-based position (`#/0`, `#/1`, ...), matching Docker's `COPY --from=0`.** A named stage
-  also has its name (`#/builder`), and puts its `ARG`, `ENV` and `LABEL` names under `#/builder/`. The names of an
-  unnamed stage sit at the top level, next to the `ARG`s before the first `FROM`.
-- **A stage name keeps its case.** Docker ignores the case, so `--from=builder` finds `AS Builder`, but the path must
-  be `#/Builder/`.
-- **A stage's value is its image**, with its tag and digest, as written: `#/1` and `#/uv` both give
-  `ghcr.io/astral-sh/uv:0.13.5`, and `#/2` gives `${BASE}`. An image in `COPY --from=...` has no symbol.
-- **An `ARG` without a default is not a symbol.** An `ENV` or a `LABEL` without a value, such as `ENV NAME` alone on
-  its line, fails to resolve. Docker rejects it too. An empty default, such as `ARG NAME=`, gives an empty string.
-- **An `ARG` and an `ENV` with one name in a stage are defined twice**, and so are names repeated across unnamed stages
-  or a top-level name matching a stage index (such as `LABEL 0=...`). Wrap the one you mean in a block instead.
-- **In `ENV A=1 B=2` and `ARG A=1 B=2`, each name covers only its own pair.** In `FROM`, the symbol covers the whole
-  line.
-- **Strings decode quotes and line continuations.** In `"..."`, the escape character goes away only before `"`, `$` or
-  itself, so `"a\nb"` stays `a\nb`. `'...'` reads no escapes. Parts written together, such as `"a"b`, make one value.
-  A comment line inside a continued value is left out, as Docker does. Any value with `$NAME` or `${...}` stays as
-  written, with its quotes.
-- **A value that a syntax error cuts short fails to resolve.** The grammar can't read an empty line inside a continued
-  value, such as `"a\`, an empty line, then `b"`, although Docker can.
-- **A `# escape=` directive at the top sets the escape character**, usually to a backtick for Windows images. Write
-  the `#` at the start of its line. Docker also reads it after a space, but blockwatch can't, so its values fail to
-  resolve.
-- **Instructions after `ONBUILD`, other instructions and comments are not symbols.**
+- **Symbols:** `ARG` with a default (`ARG NAME=` -> `""`), `ENV`, `LABEL`, and `FROM` stages.
+- **Stages:** every `FROM` has a 0-based index (`#/0`, `#/1`); named stages also use their case-sensitive name
+  (`#/builder`), nesting their `ARG`/`ENV`/`LABEL` under `#/builder/`. Unnamed stages put names at root alongside
+  pre-`FROM` `ARG`s. Stage value is the raw image/tag/digest (`COPY --from=...` isn't a symbol).
+- **Duplicates & spans:** same-name `ARG`/`ENV` in one stage, repeated names across unnamed stages, or a top-level name
+  matching a stage index (`LABEL 0=...`) fail as ambiguous. Multi-pair `ENV`/`ARG` lines cover each pair separately;
+  `FROM` covers the whole line.
+- **Strings & directives:** `"..."` unescapes only `"`, `$`, and the escape char (`'...'` is literal); adjacent parts
+  join; comment lines in continuations are stripped; `$NAME`/`${...}` stays raw. `# escape=` at column 1 changes the
+  escape char (leading spaces before `#` fail to resolve).
+- **Not symbols:** valueless `ARG`, `ONBUILD` instructions, other instructions, comments. Valueless `ENV`/`LABEL` and
+  blank lines inside continuations fail to resolve.
 
 ## Prisma
 
@@ -1529,19 +1266,13 @@ view ActiveItem {
 | `#/Address/street`          | `street String`                   |
 | `#/ActiveItem/id`           | `id String @unique`               |
 
-- **Each `datasource`, `generator`, `model`, `view`, `type` and `enum` block is a symbol, and so is each member in it**:
-  a property of a `datasource` or `generator`, a field of a `model`, `view` or `type`, or an `enum` value.
-- **Properties in `datasource` and `generator` blocks have values.** A double-quoted string is decoded using JSON string
-  escapes: `"postgresql"` is `postgresql`. Any other expression stays as written, such as `env("DATABASE_URL")` or
-  `["views"]`. A single-quoted string or an invalid escape stops the run for that path.
-- **Fields and enum values have no value**, so `same-as` reads their whole declaration, attributes included (such as
-  `@unique`, `@db.VarChar(255)` or `@map("green")`).
-- **Block attributes such as `@@map`, `@@index`, `@@unique` and `@@schema` are not symbols.**
-- **A symbol covers its whole block or member**, without the comments above it.
-- **Two blocks with the same name make that top-level path a violation.** A member path under one of them still resolves
-  if only one block defines that member.
-- **A syntax error stops the run for the member that holds it and for its enclosing block.** Other members and blocks in
-  the file still resolve.
+- **Symbols:** `datasource`, `generator`, `model`, `view`, `type`, `enum`, and their properties/fields/enum values.
+  Block attributes (`@@map`, `@@index`, `@@unique`, `@@schema`) aren't symbols.
+- **Values:** `datasource`/`generator` properties decode JSON-style double-quoted strings and leave other expressions
+  raw (`env(...)`, `["views"]`); single-quoted strings or invalid escapes stop their path. Fields and enum values have
+  no value (`same-as` reads their whole declaration including `@unique`, `@map`, etc.).
+- **Duplicates & errors:** duplicate block names fail at the block path (unique members still resolve). Syntax errors
+  stop only the affected member and enclosing block.
 
 ## Dotenv
 
@@ -1571,18 +1302,14 @@ EMPTY=
 | `#/MULTILINE`           | `line 1` and `line 2` on two lines                    |
 | `#/EMPTY`               | `""` (empty string)                                   |
 
-- **Each `KEY=VALUE` assignment is a symbol**, with an optional `export` prefix. Keys hold ASCII letters, digits, `_`,
-  `.` and `-`. Spaces and tabs around `=` are ignored.
-- **Unquoted values keep spaces and `<`/`>` characters**, with trailing spaces and tabs removed. A `#` starts an inline
-  comment only when a space or tab comes right before it, so `#5097ba` and URL fragments stay part of the value.
-- **Quoted values (`"..."`, `'...'`, `` `...` ``) can span multiple lines**, normalizing `\r\n` line breaks to `\n`.
-  Double quotes decode `\n`, `\r`, `\t`, `\"`, `\\`, and `\$`, keeping unknown escapes as written. Single quotes and
-  backticks keep every character literally. Variable references such as `$VAR` are not expanded.
-- **Duplicate keys are a violation**, because blockwatch can't tell which copy you mean.
-- **A syntax error anywhere stops the run**, such as a line without `=` (including Docker bare `VAR` passthrough
-  lines), Ruby's `KEY: value` syntax, an invalid key, an unterminated quote, text after a closing quote, or a bare
-  `\r` line ending (use LF or CRLF instead). Escaped quotes inside single quotes (such as python-dotenv's `'it\'s'`)
-  are not supported because single quotes keep every character literally.
+- **Assignments:** `KEY=VALUE` (optional `export`; keys allow ASCII letters, digits, `_`, `.`, `-`; spaces around `=`
+  ignored). Duplicate keys fail.
+- **Unquoted values:** keep internal spaces and `<`/`>`, trim trailing whitespace. `#` starts a comment only after a
+  space or tab (`#5097ba` and URL fragments stay intact).
+- **Quoted values (`"..."`, `'...'`, `` `...` ``):** multi-line allowed (`\r\n` -> `\n`). `"..."` decodes `\n`, `\r`,
+  `\t`, `\"`, `\\`, `\$` (other escapes stay raw). `'...'` and `` `...` `` are strictly literal. `$VAR` isn't expanded.
+- **Errors:** any syntax error stops the run (lines without `=`, Ruby `KEY: val`, bad keys, unterminated quotes,
+  trailing text after closing quote, bare `\r`, or escaped `\'` inside single quotes).
 
 ---
 
