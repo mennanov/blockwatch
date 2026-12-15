@@ -1,21 +1,15 @@
 # Instructions for AI agents
 
-Coding agents read `AGENTS.md`, `CLAUDE.md` and skill files at the start of a task. These files describe the
-repository, so they go stale when it changes. An agent can't tell a stale line from a true one, so it follows both. Each
-line also uses part of the agent's context, so the files must stay short.
-
-| Example                                             | Bug                                                                 | Stacks       |
-|-----------------------------------------------------|---------------------------------------------------------------------|--------------|
-| [Folder map](#folder-map)                           | `AGENTS.md` sends the agent to `src/shell/`, which no longer exists | Any agent    |
-| [Size limits](#size-limits)                         | `CLAUDE.md` grows past 200 lines, and the agent follows it less     | Any agent    |
-| [Skills](#skills)                                   | A skill's `description` grows past 1,024 characters                 | Agent Skills |
-| [One copy for each agent](#one-copy-for-each-agent) | `CLAUDE.md` says `make check`, while `AGENTS.md` says `make test`   | Any agent    |
+| Example                                             | Catches                                                               | Stacks       |
+|-----------------------------------------------------|-----------------------------------------------------------------------|--------------|
+| [Folder map](#folder-map)                           | `AGENTS.md` lists a deleted folder or misses a new one                | Any          |
+| [Size limits](#size-limits)                         | `CLAUDE.md` or `AGENTS.md` exceeds 200 lines                          | Any          |
+| [Skills](#skills)                                   | `SKILL.md` name > 64 chars, description > 1,024 chars, or > 500 lines | Agent Skills |
+| [One copy for each agent](#one-copy-for-each-agent) | `CLAUDE.md` and `AGENTS.md` drift out of sync                         | Any          |
 
 ## Folder map
 
-`AGENTS.md` often lists the main folders and what each holds, and the agent uses the list to find code. When a folder
-moves, the list keeps the old path, and the agent looks in the wrong place. Nobody adds a new folder to the list, so
-the agent doesn't know that it exists.
+Match the folder list in `AGENTS.md` against `src/*/`.
 
 **AGENTS.md**:
 
@@ -31,20 +25,15 @@ the agent doesn't know that it exists.
 <!-- </block> -->
 ```
 
-Suppose the repository has `src/parser/`, `src/runtime/` and `src/cli/`.
+With `src/parser/`, `src/runtime/`, and `src/cli/` on disk: fails because `src/shell/` is gone and `src/cli/` is
+missing.
 
-Fails: the map lists `src/shell/`, which no longer exists, and it lacks `src/cli/`.
-
-- `same-as-paths="src/*/"` reads each folder in `src`. The pattern reads `src/parser` from both `src/parser/` and the
-  line in the map.
-- If the map lists only the main folders, add `same-as-mode="subset"`. It then fails only on a folder that doesn't
-  exist.
-- For a monorepo, use `same-as-paths="packages/*/"` and read `packages/[\w-]+` instead.
+- Add `same-as-mode="subset"` to only fail on folders that don't exist.
+- For a monorepo, use `same-as-paths="packages/*/"` and `packages/[\w-]+`.
 
 ## Size limits
 
-Claude Code's docs say to keep each `CLAUDE.md` under 200 lines: "Longer files consume more context and reduce
-adherence." The file grows a few lines at a time, and nobody notices when it passes the limit.
+Cap `AGENTS.md` and `CLAUDE.md` at 200 lines (Claude Code's limit).
 
 **blockwatch.toml**:
 
@@ -54,17 +43,13 @@ target = '**/{AGENTS,CLAUDE}.md'
 line-count = '<=200'
 ```
 
-Fails when `CLAUDE.md` or any `AGENTS.md` in the repository has more than 200 lines.
+Fails when any matching file has over 200 non-blank lines.
 
-- `line-count` doesn't count blank lines, so the rule allows a little more than the docs do.
-- Add `severity = 'warning'` to report the limit without failing the run.
-- blockwatch holds the skill it ships to 250 lines the same way.
+- Add `severity = 'warning'` to warn without failing the run.
 
 ## Skills
 
-A skill's `SKILL.md` starts with a `name` and a `description`. The agent reads every description to pick a skill. The
-docs for Agent Skills limit the description to 1,024 characters and the name to 64. They also say to keep the body
-under 500 lines.
+Agent Skills limits: `name` <= 64 chars, `description` <= 1,024 chars, body <= 500 lines.
 
 **blockwatch.toml**:
 
@@ -75,19 +60,13 @@ line-count = '<=500'
 line-pattern-forbidden = '^(?:description: .{1025,}|name: .{65,})$'
 ```
 
-Suppose `.claude/skills/release-notes/SKILL.md` has a description of 1,148 characters.
-
-Fails: the description is longer than 1,024 characters.
-
-- The pattern reads a description written on one line. A YAML block such as `description: >` spans several lines,
-  and this rule doesn't see it.
-- The line count includes the front matter.
-- Use the same rule for the skills that you ship, such as `skills/*/SKILL.md`.
+- Matches single-line YAML values only, not multi-line blocks like `description: >`.
+- Line count includes front matter.
+- For shipped skills, use `target = 'skills/*/SKILL.md'`.
 
 ## One copy for each agent
 
-Some repositories keep the same instructions in `AGENTS.md`, `CLAUDE.md` and `.github/copilot-instructions.md`, one
-file for each agent. Someone fixes one copy only, and the agents get different instructions.
+Match `CLAUDE.md` and `.github/copilot-instructions.md` to `AGENTS.md`.
 
 **AGENTS.md**:
 
@@ -115,12 +94,10 @@ target = '{CLAUDE.md,.github/copilot-instructions.md}'
 same-as = 'AGENTS.md'
 ```
 
-Fails: `CLAUDE.md` says `make check`, while `AGENTS.md` says `make test`.
+Fails: `CLAUDE.md` has `make check`, `AGENTS.md` has `make test`.
 
-- The rule compares the files line by line, in order.
-- Not needed if `CLAUDE.md` is a symlink to `AGENTS.md`, or holds only `@AGENTS.md`, which Claude Code reads as an
-  import.
-- To share only part of a file, wrap that part in a named block in each copy, and point the rule at the blocks.
+- Not needed if `CLAUDE.md` is a symlink to `AGENTS.md` or contains `@AGENTS.md`.
+- To sync only one section, wrap it in a named block in each file.
 
 ---
 

@@ -1,20 +1,15 @@
 # Environment variables
 
-An environment variable's name sits in the code that reads it, in `.env.example`, in the Compose file and in the docs.
-Rename it in one place, and the others keep the old name. Nothing fails: the app uses a default, or reads an empty
-string.
-
-| Example                                       | Bug                                                                    | Stacks        |
-|-----------------------------------------------|------------------------------------------------------------------------|---------------|
-| [Code and .env.example](#code-and-envexample) | `src/env.ts` reads `SENTRY_DSN`, but `.env.example` doesn't list it    | Next.js       |
-| [Compose files](#compose-files)               | `compose.yaml` sets `APP_LOGLEVEL`, but the code reads `APP_LOG_LEVEL` | Go, Compose   |
-| [Code and the docs](#code-and-the-docs)       | `docs/configuration.md` lacks the new `APP_LOG_LEVEL`                  | Go, Rust      |
-| [Build-time variables](#build-time-variables) | The Dockerfile has no `ARG` for `NEXT_PUBLIC_SENTRY_DSN`               | Next.js, Vite |
+| Example                                       | Catches                                                       | Stacks        |
+|-----------------------------------------------|---------------------------------------------------------------|---------------|
+| [Code and .env.example](#code-and-envexample) | `src/env.ts` reads `SENTRY_DSN`, missing in `.env.example`    | Next.js       |
+| [Compose files](#compose-files)               | `compose.yaml` sets `APP_LOGLEVEL` instead of `APP_LOG_LEVEL` | Go, Compose   |
+| [Code and the docs](#code-and-the-docs)       | `docs/configuration.md` is missing `APP_LOG_LEVEL`            | Go, Rust      |
+| [Build-time variables](#build-time-variables) | Dockerfile is missing `ARG NEXT_PUBLIC_SENTRY_DSN`            | Next.js, Vite |
 
 ## Code and .env.example
 
-A new developer copies `.env.example` to `.env`. It must list the variables that the code reads. This example uses a
-t3-env schema.
+Match `.env.example` to a t3-env schema.
 
 **src/env.ts**:
 
@@ -54,19 +49,17 @@ NEXT_PUBLIC_API_URL=http://localhost:3000/api
 # </block>
 ```
 
-Fails: `src/env.ts` reads `SENTRY_DSN`, but `.env.example` doesn't list it.
+Fails: `.env.example` is missing `SENTRY_DSN`.
 
-- If `.env.example` lists only what a new developer must set, add `same-as-mode="subset"` to its block. It then fails
-  only on a name that the schema doesn't have, such as the old name after a rename.
-- The pattern skips comment lines in `.env.example`, so you can explain each variable.
-- In a Vite app, enable `strictImportMetaEnv` in `ViteTypeOptions`, so TypeScript rejects a `VITE_*` name that
-  `ImportMetaEnv` lacks. Then wrap the body of `ImportMetaEnv` in `vite-env.d.ts` the way this example wraps the
-  schema, with `same-as-pattern="^(?:readonly )?(?P<value>VITE_[A-Z0-9_]+)"`.
+- Add `same-as-mode="subset"` to `.env.example` if it only lists required variables (still catches renamed or removed
+  names).
+- Comment lines in `.env.example` are skipped by the pattern.
+- For Vite: enable `strictImportMetaEnv` in `ViteTypeOptions`, then wrap `ImportMetaEnv` in `vite-env.d.ts` with
+  `same-as-pattern="^(?:readonly )?(?P<value>VITE_[A-Z0-9_]+)"`.
 
 ## Compose files
 
-`compose.yaml` sets variables for a service that runs your code. After a rename in the code, Compose still sets the
-old name, and the service quietly uses the default.
+Check that `compose.yaml` env vars exist in the Go config struct.
 
 **internal/config/config.go**:
 
@@ -98,17 +91,16 @@ services:
     image: postgres:17
 ```
 
-Fails: `compose.yaml` sets `APP_LOGLEVEL`, but the code reads `APP_LOG_LEVEL`. The service starts and logs at `info`.
+Fails: `compose.yaml` sets `APP_LOGLEVEL`, but `Config` reads `APP_LOG_LEVEL`.
 
-- `same-as-mode="subset"` lets Compose set only some of the variables.
-- For the list form, `- APP_PORT=8080`, use `same-as-pattern="^- (?P<value>[A-Z][A-Z0-9_]*)="`.
-- Wrap only the services that run your code. An image such as `postgres` reads its own variables.
-- For a value that Compose reads from `.env`, write `${APP_SECRET:?APP_SECRET is not set}`. Compose then stops
-  instead of passing an empty string.
+- `same-as-mode="subset"` allows Compose to set only some variables.
+- For list syntax (`- APP_PORT=8080`), use `same-as-pattern="^- (?P<value>[A-Z][A-Z0-9_]*)="`.
+- Wrap only your own services, not third-party images like `postgres`.
+- For `.env` interpolation in Compose, use `${APP_SECRET:?APP_SECRET is not set}` to fail on empty values.
 
 ## Code and the docs
 
-A configuration page lists every variable with its default. A new variable in the code doesn't reach the page.
+Match `docs/configuration.md` to Go `envconfig` tags.
 
 **internal/config/config.go**:
 
@@ -141,17 +133,15 @@ type Config struct {
 <!-- </block> -->
 ```
 
-Fails: `docs/configuration.md` lacks `APP_LOG_LEVEL`.
+Fails: `docs/configuration.md` is missing `APP_LOG_LEVEL`.
 
-- With `caarlos0/env`, match `env:"(?P<value>[A-Z0-9_]+)"` instead.
-- Add `same-as-mode="subset"` to the Go block if the docs also cover general variables, such as `TZ`.
-- If the config spans several structs in one file, put the start tag above the first struct and the end tag below the
-  last one.
+- For `caarlos0/env`, use `env:"(?P<value>[A-Z0-9_]+)"`.
+- Add `same-as-mode="subset"` to the Go block if the docs also list standard variables like `TZ`.
+- For multiple structs in one file, put the block around all of them.
 
 ### clap arguments
 
-In a Rust CLI, clap reads a flag from an environment variable with `env = "..."`. The docs list each variable next to
-its flag.
+Match `docs/usage.md` to clap `env = "..."` attributes.
 
 **src/cli.rs**:
 
@@ -181,14 +171,13 @@ pub struct Args {
 <!-- </block> -->
 ```
 
-Fails: `docs/usage.md` lacks `APP_LOG_LEVEL`.
+Fails: `docs/usage.md` is missing `APP_LOG_LEVEL`.
 
-- clap's `env` attribute needs the `env` feature of the `clap` crate.
+- Requires clap's `env` feature.
 
 ## Build-time variables
 
-`next build` copies the value of each `NEXT_PUBLIC_*` variable into the JavaScript it builds. In Docker, a value
-reaches `next build` only through an `ARG`.
+Require a Docker `ARG` for each `NEXT_PUBLIC_*` variable in `.env.example` so `next build` receives it.
 
 **.env.example**:
 
@@ -210,10 +199,9 @@ ARG NEXT_PUBLIC_API_URL
 RUN npm ci && npm run build
 ```
 
-Fails: the Dockerfile has no `ARG NEXT_PUBLIC_SENTRY_DSN`. The browser code gets no Sentry DSN, even when the
-container sets it at run time.
+Fails: Dockerfile is missing `ARG NEXT_PUBLIC_SENTRY_DSN`.
 
-- For a Vite app, use `VITE_` in the pattern instead of `NEXT_PUBLIC_`.
+- For Vite, replace `NEXT_PUBLIC_` with `VITE_`.
 
 ---
 

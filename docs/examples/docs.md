@@ -1,24 +1,19 @@
 # Docs
 
-Docs repeat what the code says: the flags, the features, the values an option takes and the props of a component.
-Change the code, and the docs keep the old text. The build still passes, and readers see the error only when they
-follow the docs.
-
-| Example                                             | Bug                                                                  | Stacks   |
-|-----------------------------------------------------|----------------------------------------------------------------------|----------|
-| [CLI flags](#cli-flags)                             | `README.md` lacks the new `--proxy` flag, or shows an old default    | Go, Rust |
-| [Screenshots](#screenshots)                         | The settings page changes, but its screenshot doesn't                | Any      |
-| [Changelog entries](#changelog-entries)             | An API change lands without a line under `## Unreleased`             | Any      |
-| [Feature flags](#feature-flags)                     | `README.md` lists a feature that `Cargo.toml` no longer has          | Rust     |
-| [Option values](#option-values)                     | The docs list 3 of the 4 values that `--format` takes                | Rust     |
-| [Component props](#component-props)                 | The props table lacks a new prop, or shows one under an old name     | Vue      |
-| [Docs navigation](#docs-navigation)                 | `SUMMARY.md` doesn't list a new page, so the book doesn't include it | mdBook   |
-| [Docs that describe code](#docs-that-describe-code) | A wire struct changes, but `docs/protocol.md` doesn't                | Rust     |
+| Example                                             | Catches                                                     | Stacks   |
+|-----------------------------------------------------|-------------------------------------------------------------|----------|
+| [CLI flags](#cli-flags)                             | `README.md` is missing `--proxy` or has an old default      | Go, Rust |
+| [Screenshots](#screenshots)                         | Settings page changes without updating its screenshot       | Any      |
+| [Changelog entries](#changelog-entries)             | OpenAPI paths change without an entry under `## Unreleased` | Any      |
+| [Feature flags](#feature-flags)                     | `README.md` lists a feature removed from `Cargo.toml`       | Rust     |
+| [Option values](#option-values)                     | Docs list 3 of 4 `--format` enum values                     | Rust     |
+| [Component props](#component-props)                 | Props table is missing a prop or uses an old name           | Vue      |
+| [Docs navigation](#docs-navigation)                 | New mdBook page is missing from `SUMMARY.md`                | mdBook   |
+| [Docs that describe code](#docs-that-describe-code) | Wire struct changes without updating `docs/protocol.md`     | Rust     |
 
 ## CLI flags
 
-A README often shows the `--help` output. A new flag or a new default changes the help, but not the README. This
-example uses cobra.
+Match cobra flag names and `int` defaults in `README.md` to code.
 
 **cmd/flags.go**:
 
@@ -62,19 +57,15 @@ Flags:
 <!-- </block> -->
 ````
 
-Fails: `README.md` lacks `--proxy`, and it shows `32767` as the default for `--max-depth` instead of `255`.
+Fails: `README.md` is missing `--proxy` and shows `32767` for `--max-depth` instead of `255`.
 
-- Two nested blocks wrap the same lines on both sides: one compares flag names, and the other compares `int` flag
-  defaults.
-- The `-h, --help` branch has no `value` group, so the rule skips `--help`. Cobra adds it without a flag call in code.
-- The defaults rule expects a flag and its default on the same line, which is how `pflag` formats help text. The
-  standard `flag` package puts the default on the next line.
-- `cobra/doc` writes a page for each command, but it doesn't update a README. Use this rule when the README shows the
-  help itself.
+- Two nested blocks check names and `int` defaults separately.
+- `-h, --help` has no `value` group, so cobra's built-in `--help` is skipped.
+- Assumes flag and default are on one line (`pflag` style; Go's stdlib `flag` puts defaults on the next line).
 
 ### A default in a Rust constant
 
-A clap flag can take its default from a constant, and the docs show the same number.
+Match a documented clap default to its Rust constant.
 
 **src/cli.rs**:
 
@@ -103,14 +94,13 @@ pub struct Args {
 <!-- </block> -->
 ```
 
-Fails: `docs/cli.md` shows `10000`, but `DEFAULT_TIMEOUT_MS` is `5_000`.
+Fails: `docs/cli.md` says `10000`, `DEFAULT_TIMEOUT_MS` is `5_000`.
 
-- `same-as-format="numeric"` reads `10_000` and `10000` as the same number.
+- `same-as-format="numeric"` treats `10_000` and `10000` as equal.
 
 ## Screenshots
 
-The docs show screenshots of the app. Change a page, and its screenshot still shows the old one. Nothing can compare
-an image with code, but a diff can require both to change together.
+Require `docs/images/settings.png` to change whenever the settings form changes.
 
 **src/SettingsPage.tsx**:
 
@@ -128,15 +118,14 @@ export function SettingsPage() {
 }
 ```
 
-Fails when a diff adds the `Language` field but doesn't change `docs/images/settings.png`.
+Fails when a diff edits `<form>` without touching `docs/images/settings.png`.
 
-- `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
-- Any change to the image passes, so a new screenshot is enough.
+- Needs `--diff` (`git diff --patch | blockwatch --diff`).
+- Any change to the image file passes.
 
 ## Changelog entries
 
-A change to the public API needs a line in the changelog. A rule for every pull request is too broad: most changes
-need no entry. A rule that points at the `Unreleased` section asks for one only when the API changes.
+Require an entry under `## Unreleased` in `CHANGELOG.md` when OpenAPI endpoints change.
 
 **api/openapi.yaml**:
 
@@ -171,18 +160,15 @@ target = 'api/openapi.yaml#/paths'
 affects = 'CHANGELOG.md#/Changelog/Unreleased'
 ```
 
-Fails when a diff adds a path to `api/openapi.yaml` but nothing under `## Unreleased`. A new line under `## 2.3.0`
-fails too, because the rule points at `Unreleased`.
+Fails when a diff edits `paths` in `api/openapi.yaml` without adding to `## Unreleased`.
 
-- `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
-- `#/paths` limits the rule to the endpoints, so a change to `info` needs no entry.
-- For a library, point `target` at the file that lists the public API, such as `src/lib.rs` or `src/index.ts`.
+- Needs `--diff` (`git diff --patch | blockwatch --diff`).
+- `#/paths` ignores edits to `info` or other top-level keys.
+- For a library, set `target` to your public entry point, such as `src/lib.rs` or `src/index.ts`.
 
 ## Feature flags
 
-A crate's README lists its Cargo features. Rename or remove a feature, and the README still tells users to enable it.
-Their build then stops with "package `app` depends on `mycrate` with feature `yaml` but `mycrate` does not have that
-feature".
+Match Cargo features in `README.md` to `Cargo.toml`.
 
 **Cargo.toml**:
 
@@ -220,18 +206,15 @@ serde_json = { version = "1", optional = true }
 <!-- </block> -->
 ```
 
-Fails: `README.md` lists `yaml`, which `Cargo.toml` doesn't have, and it lacks `metrics`.
+Fails: `README.md` lists `yaml` (not in `Cargo.toml`) and is missing `metrics`.
 
-- If the README lists only the main features, add `same-as-mode="subset"` to its block. It then fails only on a
-  feature that `Cargo.toml` doesn't have.
-- `default` stays outside the block, because nobody enables it by name. Put features that only tests use outside the
-  block too.
-- Not needed if `document-features` writes the list from comments in `Cargo.toml`.
+- Add `same-as-mode="subset"` to `README.md` if it only lists main features.
+- Keep `default` and test-only features outside the block.
+- Not needed if `document-features` generates the list.
 
 ## Option values
 
-The docs list the values that an option takes. A new enum variant adds a value, but the list stays the same. This
-example uses a clap `ValueEnum`.
+Match documented `--format` values to a clap `ValueEnum`.
 
 **src/cli.rs**:
 
@@ -264,16 +247,15 @@ pub enum Format {
 <!-- </block> -->
 ```
 
-Fails: `docs/output.md` lacks `junit-xml`.
+Fails: `docs/output.md` is missing `junit-xml`.
 
-- `same-as-format="identifier"` reads `JunitXml` and `junit-xml` as the same name.
-- Put a variant that `--help` hides, with `#[value(skip)]` or `hide = true`, outside the block.
-- In Go, wrap the `const` block and read each value with `= "(?P<value>[\w-]+)"`.
+- `same-as-format="identifier"` matches `JunitXml` with `junit-xml`.
+- Keep hidden variants (`#[value(skip)]`, `hide = true`) outside the block.
+- In Go, wrap the `const` block with `same-as-pattern='= "(?P<value>[\w-]+)"'`.
 
 ## Component props
 
-A component library lists each prop in a table. A new prop or a rename changes the code, but not the table. Vue
-templates write props in kebab-case, so the table does too.
+Match a hand-written Vue props table to component props.
 
 **src/overlay/Overlay.ts**:
 
@@ -316,19 +298,17 @@ export default defineComponent({
 <!-- </block> -->
 ```
 
-Fails: the table lists `custom-class`, which isn't a prop, and it lacks `custom-style`.
+Fails: the table lists `custom-class` instead of `custom-style`.
 
-- `same-as-format="identifier"` reads `customStyle` and `custom-style` as the same name.
-- Keep each prop on one line. A multi-line `{ type, default }` object also matches `type` and `default` as prop names,
-  because `same-as-pattern` trims each line. A TypeScript interface with `defineProps<OverlayProps>()` avoids that.
-- The pattern starts with a lowercase letter, so it skips the header row.
-- React libraries usually build this table from the props type, with Storybook's autodocs. Use the rule when you
-  write the table by hand.
+- `same-as-format="identifier"` matches `customStyle` with `custom-style`.
+- Keep each prop on one line; a multi-line `{ type, default }` matches `type` and `default` too.
+  `defineProps<OverlayProps>()` avoids this.
+- Pattern starts with `[a-z]` to skip the table header.
+- Not needed if Storybook autodocs generates the table.
 
 ## Docs navigation
 
-mdBook builds only the pages that `SUMMARY.md` lists. The book doesn't include a new page that `SUMMARY.md` doesn't
-list, and the build says nothing.
+Check that `SUMMARY.md` lists every Markdown page under `book/src/`.
 
 **book/src/SUMMARY.md**:
 
@@ -345,20 +325,15 @@ list, and the build says nothing.
 <!-- </block> -->
 ```
 
-Suppose `book/src/config/layouts.md` also exists.
+With `book/src/config/layouts.md` on disk: fails because `SUMMARY.md` is missing `config/layouts`.
 
-Fails: `SUMMARY.md` doesn't list `config/layouts`.
-
-- The pattern reads `config/layouts` from both `book/src/config/layouts.md` and `(config/layouts.md)`. Its first
-  branch has no `value` group, so the rule skips `SUMMARY.md` itself.
-- A file that pages include with `{{#include}}` would fail too. Keep such files outside `book/src`.
-- MkDocs checks this itself. Set `validation: nav: omitted_files: warn` in `mkdocs.yml`, and build with
-  `mkdocs build --strict`.
+- `^book/src/SUMMARY\.md$` has no `value` group, so `SUMMARY.md` itself is skipped.
+- Keep `{{#include}}` snippets outside `book/src/`.
+- For MkDocs, use `validation: nav: omitted_files: warn` with `mkdocs build --strict`.
 
 ## Docs that describe code
 
-Some docs explain a type in words: a protocol, a file format, a state machine. Nothing ties them to the code, so they
-become stale.
+Require `## Event` in `docs/protocol.md` to change when `Event` changes.
 
 **src/protocol.rs**:
 
@@ -384,11 +359,9 @@ pub struct Event {
 `Event` carries a numeric `id` and a `kind` string.
 ```
 
-Fails when a diff changes `Event` but not the `## Event` section of `docs/protocol.md`.
+Fails when a diff changes `Event` without editing `## Event` in `docs/protocol.md`.
 
-- `affects` runs only when given a diff (`git diff --patch | blockwatch --diff`).
-- A code comment such as "if you change this, update the diagram in `docs/`" asks for the same thing. Replace it with
-  a block that has `affects`.
+- Needs `--diff` (`git diff --patch | blockwatch --diff`).
 
 ---
 

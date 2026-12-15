@@ -1,20 +1,15 @@
 # Lists and registries
 
-Some lists must name every folder of a kind: the modules of a Go workspace, the packages that `tsc -b` checks. Others
-must stay in order and hold each entry once: packages to install, plugins, linters. A new entry lands at the end of the
-list, twice, or not at all. Nothing fails, so the list drifts.
-
-| Example                                                       | Bug                                                               | Stacks         |
-|---------------------------------------------------------------|-------------------------------------------------------------------|----------------|
-| [Lists that name every folder](#lists-that-name-every-folder) | A new module is missing from `go.work`, so `go test` skips it     | Go, TypeScript |
-| [Packages in a Dockerfile](#packages-in-a-dockerfile)         | The Dockerfile installs `curl` twice in `apt-get install`         | Docker         |
-| [Registries](#registries)                                     | A new plugin lands out of order in a list that should stay sorted | Go             |
-| [Linters](#linters)                                           | A new linter lands out of order or twice in `.golangci.yml`       | Go             |
+| Example                                                       | Catches                                                    | Stacks         |
+|---------------------------------------------------------------|------------------------------------------------------------|----------------|
+| [Lists that name every folder](#lists-that-name-every-folder) | A new module is missing from `go.work`                     | Go, TypeScript |
+| [Packages in a Dockerfile](#packages-in-a-dockerfile)         | `apt-get install` lists `curl` twice or out of order       | Docker         |
+| [Registries](#registries)                                     | Plugin list is out of order                                | Go             |
+| [Linters](#linters)                                           | `.golangci.yml` linter list is unsorted or has duplicates  | Go             |
 
 ## Lists that name every folder
 
-`go.work` must list every module in the repository. In workspace mode, `go test github.com/acme/conf/...` skips any
-module that `use` lacks, and says nothing.
+Match `go.work` `use` entries to Go modules on disk.
 
 **go.work**:
 
@@ -30,19 +25,16 @@ use (
 )
 ```
 
-Suppose the repository also has `providers/vault/go.mod`.
+With `providers/vault/go.mod` on disk: fails because `go.work` is missing `./providers/vault`.
 
-Fails: `go.work` lacks `./providers/vault`.
-
-- The pattern runs on both sides. It reads `providers/vault` from both `./providers/vault` and
-  `providers/vault/go.mod`, and it skips the root `.`.
-- `go work use ./providers/vault` adds the new path inside the block.
-- Limit the glob to folders that hold real modules. `**/go.mod` would also find fixtures under `testdata`, because
-  `ignore` doesn't apply to `same-as-paths`.
+- Pattern strips `/go.mod` and skips `.`, so both sides compare `providers/vault`.
+- `go work use ./providers/vault` inserts inside the block.
+- Narrow the glob instead of `**/go.mod`: `ignore` doesn't apply to `same-as-paths`, so fixtures under `testdata/`
+  would match.
 
 ### TypeScript project references
 
-`tsc -b` checks only the projects that the root `tsconfig.json` refers to.
+Match root `tsconfig.json` `references` to `packages/*`.
 
 **tsconfig.json**:
 
@@ -59,13 +51,11 @@ Fails: `go.work` lacks `./providers/vault`.
 }
 ```
 
-Suppose the repository also has `packages/utils/tsconfig.json`.
-
-Fails: `references` lacks `./packages/utils`, so `tsc -b` never type-checks it.
+With `packages/utils/tsconfig.json` on disk: fails because `references` is missing `./packages/utils`.
 
 ### Barrel exports
 
-A package's `index.ts` exports every component folder, in order.
+Export every folder in `components/*/` from `index.ts`, sorted.
 
 **packages/ui/src/index.ts**:
 
@@ -77,17 +67,13 @@ export * from "./components/Tabs";
 // </block>
 ```
 
-Suppose the repository also has `packages/ui/src/components/Avatar/`.
+With `packages/ui/src/components/Avatar/` on disk: fails because `Avatar` isn't exported.
 
-Fails: `index.ts` doesn't export `Avatar`.
-
-- `keep-sorted` also fails when a new export lands at the end, out of order.
+- `keep-sorted` also fails when exports are out of order.
 
 ## Packages in a Dockerfile
 
-Docker's docs say to sort multi-line arguments, such as the packages that `apt-get install` gets. In a sorted list,
-a package listed twice sits next to its copy, and a diff that adds a package is easy to review. Nothing checks the
-order.
+Keep `apt-get install` packages sorted and unique.
 
 **Dockerfile**:
 
@@ -106,17 +92,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 ```
 
-Fails: `build-essential` comes after `git`, and `curl` is there twice.
+Fails: `build-essential` is after `git`, and `curl` appears twice.
 
-- Docker removes comment lines from a `RUN` before the shell runs it, so the tags don't change the command.
-- The block compares whole lines. Each one ends with the same backslash, so the lines sort by package name. Keep the
-  line that ends the list, such as `&& rm -rf`, outside the block.
-- The rule works the same way for `apk add` and `dnf install`.
+- Docker strips `#` comment lines inside `RUN`, so the tags don't affect the command.
+- Keep the final `&& rm -rf ...` line outside the block.
+- Works the same for `apk add` and `dnf install`.
 
 ## Registries
 
-Keep a central plugin registry sorted by package name. When two pull requests each add a plugin, they edit different
-lines instead of colliding at the end of the slice.
+Keep a Go plugin slice sorted by package name.
 
 **plugins/all/all.go**:
 
@@ -144,17 +128,14 @@ func Plugins() []plugin.Plugin {
 }
 ```
 
-Fails: `auth` comes after `gzip`.
+Fails: `auth` is after `gzip`.
 
-- The pattern reads the package name, so `&cache.Plugin{}` and `cache.New()` both sort under `cache`.
-- For a map keyed by constants, such as feature gates or `types.KindUser: userHandler(),`, `keep-sorted` works
-  without a pattern.
-- `gofmt` sorts the `import` block, but it doesn't sort the slice.
-- A comment such as "keep this list sorted" asks for the same thing, but nothing checks it. Replace it with the block.
+- Pattern extracts the package name, so `&cache.Plugin{}` and `cache.New()` both sort as `cache`.
+- For maps keyed by constants (such as `types.KindUser: ...`), `keep-sorted` needs no pattern.
 
 ## Linters
 
-Keep the `enable` list in `.golangci.yml` sorted and free of repeats.
+Keep `.golangci.yml` linters sorted and unique.
 
 **.golangci.yml**:
 
@@ -172,10 +153,9 @@ linters:
     # </block>
 ```
 
-Fails: `gosec` comes after `misspell`.
+Fails: `gosec` is after `misspell`.
 
-- `keep-unique` catches a linter listed twice.
-- Use the same block on `disable` and on nested lists under `settings`, such as `gocritic`'s `enabled-checks`.
+- Works the same on `disable` and nested lists like `gocritic`'s `enabled-checks`.
 
 ---
 

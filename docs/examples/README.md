@@ -1,29 +1,14 @@
 # Examples
 
-Ready rules for bugs that projects get again and again. Each page covers one kind of bug, in every stack that has
-it.
-
-Some examples check things that no tool checked before:
-
-- [Size limits for `CLAUDE.md` and skills](ai-agents.md#size-limits), so agents keep following them.
-- [The folder map in `AGENTS.md`](ai-agents.md#folder-map), so agents don't look for code in folders that are gone.
-- [Supported versions in `SECURITY.md`](versions.md#supported-versions), so the current release is on the list.
-- [Install commands in translated READMEs](translations.md#translated-readmes), so readers in every language run the
-  same commands.
-- [Screenshots in the docs](docs.md#screenshots), so a change to a page comes with a new screenshot.
-- [Changelog entries for API changes](docs.md#changelog-entries), and only for them.
-- [A grace period that outlasts the shutdown](shared-values.md#numbers-that-depend-on-each-other), so a deploy doesn't
-  stop the requests that are still running.
-
-| Page                                              | Bugs                                                                                                                                                                                                                                             |
-|---------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [Versions and dependencies](versions.md)          | the language version in a Dockerfile, the MSRV in CI and the README, golangci-lint in a `Makefile`, `k8s.io` and `@types/react` versions, a crate's version in its README, `replace` in `go.mod`, the current release missing from `SECURITY.md` |
-| [Docs](docs.md)                                   | a flag, a Cargo feature, an option value or a prop missing from the docs, a page missing from `SUMMARY.md`, a doc that a code change made stale, an old screenshot, an API change without a changelog line                                       |
-| [Shared values](shared-values.md)                 | a JSON field missing from a TypeScript type, a limit that differs between Go and TypeScript, a Tauri command that Rust doesn't register, a `-X` flag with an old module path, a grace period shorter than the shutdown                           |
-| [Instructions for AI agents](ai-agents.md)        | a folder map that lists missing folders, a `CLAUDE.md` or skill past its size limit, copies of the instructions that disagree                                                                                                                    |
-| [Environment variables](environment-variables.md) | a variable missing from `.env.example` or the docs, an old name in `compose.yaml`, a `NEXT_PUBLIC_*` variable without an `ARG` in the Dockerfile                                                                                                 |
-| [Translations](translations.md)                   | a key missing from `fr.json` or kept after a rename, a placeholder renamed in one language, a locale file the app never loads, an old install command in a translated README                                                                     |
-| [Lists and registries](lists.md)                  | a module missing from `go.work`, a package missing from `tsc -b`, a package installed twice in a Dockerfile, a linter out of order in `.golangci.yml`                                                                                            |
+| Page                                              | Examples                                                                                                                                                                                       |
+|---------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [Versions and dependencies](versions.md)          | language version in Dockerfile, MSRV in CI and README, linter versions, `k8s.io` and `@types/react` pairs, crate version in README, `replace` in `go.mod`, supported versions in `SECURITY.md` |
+| [Docs](docs.md)                                   | CLI flags and defaults, Cargo features, enum values, component props, `SUMMARY.md`, screenshots, changelog entries, protocol docs                                                              |
+| [Shared values](shared-values.md)                 | Go/Rust types and TypeScript types, shared constants, Tauri commands, Go `-X` linker flags, Kubernetes `terminationGracePeriodSeconds` vs server shutdown timeout                              |
+| [Instructions for AI agents](ai-agents.md)        | folder map in `AGENTS.md`, line limits on `CLAUDE.md` and skills, syncing `AGENTS.md` with `CLAUDE.md` and Copilot instructions                                                                |
+| [Environment variables](environment-variables.md) | `.env.example`, `compose.yaml`, config docs, clap env vars, `NEXT_PUBLIC_*` and `VITE_*` `ARG` lines in Dockerfile                                                                             |
+| [Translations](translations.md)                   | locale JSON and Fluent keys, plural keys, placeholders, configured locale lists, install commands in translated READMEs                                                                        |
+| [Lists and registries](lists.md)                  | `go.work` modules, `tsconfig.json` references, barrel exports, Dockerfile `apt-get` packages, Go plugin registries, `.golangci.yml` linters                                                    |
 
 ---
 

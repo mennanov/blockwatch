@@ -1,19 +1,15 @@
 # Translations
 
-Each locale file repeats the keys of the main one, usually `en.json`. A key added in English and missing in French
-shows English text, or the raw key. A key renamed in English keeps its old name in every translation. A
-placeholder renamed in one file reaches the screen as is, such as `{{typ}}`.
-
-| Example                                   | Bug                                                                            | Stacks                     |
-|-------------------------------------------|--------------------------------------------------------------------------------|----------------------------|
-| [Locale keys](#locale-keys)               | `fr.json` lacks a key from `en.json`, or keeps one that English renamed        | next-intl, i18next, Fluent |
-| [Placeholders](#placeholders)             | `pl.json` has `{{typ}}` where `en.json` has `{{type}}`, so users see `{{typ}}` | i18next, Fluent            |
-| [Configured locales](#configured-locales) | `messages/es.json` exists, but the app's `locales` list lacks `es`             | next-intl, Paraglide       |
-| [Translated READMEs](#translated-readmes) | `README.zh-CN.md` keeps an install command that `README.md` dropped            | Any                        |
+| Example                                   | Catches                                                              | Stacks                     |
+|-------------------------------------------|----------------------------------------------------------------------|----------------------------|
+| [Locale keys](#locale-keys)               | `fr.json` is missing a key from `en.json` or keeps a renamed one     | next-intl, i18next, Fluent |
+| [Placeholders](#placeholders)             | `pl.json` has `{{typ}}` instead of `{{type}}`                        | i18next, Fluent            |
+| [Configured locales](#configured-locales) | `messages/es.json` exists, missing from app's `locales` list         | next-intl, Paraglide       |
+| [Translated READMEs](#translated-readmes) | `README.zh-CN.md` keeps an install command dropped from `README.md`  | Any                        |
 
 ## Locale keys
 
-Every locale file has the keys of `en.json`, and no others. This example uses the `messages/` folder of next-intl.
+Match keys in `messages/*.json` to `messages/en.json`.
 
 **messages/en.json**:
 
@@ -45,10 +41,9 @@ same-as = 'messages/en.json'
 same-as-symbols = 'paths'
 ```
 
-Fails: `fr.json` lacks `auth.signOut`, and it has `auth.signIn.subtitle`, which `en.json` doesn't.
+Fails: `fr.json` is missing `auth.signOut` and has extra key `auth.signIn.subtitle`.
 
-Translations are often behind English on purpose. To fail on stray keys and only warn on untranslated ones, use two
-rules:
+To error on extra keys and only warn on missing translations:
 
 ```toml
 [[block]]
@@ -64,15 +59,13 @@ same-as-symbols = 'paths'
 severity = 'warning'
 ```
 
-- i18next has its own check: `npx i18next-cli status` lists missing keys, and `npx i18next-cli sync` removes the keys
-  that English no longer has.
-- For TypeScript locale files, use `target = 'locales/*.ts#/messages'`. Each file needs the same named export, because
-  `export default {...}` can't be a target.
+- For i18next, `npx i18next-cli status` and `npx i18next-cli sync` also check and prune keys.
+- For TypeScript locale files, use `target = 'locales/*.ts#/messages'` (requires a named export; `export default` can't
+  be targeted).
 
 ### Plural keys
 
-i18next adds a suffix to plural keys, and languages differ in how many forms they need. Polish has `_few` and `_many`,
-which English lacks. A pattern that drops the suffix compares the keys without it.
+Strip i18next plural suffixes before comparing keys.
 
 **locales/en.json**:
 
@@ -109,12 +102,11 @@ same-as-symbols = 'paths'
 same-as-pattern = '^(?P<value>.+?)(?:_(?:zero|one|two|few|many|other))?$'
 ```
 
-Fails: `pl.json` lacks `tracks.toggle`. Its `selected_few` and `selected_many` keys pass, because the pattern reads
-both as `selected`.
+Fails: `pl.json` is missing `tracks.toggle`. `selected_few` and `selected_many` pass as `selected`.
 
 ### Fluent
 
-Fluent files, common in Rust apps, hold one message on each line that starts with its ID.
+Match `.ftl` message IDs to `i18n/en-US/app.ftl`.
 
 **i18n/en-US/app.ftl**:
 
@@ -139,14 +131,13 @@ same-as = 'i18n/en-US/app.ftl'
 same-as-pattern = '^(?P<value>[a-zA-Z][\w-]*) ='
 ```
 
-Fails: `pl/app.ftl` lacks `scan-done`, and it still has `scan-finished`, which English renamed.
+Fails: `pl/app.ftl` is missing `scan-done` and still has `scan-finished`.
 
-- The pattern skips `#` comments, and terms such as `-brand-name`, whose IDs start with `-`.
+- Skips `#` comments and terms starting with `-` (like `-brand-name`).
 
 ## Placeholders
 
-A translator can rename a placeholder by mistake, as in `{{typ}}` for `{{type}}`, or keep one that English renamed.
-The code passes only the names that English uses. i18next then shows the unknown placeholder as is.
+Catch typos or renamed `{{placeholder}}` names in translations.
 
 **locales/en.json**:
 
@@ -182,16 +173,15 @@ same-as-mode = 'subset'
 same-as-pattern = '\{\{(?P<value>\w+)\}\}'
 ```
 
-Fails: `pl.json` has `{{typ}}`, which `en.json` doesn't. Polish users see "Przełącz ścieżki {{typ}}".
+Fails: `pl.json` has `{{typ}}`, which isn't in `en.json`.
 
-- `same-as-mode = 'subset'` lets a translation omit a placeholder, such as `{{count}}` in a plural form that writes
-  the number in words.
-- The rule compares all the placeholders of a file, not key by key. A placeholder that moves to another key passes.
+- `same-as-mode = 'subset'` allows omitting placeholders (such as writing a number in words instead of `{{count}}`).
+- Compares placeholders per file, not per key.
 - For Fluent variables, use `same-as-pattern = '\{ *\$(?P<value>[\w-]+)'`.
 
 ## Configured locales
 
-The app's list of locales and the locale files must match. A new file that the list lacks never loads. next-intl:
+Match next-intl's `locales` array to `messages/*.json`.
 
 **src/i18n/routing.ts**:
 
@@ -206,11 +196,11 @@ export const routing = defineRouting({
 });
 ```
 
-Suppose the repository also has `messages/es.json`.
-
-Fails: `locales` lacks `"es"`.
+With `messages/es.json` on disk: fails because `locales` is missing `"es"`.
 
 ### Paraglide
+
+Match `project.inlang/settings.json#/locales` to `messages/*.json`.
 
 **project.inlang/settings.json**:
 
@@ -230,14 +220,12 @@ same-as-paths = 'messages/*.json'
 same-as-pattern = '(?P<value>[\w-]+)(?:"(?:[,\]]|$)|\.json)'
 ```
 
-Suppose the repository has `messages/en.json`, `messages/de.json` and `messages/es.json`.
-
-Fails: `locales` lacks `"es"`, and it has `"fr"`, which has no file.
+With `messages/en.json`, `messages/de.json`, and `messages/es.json` on disk: fails because `"es"` is missing and `"fr"`
+has no file.
 
 ## Translated READMEs
 
-A translated README copies the install commands of the English one. When the English README drops a command, the
-translations keep it, and readers in other languages run a command that no longer works.
+Match install commands in translated READMEs to `README.md`.
 
 **README.md**:
 
@@ -275,12 +263,11 @@ same-as = 'README.md'
 same-as-pattern = '^(?P<value>(?:brew|cargo|npm|pip|go) install [^#\n]*?|curl [^#\n]*?)\s*(?:#.*)?$'
 ```
 
-Fails: `README.zh-CN.md` has `cargo install --git https://github.com/acme/tool`, which `README.md` no longer has.
+Fails: `README.zh-CN.md` still has `cargo install --git https://github.com/acme/tool`.
 
-- The pattern reads the install and `curl` lines and drops the comment at the end of each. Translators change
-  the comments, but not the commands.
-- A new command in `README.md` fails too, until each translation has it.
-- `README.*.md` matches each translation, such as `README.ja.md`. Use `docs/README_*.md` if they live in `docs/`.
+- Drops trailing `# ...` comments so translated comments don't trigger mismatches.
+- Also fails when a new command in `README.md` is missing from a translation.
+- If translations live in `docs/`, change `target` to `docs/README_*.md`.
 
 ---
 
