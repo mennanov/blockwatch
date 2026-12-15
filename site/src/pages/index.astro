@@ -81,8 +81,9 @@ PORT = 8080
 	},
 	'check-ai': {
 		lang: 'html',
-		code: `<!-- <block check-ai="Must mention 'Acme Corp'"> -->
-<p>Welcome to Acme Corp!</p>
+		code: `<!-- <block
+  check-ai="Mention 'Acme'"> -->
+<p>Welcome to Acme!</p>
 <!-- </block> -->`,
 	},
 	'check-lua': {
@@ -171,7 +172,7 @@ const faq = [
 		<header class="top">
 			<div class="brand-row">
 				<a class="brand" href="/"><span class="logo" set:html={logo} />blockwatch</a>
-				<p class="badge"><span class="badge-long">Free, open source, {license} licensed · </span>v{version}</p>
+				<span class="version">v{version}</span>
 			</div>
 			<nav>
 				<a href="/docs/examples/">Examples</a>
@@ -447,22 +448,10 @@ same-as = 'app/settings.py#/PORT'`}
 				</div>
 			</section>
 
-			<section class="wrap final">
-				<h2>Catch the files you forgot to change</h2>
-				<p class="section-lead">Install blockwatch, then let your agent add the first blocks.</p>
-				<div class="actions">
-					<a class="button primary" href="#install" data-umami-event="install-click-bottom">Install</a>
-					<a class="button outline" href="/docs/examples/" data-umami-event="examples-click-bottom">Examples</a>
-					<a class="button" href="/docs/">Docs</a>
-					<a class="button" href="https://github.com/mennanov/blockwatch" data-umami-event="github-click-bottom"
-						><Icon icon={githubIcon} />GitHub</a
-					>
-				</div>
-			</section>
 		</main>
 
 		<footer class="wrap">
-			<span>MIT license</span>
+			<span>{license} license</span>
 			<a href="https://github.com/mennanov/blockwatch">GitHub</a>
 			<a href="https://crates.io/crates/blockwatch">crates.io</a>
 			<a href="https://github.com/mennanov/blockwatch/blob/main/CHANGELOG.md">Changelog</a>
@@ -871,15 +860,10 @@ same-as = 'app/settings.py#/PORT'`}
 		gap: 0.4rem;
 	}
 
-	.badge {
-		display: inline-block;
-		margin: 0;
+	.version {
 		white-space: nowrap;
-		padding: 0.15rem 0.6rem;
-		border: 1px solid var(--line);
-		border-radius: 999px;
 		font-family: var(--sl-font-mono);
-		font-size: 0.75rem;
+		font-size: 0.8rem;
 		color: var(--muted);
 	}
 	h1 {
@@ -1486,6 +1470,14 @@ same-as = 'app/settings.py#/PORT'`}
 	   Actions line was a few pixels too long for its half and got a scroll bar, while the other half had room to spare. */
 	.two {
 		grid-template-columns: repeat(2, minmax(0, auto));
+		align-items: stretch;
+	}
+	.two .file {
+		display: flex;
+		flex-direction: column;
+	}
+	.two .file :global(.astro-code) {
+		flex: 1;
 	}
 	.split {
 		position: relative;
@@ -1649,15 +1641,12 @@ same-as = 'app/settings.py#/PORT'`}
 	}
 
 	.faq {
-		display: grid;
-		gap: 0.5rem;
+		border-top: 1px solid var(--line);
 		max-width: 48rem;
 	}
 	details {
-		border: 1px solid var(--line);
-		border-radius: 0.5rem;
-		padding: 0.75rem 1rem;
-		background: var(--panel);
+		border-bottom: 1px solid var(--line);
+		padding: 0.9rem 0;
 	}
 	/* The browser's own marker can't be spaced from the text, so this draws one. */
 	summary {
@@ -1706,22 +1695,20 @@ same-as = 'app/settings.py#/PORT'`}
 	details p {
 		color: var(--muted);
 		margin: 0.5rem 0 0;
+		padding-left: 1.2rem;
+	}
+	.faq p > :global(code) {
+		padding: 0;
+		border: none;
+		background: none;
+		font-size: 0.9em;
 	}
 
-	.final {
-		text-align: center;
-		padding-bottom: 3rem;
-	}
-	.final .section-lead {
-		margin: 0 auto;
-	}
-	.final .actions {
-		justify-content: center;
-	}
 	footer {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 1.5rem;
+		margin-top: 3rem;
 		padding-top: 2rem !important;
 		padding-bottom: 3rem !important;
 		border-top: 1px solid var(--line);
@@ -1730,12 +1717,13 @@ same-as = 'app/settings.py#/PORT'`}
 	}
 	footer a {
 		color: var(--muted);
+		text-decoration: none;
+	}
+	footer a:hover {
+		color: var(--text);
 	}
 
 	@media (max-width: 40rem) {
-		.badge-long {
-			display: none;
-		}
 		/* The brand, the version and three links don't fit one row on a phone, so the GitHub link shows its logo only. */
 		.top nav {
 			gap: 0.85rem;
@@ -1765,8 +1753,8 @@ same-as = 'app/settings.py#/PORT'`}
 		}
 	}
 	@media (max-width: 28rem) {
-		/* Narrow phones don't have room for the version pill next to three nav links. */
-		.badge {
+		/* Narrow phones don't have room for the version next to three nav links. */
+		.version {
 			display: none;
 		}
 	}
