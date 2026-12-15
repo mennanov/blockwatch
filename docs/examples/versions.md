@@ -1,14 +1,14 @@
 # Versions and dependencies
 
-| Example                                                     | Catches                                                       | Stacks            |
-|-------------------------------------------------------------|---------------------------------------------------------------|-------------------|
-| [Language version](#language-version)                       | `go.mod` is Go 1.27, Dockerfile still builds with 1.26        | Go, Rust, Node.js |
-| [Packages released together](#packages-released-together)   | `k8s.io/apimachinery` is v0.35.0, `k8s.io/api` is v0.34.1     | Go, Node.js       |
-| [Supported versions](#supported-versions)                   | `SECURITY.md` only marks 5.x supported after 6.0 ships        | Node.js, Rust     |
-| [Oldest supported version](#oldest-supported-version)       | `Cargo.toml` sets MSRV 1.85, CI only tests 1.88               | Rust, Go          |
-| [Tool versions](#tool-versions)                             | `Makefile` runs golangci-lint v1, CI runs v2                  | Go                |
-| [Your own version](#your-own-version)                       | `README.md` shows `mycrate = "0.3"` after 0.4 ships           | Rust              |
-| [Forks that break go install](#forks-that-break-go-install) | `replace` or `exclude` in `go.mod` breaks `go install`        | Go                |
+| Example                                                     | Catches                                                   |
+|-------------------------------------------------------------|-----------------------------------------------------------|
+| [Language version](#language-version)                       | `go.mod` is Go 1.27, Dockerfile still builds with 1.26    |
+| [Packages released together](#packages-released-together)   | `k8s.io/apimachinery` is v0.35.0, `k8s.io/api` is v0.34.1 |
+| [Supported versions](#supported-versions)                   | `SECURITY.md` only marks 5.x supported after 6.0 ships    |
+| [Oldest supported version](#oldest-supported-version)       | `Cargo.toml` sets MSRV 1.85, CI only tests 1.88           |
+| [Tool versions](#tool-versions)                             | `Makefile` runs golangci-lint v1, CI runs v2              |
+| [Your own version](#your-own-version)                       | `README.md` shows `mycrate = "0.3"` after 0.4 ships       |
+| [Forks that break go install](#forks-that-break-go-install) | `replace` or `exclude` in `go.mod` breaks `go install`    |
 
 ## Language version
 

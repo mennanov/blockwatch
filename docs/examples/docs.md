@@ -1,15 +1,15 @@
 # Docs
 
-| Example                                             | Catches                                                     | Stacks   |
-|-----------------------------------------------------|-------------------------------------------------------------|----------|
-| [CLI flags](#cli-flags)                             | `README.md` is missing `--proxy` or has an old default      | Go, Rust |
-| [Screenshots](#screenshots)                         | Settings page changes without updating its screenshot       | Any      |
-| [Changelog entries](#changelog-entries)             | OpenAPI paths change without an entry under `## Unreleased` | Any      |
-| [Feature flags](#feature-flags)                     | `README.md` lists a feature removed from `Cargo.toml`       | Rust     |
-| [Option values](#option-values)                     | Docs list 3 of 4 `--format` enum values                     | Rust     |
-| [Component props](#component-props)                 | Props table is missing a prop or uses an old name           | Vue      |
-| [Docs navigation](#docs-navigation)                 | New mdBook page is missing from `SUMMARY.md`                | mdBook   |
-| [Docs that describe code](#docs-that-describe-code) | Wire struct changes without updating `docs/protocol.md`     | Rust     |
+| Example                                             | Catches                                                     |
+|-----------------------------------------------------|-------------------------------------------------------------|
+| [CLI flags](#cli-flags)                             | `README.md` is missing `--proxy` or has an old default      |
+| [Screenshots](#screenshots)                         | Settings page changes without updating its screenshot       |
+| [Changelog entries](#changelog-entries)             | OpenAPI paths change without an entry under `## Unreleased` |
+| [Feature flags](#feature-flags)                     | `README.md` lists a feature removed from `Cargo.toml`       |
+| [Option values](#option-values)                     | Docs list 3 of 4 `--format` enum values                     |
+| [Component props](#component-props)                 | Props table is missing a prop or uses an old name           |
+| [Docs navigation](#docs-navigation)                 | New mdBook page is missing from `SUMMARY.md`                |
+| [Docs that describe code](#docs-that-describe-code) | Wire struct changes without updating `docs/protocol.md`     |
 
 ## CLI flags
 

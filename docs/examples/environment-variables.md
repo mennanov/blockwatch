@@ -1,11 +1,11 @@
 # Environment variables
 
-| Example                                       | Catches                                                       | Stacks        |
-|-----------------------------------------------|---------------------------------------------------------------|---------------|
-| [Code and .env.example](#code-and-envexample) | `src/env.ts` reads `SENTRY_DSN`, missing in `.env.example`    | Next.js       |
-| [Compose files](#compose-files)               | `compose.yaml` sets `APP_LOGLEVEL` instead of `APP_LOG_LEVEL` | Go, Compose   |
-| [Code and the docs](#code-and-the-docs)       | `docs/configuration.md` is missing `APP_LOG_LEVEL`            | Go, Rust      |
-| [Build-time variables](#build-time-variables) | Dockerfile is missing `ARG NEXT_PUBLIC_SENTRY_DSN`            | Next.js, Vite |
+| Example                                       | Catches                                                       |
+|-----------------------------------------------|---------------------------------------------------------------|
+| [Code and .env.example](#code-and-envexample) | `src/env.ts` reads `SENTRY_DSN`, missing in `.env.example`    |
+| [Compose files](#compose-files)               | `compose.yaml` sets `APP_LOGLEVEL` instead of `APP_LOG_LEVEL` |
+| [Code and the docs](#code-and-the-docs)       | `docs/configuration.md` is missing `APP_LOG_LEVEL`            |
+| [Build-time variables](#build-time-variables) | Dockerfile is missing `ARG NEXT_PUBLIC_SENTRY_DSN`            |
 
 ## Code and .env.example
 

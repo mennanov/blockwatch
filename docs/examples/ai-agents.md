@@ -1,11 +1,11 @@
 # Instructions for AI agents
 
-| Example                                             | Catches                                                               | Stacks       |
-|-----------------------------------------------------|-----------------------------------------------------------------------|--------------|
-| [Folder map](#folder-map)                           | `AGENTS.md` lists a deleted folder or misses a new one                | Any          |
-| [Size limits](#size-limits)                         | `CLAUDE.md` or `AGENTS.md` exceeds 200 lines                          | Any          |
-| [Skills](#skills)                                   | `SKILL.md` name > 64 chars, description > 1,024 chars, or > 500 lines | Agent Skills |
-| [One copy for each agent](#one-copy-for-each-agent) | `CLAUDE.md` and `AGENTS.md` drift out of sync                         | Any          |
+| Example                                             | Catches                                                               |
+|-----------------------------------------------------|-----------------------------------------------------------------------|
+| [Folder map](#folder-map)                           | `AGENTS.md` lists a deleted folder or misses a new one                |
+| [Size limits](#size-limits)                         | `CLAUDE.md` or `AGENTS.md` exceeds 200 lines                          |
+| [Skills](#skills)                                   | `SKILL.md` name > 64 chars, description > 1,024 chars, or > 500 lines |
+| [One copy for each agent](#one-copy-for-each-agent) | `CLAUDE.md` and `AGENTS.md` drift out of sync                         |
 
 ## Folder map
 
