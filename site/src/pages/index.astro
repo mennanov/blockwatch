@@ -16,6 +16,7 @@ import {
 	version,
 } from '../lib/repo';
 import { umamiScript } from '../lib/analytics.mjs';
+import { homeJsonLd, serializeJsonLd } from '../lib/jsonld';
 
 const title = 'blockwatch: keep code, docs and configs in sync';
 // The agent reads the README's install commands itself, so this prompt doesn't repeat them and can't fall behind them.
@@ -136,6 +137,11 @@ const faq = [
 		a: 'Yes. Set <code class="tk-k">severity="warning"</code> on a block to report violations without failing CI. To skip one failing check without editing the rule, pass <code>--suppress</code> or add a <code>blockwatch-suppress:</code> trailer to the commit message.',
 	},
 ];
+
+if (!Astro.site) {
+	throw new Error('site must be set in site/astro.config.mjs to build JSON-LD');
+}
+const jsonLd = homeJsonLd({ site: Astro.site, description, version, faq });
 ---
 
 <!doctype html>
@@ -144,6 +150,8 @@ const faq = [
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>{title}</title>
+		<link rel="canonical" href={Astro.site} />
+		<link rel="sitemap" href="/sitemap-index.xml" />
 		<meta name="description" content={description} />
 		<meta property="og:site_name" content="blockwatch" />
 		<meta property="og:title" content={title} />
@@ -155,6 +163,7 @@ const faq = [
 		<meta property="og:image:height" content="630" />
 		<meta name="twitter:card" content="summary_large_image" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<script type="application/ld+json" is:inline set:html={serializeJsonLd(jsonLd)} />
 		<script is:inline {...umamiScript}></script>
 		<script is:inline>
 			// Starlight saves the reader's theme choice under this key, so the landing page follows the docs.

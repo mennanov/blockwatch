@@ -4,68 +4,34 @@ import path from 'node:path';
 import starlight from '@astrojs/starlight';
 import { sourcePaths, syncDocs } from './scripts/sync-docs.mjs';
 import { umamiScript } from './src/lib/analytics.mjs';
+import { repoUrl, sidebar, siteDescription, siteUrl } from './src/lib/sidebar.mjs';
 
-// Every published page must be in this list. The build fails otherwise, so a new file in docs/ can't end up on the
-// site with no way to reach it.
-const sidebar = [
-	{
-		label: 'Start here',
-		items: [
-			{ label: 'Overview', slug: 'docs' },
-			{ label: 'AI agents', slug: 'docs/agents' },
-			{ label: 'CI and Git hooks', slug: 'docs/ci' },
-		],
-	},
-	{
-		label: 'Examples',
-		items: [
-			{ label: 'All examples', slug: 'docs/examples' },
-			{ label: 'Versions and dependencies', slug: 'docs/examples/versions' },
-			{ label: 'Docs', slug: 'docs/examples/docs' },
-			{ label: 'Shared values', slug: 'docs/examples/shared-values' },
-			{ label: 'Instructions for AI agents', slug: 'docs/examples/ai-agents' },
-			{ label: 'Environment variables', slug: 'docs/examples/environment-variables' },
-			{ label: 'Translations', slug: 'docs/examples/translations' },
-			{ label: 'Lists and registries', slug: 'docs/examples/lists' },
-		],
-	},
-	{
-		label: 'Validators',
-		items: [
-			{ label: 'All validators', slug: 'docs/validators' },
-			{ label: 'affects', slug: 'docs/validators/affects' },
-			{ label: 'same-as', slug: 'docs/validators/same-as' },
-			{ label: 'keep-sorted', slug: 'docs/validators/keep-sorted' },
-			{ label: 'keep-unique', slug: 'docs/validators/keep-unique' },
-			{ label: 'line-pattern', slug: 'docs/validators/line-pattern' },
-			{ label: 'line-count', slug: 'docs/validators/line-count' },
-			{ label: 'check-ai', slug: 'docs/validators/check-ai' },
-			{ label: 'check-lua', slug: 'docs/validators/check-lua' },
-		],
-	},
-	{
-		label: 'Reference',
-		items: [
-			{ label: 'CLI and config file', slug: 'docs/cli' },
-			{ label: 'Symbols', slug: 'docs/symbols' },
-		],
-	},
-];
+const pageDescriptions = new Map(
+	sidebar.flatMap((group) => group.items.map((item) => [item.slug, item.description])),
+);
+const starlightSidebar = sidebar.map(({ label, items }) => ({
+	label,
+	items: items.map(({ label: itemLabel, slug }) => ({ label: itemLabel, slug })),
+}));
 
 /**
  * Copies the repository's docs into Starlight's content folder before each build and dev server start. In dev, it
  * copies them again when a file in docs/ or the README changes, so an edit to docs/cli.md shows up without a restart.
- * Fails if a page is missing from the sidebar.
+ * Fails if a page is missing from the sidebar, or if the sidebar lists a page that no longer exists.
  *
  * @returns {import('astro').AstroIntegration}
  */
 function repositoryDocs() {
 	const sync = async () => {
-		const pages = await syncDocs();
-		const inSidebar = new Set(sidebar.flatMap((group) => group.items.map((item) => item.slug)));
-		const missing = [...pages].filter(([, page]) => !inSidebar.has(page.slug)).map(([source]) => source);
+		const pages = await syncDocs(pageDescriptions);
+		const missing = [...pages].filter(([, page]) => !pageDescriptions.has(page.slug)).map(([source]) => source);
 		if (missing.length > 0) {
-			throw new Error(`add these docs to the sidebar in site/astro.config.mjs: ${missing.join(', ')}`);
+			throw new Error(`add these docs to the sidebar in site/src/lib/sidebar.mjs: ${missing.join(', ')}`);
+		}
+		const knownSlugs = new Set([...pages.values()].map((page) => page.slug));
+		const extra = [...pageDescriptions.keys()].filter((slug) => !knownSlugs.has(slug));
+		if (extra.length > 0) {
+			throw new Error(`remove missing docs from the sidebar in site/src/lib/sidebar.mjs: ${extra.join(', ')}`);
 		}
 	};
 	return {
@@ -93,25 +59,27 @@ function repositoryDocs() {
 	};
 }
 
-const site = 'https://blockwatch.sh';
-const ogImage = new URL('/social-preview.png', site).href;
+const ogImage = new URL('/social-preview.png', siteUrl).href;
 
 export default defineConfig({
-	site,
+	site: siteUrl,
 	integrations: [
 		repositoryDocs(),
 		starlight({
 			title: 'blockwatch',
-			description: 'A linter for codebase hygiene and cross-file drift: keep code, docs and configs in sync.',
+			description: siteDescription,
 			logo: { src: './src/assets/logo.svg', replacesTitle: false },
 			favicon: '/favicon.svg',
+			components: {
+				Head: './src/components/Head.astro',
+			},
 			head: [
 				{ tag: 'script', attrs: umamiScript },
 				{ tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
 				{ tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
 				{ tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
 			],
-			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/mennanov/blockwatch' }],
+			social: [{ icon: 'github', label: 'GitHub', href: repoUrl }],
 			customCss: [
 				'@fontsource-variable/geist',
 				'@fontsource-variable/geist-mono',
@@ -123,7 +91,7 @@ export default defineConfig({
 					langAlias: { 'go-mod': 'go' },
 				},
 			},
-			sidebar,
+			sidebar: starlightSidebar,
 		}),
 	],
 });

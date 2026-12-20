@@ -97,8 +97,10 @@ function headingOf(markdown) {
 /**
  * Rewrites every published page into src/content/docs/ and returns the pages, as `listPages` does. Throws if a file
  * has no heading.
+ *
+ * @param {ReadonlyMap<string, string>} [descriptions]
  */
-export async function syncDocs() {
+export async function syncDocs(descriptions = new Map()) {
 	const pages = await listPages();
 	await rm(path.join(outDir, 'docs'), { recursive: true, force: true });
 	for (const [source, page] of pages) {
@@ -109,10 +111,12 @@ export async function syncDocs() {
 		} catch (error) {
 			throw new Error(`${source}: ${error.message}`);
 		}
+		const description = descriptions.get(page.slug);
 		const frontMatter = [
 			'---',
 			`# Made from ${source} by site/scripts/sync-docs.mjs. Edit that file instead.`,
 			`title: ${JSON.stringify(title)}`,
+			...(description ? [`description: ${JSON.stringify(description)}`] : []),
 			`editUrl: ${JSON.stringify(githubEdit + source)}`,
 			'---',
 			'',

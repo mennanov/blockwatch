@@ -1,0 +1,22 @@
+---
+import Default from '@astrojs/starlight/components/Head.astro';
+import { docJsonLd, serializeJsonLd } from '../lib/jsonld';
+import { siteDescription } from '../lib/sidebar.mjs';
+
+const { entry, id } = Astro.locals.starlightRoute;
+if (!Astro.site) {
+	throw new Error('site must be set in site/astro.config.mjs to build JSON-LD');
+}
+const jsonLd =
+	id === '404'
+		? null
+		: docJsonLd({
+				site: Astro.site,
+				pathname: Astro.url.pathname,
+				title: entry.data.title,
+				description: entry.data.description ?? siteDescription,
+			});
+---
+
+<Default />
+{jsonLd && <script type="application/ld+json" is:inline set:html={serializeJsonLd(jsonLd)} />}

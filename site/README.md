@@ -11,8 +11,9 @@ npm run build    # write the static site to dist/
 
 The docs pages are not stored here. Each build copies them from `../README.md` and `../docs/` with
 `scripts/sync-docs.mjs`, into `src/content/docs/docs/`, which git ignores. Edit the files in `../docs/`. To publish a
-new file, add it to `../docs/` and to the sidebar in `astro.config.mjs`. Every Markdown file in `../docs/` is
-published, and the build fails if one is missing from the sidebar. Notes and drafts go in `../.claude/` instead.
+new file, add it to `../docs/` and to the sidebar in `src/lib/sidebar.mjs`. Every Markdown file in `../docs/` is
+published, and the build fails if one is missing from the sidebar. The same sidebar list generates `/llms.txt`. Notes
+and drafts go in `../.claude/` instead.
 
 The landing page, `src/pages/index.astro`, reads the version, the languages, the validators and the agent prompt from
 `../README.md` and `../Cargo.toml` at build time.
