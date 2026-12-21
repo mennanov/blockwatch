@@ -80,11 +80,7 @@ export default defineConfig({
 				{ tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
 			],
 			social: [{ icon: 'github', label: 'GitHub', href: repoUrl }],
-			customCss: [
-				'@fontsource-variable/geist',
-				'@fontsource-variable/geist-mono',
-				'./src/styles/theme.css',
-			],
+			customCss: ['./src/styles/theme.css'],
 			expressiveCode: {
 				shiki: {
 					// Shiki doesn't bundle a go.mod grammar, so fall back to Go highlighting instead of plain text.

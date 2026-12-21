@@ -1,6 +1,6 @@
 ---
-import '@fontsource-variable/geist';
-import '@fontsource-variable/geist-mono';
+import geistLatin from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url';
+import geistMonoLatin from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url';
 import '../styles/theme.css';
 import { Code } from 'astro:components';
 import logo from '../assets/logo.svg?raw';
@@ -153,6 +153,8 @@ const jsonLd = homeJsonLd({ site: Astro.site, description, version, faq });
 		<link rel="canonical" href={Astro.site} />
 		<link rel="sitemap" href="/sitemap-index.xml" />
 		<meta name="description" content={description} />
+		<link rel="preload" as="font" type="font/woff2" href={geistLatin} crossorigin />
+		<link rel="preload" as="font" type="font/woff2" href={geistMonoLatin} crossorigin />
 		<meta property="og:site_name" content="blockwatch" />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
@@ -200,7 +202,7 @@ const jsonLd = homeJsonLd({ site: Astro.site, description, version, faq });
 					and fail on commit or in CI when a change breaks them.
 				</p>
 
-				<div class="demo" data-step="3" role="group" aria-label="Animated example: a changed port fails the commit">
+				<div class="demo" data-step="3" data-active-focus="3" role="group" aria-label="Animated example: a changed port fails the commit">
 					<ol class="demo-tabs">
 						{
 							['Same values in 3 files','One file changes', 'The commit fails', 'Fix both, and it passes'].map(
@@ -246,9 +248,6 @@ same-as <span class="tk-k">=</span> <span class="tk-s">'app/settings.py#/PORT'</
 						<figure class="terminal" data-focus="3 4-commit">
 							<pre><code><span class="prompt">$</span> <span class="caret t-idle"></span><span class="t-run"><span class="tk-f">git</span> <span class="tk-s">commit</span></span><span class="t-out"><span class="t-block t-fail"><span style="--i: 1"><span class="fail">✗</span> blockwatch<sup>*</sup></span><span style="--i: 2">  Dockerfile   <span class="fail">8080 ≠ 9090</span></span><span style="--i: 3">  deploy.json  <span class="fail">8080 ≠ 9090</span></span></span><span class="t-block t-pass"><span style="--i: 1"><span class="ok">✓</span> blockwatch<sup>*</sup></span></span></span></code></pre>
 						</figure>
-						<div class="focus-ring" aria-hidden="true"></div>
-						<div class="focus-ring" aria-hidden="true"></div>
-						<div class="focus-ring" aria-hidden="true"></div>
 						<svg class="links" aria-hidden="true">
 							<mask id="links-mask" maskUnits="userSpaceOnUse" />
 							<mask id="halo-mask" maskUnits="userSpaceOnUse" />
@@ -535,7 +534,6 @@ same-as = 'app/settings.py#/PORT'`}
 				const halos = [...demo.querySelectorAll<SVGPathElement>('.links .halo')];
 				const mask = demo.querySelector<SVGMaskElement>('#links-mask')!;
 				const haloMask = demo.querySelector<SVGMaskElement>('#halo-mask')!;
-				const rings = [...demo.querySelectorAll<HTMLElement>('.focus-ring')];
 				// How long each step stays on screen, in milliseconds. Step 3 prints three lines, so it stays longest.
 				const durations = [4500, 5000, 7000, 7500];
 				let timer = 0;
@@ -543,6 +541,11 @@ same-as = 'app/settings.py#/PORT'`}
 				// What the rings mark: the step's number, or `4-commit` once step 4 commits the fixed files.
 				let focus = '3';
 				let playing = false;
+
+				const setFocus = (next: string) => {
+					focus = next;
+					demo.dataset.activeFocus = next;
+				};
 
 				const show = (step: number, animate: boolean) => {
 					clearTimeout(timer);
@@ -563,18 +566,17 @@ same-as = 'app/settings.py#/PORT'`}
 					if (animate && step === 2) {
 						type(src, 600);
 					}
-					focus = step === 4 && !animate ? '4-commit' : String(step);
+					setFocus(step === 4 && !animate ? '4-commit' : String(step));
 					if (animate && step === 4) {
 						deps.forEach((dep, i) => type(dep, 600 + i * 1900));
 						// The commit runs once both values are typed, at the time the CSS shows it.
 						typing.push(
 							window.setTimeout(() => {
-								focus = '4-commit';
-								placeRings();
+								setFocus('4-commit');
+								drawLinks();
 							}, 4300),
 						);
 					}
-					placeRings();
 					update();
 					if (playing) {
 						timer = window.setTimeout(() => show((step % 4) + 1, true), durations[step - 1]);
@@ -620,18 +622,22 @@ same-as = 'app/settings.py#/PORT'`}
 						range.selectNodeContents(walker.currentNode);
 						holes.push(...[...range.getClientRects()].filter((rect) => rect.width > 0));
 					}
-					// Each curve has a wide halo in the background color under it, which hides a ring's border where the
+					// Each curve has a wide halo in the background color under it, which hides a focus ring's border where the
 					// curve crosses it. The halo only shows along the ring borders, so it never covers a file or its text.
-					const bands = rings
-						.filter((ring) => !ring.classList.contains('hidden'))
-						.map((ring) => {
-							const rect = ring.getBoundingClientRect();
-							const band = maskRect(rect.left - box.left, rect.top - box.top, rect.width, rect.height, 'none');
-							band.setAttribute('stroke', 'white');
-							band.setAttribute('stroke-width', '6');
-							band.setAttribute('rx', getComputedStyle(ring).borderTopLeftRadius);
-							return band;
-						});
+					const bands = [...files.querySelectorAll<HTMLElement>(`[data-focus~="${focus}"]`)].map((target) => {
+						const rect = target.getBoundingClientRect();
+						const band = maskRect(
+							rect.left - box.left - 4,
+							rect.top - box.top - 4,
+							rect.width + 8,
+							rect.height + 8,
+							'none',
+						);
+						band.setAttribute('stroke', 'white');
+						band.setAttribute('stroke-width', '6');
+						band.setAttribute('rx', '12');
+						return band;
+					});
 					haloMask.replaceChildren(...bands);
 					mask.replaceChildren(
 						maskRect(-box.width, -box.height, box.width * 3, box.height * 3, 'white'),
@@ -648,45 +654,7 @@ same-as = 'app/settings.py#/PORT'`}
 					}
 					return rect;
 				};
-				/**
-				 * Puts a ring around each part of the demo where the current step happens: every part whose
-				 * `data-focus` lists `focus`, in page order. The first ring moves from step to step, animated in CSS,
-				 * so the eye can follow it. With `jump`, the rings move without the animation, for a change that isn't
-				 * a step, such as a resize. A ring with no part on this step fades out where it is.
-				 */
-				const placeRings = (jump = false) => {
-					const box = files.getBoundingClientRect();
-					const targets = [...files.querySelectorAll<HTMLElement>(`[data-focus~="${focus}"]`)];
-					rings.forEach((ring, i) => {
-						ring.classList.toggle('hidden', !targets[i]);
-						if (!targets[i]) return;
-						const rect = targets[i].getBoundingClientRect();
-						// The first placement jumps too. Otherwise the ring would fly in from the corner.
-						const first = jump || !ring.style.width;
-						if (first) ring.style.transition = 'none';
-						Object.assign(ring.style, {
-							left: `${rect.left - box.left - 4}px`,
-							top: `${rect.top - box.top - 4}px`,
-							width: `${rect.width + 8}px`,
-							height: `${rect.height + 8}px`,
-						});
-						if (first) {
-							ring.getBoundingClientRect();
-							ring.style.transition = '';
-						}
-					});
-					// The gaps in the curves follow the rings while they slide, which takes 0.6 seconds in CSS.
-					const start = performance.now();
-					const follow = () => {
-						drawLinks();
-						if (performance.now() - start < 700) requestAnimationFrame(follow);
-					};
-					requestAnimationFrame(follow);
-				};
-				new ResizeObserver(() => {
-					placeRings(true);
-					drawLinks();
-				}).observe(files);
+				new ResizeObserver(drawLinks).observe(files);
 				document.fonts.ready.then(drawLinks);
 
 				/**
@@ -738,8 +706,6 @@ same-as = 'app/settings.py#/PORT'`}
 						observer.disconnect();
 						playing = true;
 						show(1, true);
-						// The page started on step 3, which nobody has watched yet, so the ring has nothing to move from.
-						placeRings(true);
 					}
 				});
 				observer.observe(demo);
@@ -1020,7 +986,6 @@ same-as = 'app/settings.py#/PORT'`}
 		border-color: var(--accent);
 		background: var(--panel);
 		color: var(--text);
-		font-weight: 600;
 	}
 	.tab-n {
 		position: relative;
@@ -1137,6 +1102,7 @@ same-as = 'app/settings.py#/PORT'`}
 	   both dependents show their rule next to their value. The darker band keeps it from reading as part of the JSON. */
 	.rule-file {
 		border-top: 1px solid var(--line);
+		border-radius: 0 0 calc(0.5rem - 1px) calc(0.5rem - 1px);
 		background: color-mix(in srgb, var(--bg) 45%, var(--panel));
 	}
 	.rule-caption {
@@ -1159,23 +1125,37 @@ same-as = 'app/settings.py#/PORT'`}
 	}
 	/*
 	 * Rings around the parts of the demo where the step happens: each of the three files on step 1, the edited file
-	 * on step 2, the commit on step 3, and on step 4 the fixed files, then the commit. The ring slides from one part to the next, so the
-	 * eye can follow it.
+	 * on step 2, the commit on step 3, and on step 4 the fixed files, then the commit. Each focused box fades its own
+	 * pseudo-element in with opacity, so no element moves or resizes in layout.
 	 */
-	.focus-ring {
+	.demo .file,
+	.demo .terminal {
+		overflow: visible;
+	}
+	.demo [data-focus] {
+		position: relative;
+	}
+	.demo [data-focus]::after {
+		content: '';
 		position: absolute;
+		inset: -4px;
 		border: 1.5px solid color-mix(in srgb, var(--bw-color-focus) 70%, transparent);
 		border-radius: calc(0.5rem + 4px);
 		pointer-events: none;
-		transition:
-			left 0.6s cubic-bezier(0.65, 0, 0.35, 1),
-			top 0.6s cubic-bezier(0.65, 0, 0.35, 1),
-			width 0.6s cubic-bezier(0.65, 0, 0.35, 1),
-			height 0.6s cubic-bezier(0.65, 0, 0.35, 1),
-			opacity 0.3s;
-	}
-	.focus-ring.hidden {
 		opacity: 0;
+		transition: opacity 0.3s;
+	}
+	/* .file and .terminal have a 1px border, so an extra pixel keeps the 4px gap outside the border. */
+	.demo .file::after,
+	.demo .terminal::after {
+		inset: -5px;
+	}
+	.demo[data-active-focus='1'] [data-focus~='1']::after,
+	.demo[data-active-focus='2'] [data-focus~='2']::after,
+	.demo[data-active-focus='3'] [data-focus~='3']::after,
+	.demo[data-active-focus='4'] [data-focus~='4']::after,
+	.demo[data-active-focus='4-commit'] [data-focus~='4-commit']::after {
+		opacity: 1;
 	}
 	.demo .terminal sup {
 		color: var(--muted);
@@ -1231,19 +1211,32 @@ same-as = 'app/settings.py#/PORT'`}
 			box-shadow: 0 0 0 0.25rem color-mix(in srgb, var(--accent) 35%, transparent);
 		}
 	}
+	/* Zero layout width, so showing or hiding the caret never shifts surrounding text. */
 	.caret {
-		display: none;
-		width: 0.55em;
+		display: inline-block;
+		position: relative;
+		width: 0;
 		height: 1.1em;
-		margin-left: 1px;
 		vertical-align: text-bottom;
+		visibility: hidden;
+	}
+	.caret::after {
+		content: '';
+		position: absolute;
+		left: 1px;
+		inset-block: 0;
+		width: 0.55em;
 		background: var(--accent);
-		animation: blink 1s steps(1) infinite;
 	}
 	[data-typing] + .caret,
 	.demo[data-step='1'] .t-idle,
 	.demo[data-step='2'] .t-idle {
-		display: inline-block;
+		visibility: visible;
+	}
+	[data-typing] + .caret::after,
+	.demo[data-step='1'] .t-idle::after,
+	.demo[data-step='2'] .t-idle::after {
+		animation: blink 1s steps(1) infinite;
 	}
 	@keyframes blink {
 		50% {
@@ -1294,7 +1287,8 @@ same-as = 'app/settings.py#/PORT'`}
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.demo *,
-		.demo *::before {
+		.demo *::before,
+		.demo *::after {
 			animation: none !important;
 			transition: none !important;
 		}
