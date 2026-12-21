@@ -1,6 +1,8 @@
 # `keep-sorted`
 
-Keeps a list ordered. Eliminates "please sort this" review nits.
+Keeps a list ordered in pre-commit or CI. Eliminates "please sort this" review nits. Like Google's `keep-sorted`, it
+works on comment-wrapped blocks in any supported language, and adds regex sort keys and exact numeric sorting. Unlike
+Google's `keep-sorted`, blockwatch only checks order and does not rewrite files.
 
 ## Syntax
 

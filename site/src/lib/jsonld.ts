@@ -84,6 +84,7 @@ export function docJsonLd(input: {
 	site: URL;
 	pathname: string;
 	title: string;
+	headline?: string;
 	description: string;
 }): Record<string, unknown> {
 	const url = new URL(input.pathname, input.site).href;
@@ -107,7 +108,7 @@ export function docJsonLd(input: {
 		'@graph': [
 			{
 				'@type': 'TechArticle',
-				headline: input.title,
+				headline: input.headline ?? input.title,
 				description: input.description,
 				url,
 				inLanguage: 'en',

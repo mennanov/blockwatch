@@ -7,6 +7,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { siteTitle } from '../src/lib/sidebar.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const docsDir = path.join(repoRoot, 'docs');
@@ -98,9 +99,9 @@ function headingOf(markdown) {
  * Rewrites every published page into src/content/docs/ and returns the pages, as `listPages` does. Throws if a file
  * has no heading.
  *
- * @param {ReadonlyMap<string, string>} [descriptions]
+ * @param {ReadonlyMap<string, { description?: string; seoTitle?: string }>} [pageMeta]
  */
-export async function syncDocs(descriptions = new Map()) {
+export async function syncDocs(pageMeta = new Map()) {
 	const pages = await listPages();
 	await rm(path.join(outDir, 'docs'), { recursive: true, force: true });
 	for (const [source, page] of pages) {
@@ -111,12 +112,26 @@ export async function syncDocs(descriptions = new Map()) {
 		} catch (error) {
 			throw new Error(`${source}: ${error.message}`);
 		}
-		const description = descriptions.get(page.slug);
+		const meta = pageMeta.get(page.slug);
+		const description = meta?.description;
+		const seoTitle = meta?.seoTitle;
+		const headLines = seoTitle
+			? [
+					'head:',
+					'  - tag: title',
+					`    content: ${JSON.stringify(`${seoTitle} | ${siteTitle}`)}`,
+					'  - tag: meta',
+					'    attrs:',
+					'      property: og:title',
+					`      content: ${JSON.stringify(seoTitle)}`,
+				]
+			: [];
 		const frontMatter = [
 			'---',
 			`# Made from ${source} by site/scripts/sync-docs.mjs. Edit that file instead.`,
 			`title: ${JSON.stringify(title)}`,
 			...(description ? [`description: ${JSON.stringify(description)}`] : []),
+			...headLines,
 			`editUrl: ${JSON.stringify(githubEdit + source)}`,
 			'---',
 			'',

@@ -1,6 +1,8 @@
 # `affects`
 
 Makes sure linked blocks are edited together. If you change this block but not the target it points at, the run fails.
+It works like Google's `LINT.IfChange` and `LINT.ThenChange` (IFTTT) comments, plus support for [symbols](#symbols) and
+`blockwatch.toml` targets.
 
 ## Syntax
 

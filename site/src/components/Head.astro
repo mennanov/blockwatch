@@ -1,12 +1,13 @@
 ---
 import Default from '@astrojs/starlight/components/Head.astro';
 import { docJsonLd, serializeJsonLd } from '../lib/jsonld';
-import { siteDescription } from '../lib/sidebar.mjs';
+import { pageMeta, siteDescription } from '../lib/sidebar.mjs';
 
 const { entry, id } = Astro.locals.starlightRoute;
 if (!Astro.site) {
 	throw new Error('site must be set in site/astro.config.mjs to build JSON-LD');
 }
+const slug = Astro.url.pathname.replace(/^\/|\/$/g, '');
 const jsonLd =
 	id === '404'
 		? null
@@ -14,6 +15,7 @@ const jsonLd =
 				site: Astro.site,
 				pathname: Astro.url.pathname,
 				title: entry.data.title,
+				headline: pageMeta.get(slug)?.seoTitle ?? entry.data.title,
 				description: entry.data.description ?? siteDescription,
 			});
 ---

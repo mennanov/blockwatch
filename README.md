@@ -6,9 +6,10 @@
 [![Downloads](https://img.shields.io/crates/d/blockwatch)](https://crates.io/crates/blockwatch)
 
 [//]: # (<block name="pitch" affects="site/public/social-preview.png">)
-Keeps code, configs and docs in sync, enforces codebase hygiene.
+Cross-file drift checker and codebase hygiene linter. Keeps code, configs, and documentation in sync.
 
-Annotate your code with rules and check them on pre-commit or in CI.
+Annotate your code with rules (or declare them in `blockwatch.toml`) and catch documentation and config drift on
+pre-commit or in CI.
 
 Supports [39 languages](#supported-languages).
 
@@ -118,6 +119,9 @@ Cross-file validators (`affects`, `same-as`) can target another block, a file, o
 
 Every block also accepts `name` and [`severity`](docs/validators/README.md#severity) (default: `error`; only `error`
 fails the run). See [Validators Reference](docs/validators/README.md).
+
+See [Comparisons](docs/comparisons.md) for how blockwatch compares to `LINT.IfChange`/`ThenChange` tools, Google's
+`keep-sorted`, and doc-drift linters.
 
 ## Installation
 

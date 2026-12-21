@@ -4,11 +4,8 @@ import path from 'node:path';
 import starlight from '@astrojs/starlight';
 import { sourcePaths, syncDocs } from './scripts/sync-docs.mjs';
 import { umamiScript } from './src/lib/analytics.mjs';
-import { ogImageAlt, repoUrl, sidebar, siteDescription, siteUrl } from './src/lib/sidebar.mjs';
+import { ogImageAlt, pageMeta, repoUrl, sidebar, siteDescription, siteTitle, siteUrl } from './src/lib/sidebar.mjs';
 
-const pageDescriptions = new Map(
-	sidebar.flatMap((group) => group.items.map((item) => [item.slug, item.description])),
-);
 const starlightSidebar = sidebar.map(({ label, items }) => ({
 	label,
 	items: items.map(({ label: itemLabel, slug }) => ({ label: itemLabel, slug })),
@@ -23,13 +20,13 @@ const starlightSidebar = sidebar.map(({ label, items }) => ({
  */
 function repositoryDocs() {
 	const sync = async () => {
-		const pages = await syncDocs(pageDescriptions);
-		const missing = [...pages].filter(([, page]) => !pageDescriptions.has(page.slug)).map(([source]) => source);
+		const pages = await syncDocs(pageMeta);
+		const missing = [...pages].filter(([, page]) => !pageMeta.has(page.slug)).map(([source]) => source);
 		if (missing.length > 0) {
 			throw new Error(`add these docs to the sidebar in site/src/lib/sidebar.mjs: ${missing.join(', ')}`);
 		}
 		const knownSlugs = new Set([...pages.values()].map((page) => page.slug));
-		const extra = [...pageDescriptions.keys()].filter((slug) => !knownSlugs.has(slug));
+		const extra = [...pageMeta.keys()].filter((slug) => !knownSlugs.has(slug));
 		if (extra.length > 0) {
 			throw new Error(`remove missing docs from the sidebar in site/src/lib/sidebar.mjs: ${extra.join(', ')}`);
 		}
@@ -66,7 +63,7 @@ export default defineConfig({
 	integrations: [
 		repositoryDocs(),
 		starlight({
-			title: 'blockwatch',
+			title: siteTitle,
 			description: siteDescription,
 			logo: { src: './src/assets/logo.svg', replacesTitle: false },
 			favicon: '/favicon.svg',

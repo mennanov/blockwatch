@@ -1,5 +1,7 @@
 # Docs
 
+Catch documentation drift and doc rot in CI by linking README sections, CLI flags, enum tables, and screenshots to code.
+
 | Example                                             | Catches                                                     |
 |-----------------------------------------------------|-------------------------------------------------------------|
 | [CLI flags](#cli-flags)                             | `README.md` is missing `--proxy` or has an old default      |

@@ -1,5 +1,7 @@
 # Examples
 
+Copy-paste rules for cross-file drift, documentation drift, config drift, and codebase hygiene.
+
 | Page                                              | Examples                                                                                                                                                                                       |
 |---------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | [Versions and dependencies](versions.md)          | language version in Dockerfile, MSRV in CI and README, linter versions, `k8s.io` and `@types/react` pairs, crate version in README, `replace` in `go.mod`, supported versions in `SECURITY.md` |

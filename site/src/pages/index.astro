@@ -19,7 +19,7 @@ import { umamiScript } from '../lib/analytics.mjs';
 import { homeJsonLd, serializeJsonLd } from '../lib/jsonld';
 import { ogImageAlt } from '../lib/sidebar.mjs';
 
-const title = 'blockwatch: keep code, docs and configs in sync';
+const title = 'blockwatch: cross-file drift checker and codebase linter';
 // The agent reads the README's install commands itself, so this prompt doesn't repeat them and can't fall behind them.
 const installTabs = [
 	...installs.map((install) => ({ ...install, prompt: false })),
@@ -30,7 +30,7 @@ const installTabs = [
 		prompt: true,
 	},
 ];
-const description = `A linter for codebase hygiene and cross-file drift. Write rules in comments or blockwatch.toml, fail on commit or in CI. ${languages.length} languages, open source.`;
+const description = `Cross-file drift checker and codebase hygiene linter. Keep code, docs, and configs in sync on commit or in CI. ${languages.length} languages, open source.`;
 
 // One short example per validator, shown on its card. The names must be the ones in the README's validator table; a
 // validator without an example here gets a card with its description only.
@@ -201,8 +201,8 @@ const jsonLd = homeJsonLd({ site: Astro.site, description, version, faq });
 			<section class="hero wrap">
 				<h1>Catch drift on commit</h1>
 				<p class="lead">
-					A linter for codebase hygiene and cross-file drift. Put rules in comments or <code class="tk-s">blockwatch.toml</code>,
-					and fail on commit or in CI when a change breaks them.
+					A cross-file drift checker and codebase hygiene linter. Keep code, documentation, and configs in sync with rules in
+					comments or <code class="tk-s">blockwatch.toml</code> — fail on commit or in CI when a change breaks them.
 				</p>
 
 				<div class="demo" data-step="3" data-active-focus="3" role="group" aria-label="Animated example: a changed port fails the commit">
@@ -451,6 +451,7 @@ same-as = 'app/settings.py#/PORT'`}
 
 		<footer class="wrap">
 			<span>{license} license</span>
+			<a href="/docs/comparisons/">Comparisons</a>
 			<a href="https://github.com/mennanov/blockwatch">GitHub</a>
 			<a href="https://crates.io/crates/blockwatch">crates.io</a>
 			<a href="https://github.com/mennanov/blockwatch/blob/main/CHANGELOG.md">Changelog</a>
