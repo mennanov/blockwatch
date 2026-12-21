@@ -17,6 +17,7 @@ import {
 } from '../lib/repo';
 import { umamiScript } from '../lib/analytics.mjs';
 import { homeJsonLd, serializeJsonLd } from '../lib/jsonld';
+import { ogImageAlt } from '../lib/sidebar.mjs';
 
 const title = 'blockwatch: keep code, docs and configs in sync';
 // The agent reads the README's install commands itself, so this prompt doesn't repeat them and can't fall behind them.
@@ -163,8 +164,10 @@ const jsonLd = homeJsonLd({ site: Astro.site, description, version, faq });
 		<meta property="og:image" content={new URL('/social-preview.png', Astro.site)} />
 		<meta property="og:image:width" content="1200" />
 		<meta property="og:image:height" content="630" />
+		<meta property="og:image:alt" content={ogImageAlt} />
 		<meta name="twitter:card" content="summary_large_image" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="icon" href="/favicon.png" type="image/png" sizes="192x192" />
 		<script type="application/ld+json" is:inline set:html={serializeJsonLd(jsonLd)} />
 		<script is:inline {...umamiScript}></script>
 		<script is:inline>

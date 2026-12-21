@@ -1,4 +1,4 @@
-import { cratesUrl, repoUrl } from './sidebar.mjs';
+import { cratesUrl, pypiUrl, repoUrl } from './sidebar.mjs';
 
 export interface FaqItem {
 	q: string;
@@ -61,7 +61,7 @@ export function homeJsonLd(input: {
 				},
 				image: new URL('/social-preview.png', input.site).href,
 				downloadUrl: `${repoUrl}/releases`,
-				sameAs: [repoUrl, cratesUrl],
+				sameAs: [repoUrl, cratesUrl, pypiUrl],
 			},
 			{
 				'@type': 'FAQPage',

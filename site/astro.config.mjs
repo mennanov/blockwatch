@@ -4,7 +4,7 @@ import path from 'node:path';
 import starlight from '@astrojs/starlight';
 import { sourcePaths, syncDocs } from './scripts/sync-docs.mjs';
 import { umamiScript } from './src/lib/analytics.mjs';
-import { repoUrl, sidebar, siteDescription, siteUrl } from './src/lib/sidebar.mjs';
+import { ogImageAlt, repoUrl, sidebar, siteDescription, siteUrl } from './src/lib/sidebar.mjs';
 
 const pageDescriptions = new Map(
 	sidebar.flatMap((group) => group.items.map((item) => [item.slug, item.description])),
@@ -78,6 +78,8 @@ export default defineConfig({
 				{ tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
 				{ tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
 				{ tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+				{ tag: 'meta', attrs: { property: 'og:image:alt', content: ogImageAlt } },
+				{ tag: 'link', attrs: { rel: 'icon', href: '/favicon.png', type: 'image/png', sizes: '192x192' } },
 			],
 			social: [{ icon: 'github', label: 'GitHub', href: repoUrl }],
 			customCss: ['./src/styles/theme.css'],

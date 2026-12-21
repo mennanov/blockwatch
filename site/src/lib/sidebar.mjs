@@ -9,6 +9,12 @@ export const repoUrl = 'https://github.com/mennanov/blockwatch';
 /** The crates.io package URL. */
 export const cratesUrl = 'https://crates.io/crates/blockwatch';
 
+/** The PyPI package URL. */
+export const pypiUrl = 'https://pypi.org/project/blockwatch-cli/';
+
+/** Alt text for the social link preview image. */
+export const ogImageAlt = 'blockwatch catching a mismatched port between settings.py and Dockerfile on git commit';
+
 /** Default site description for Starlight docs and metadata. */
 export const siteDescription =
 	'A linter for codebase hygiene and cross-file drift: keep code, docs and configs in sync.';
