@@ -1,4 +1,4 @@
-# Docs
+# Keep docs in sync with code
 
 Catch documentation drift and doc rot in CI by linking README sections, CLI flags, enum tables, and screenshots to code.
 

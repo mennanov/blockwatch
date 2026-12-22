@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 # The name `blockwatch` on PyPI belongs to an unrelated project.
 name = "blockwatch-cli"
-dynamic = ["version", "description", "license", "keywords", "urls"]
+dynamic = ["version", "description", "readme", "license", "keywords", "urls"]
 
 [tool.maturin]
 bindings = "bin"

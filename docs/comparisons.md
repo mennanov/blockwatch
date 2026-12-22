@@ -1,4 +1,4 @@
-# Comparisons
+# How blockwatch compares to similar tools
 
 How blockwatch compares to related cross-file drift checkers, sorting linters, doc-drift tools, and AI review bots.
 
@@ -14,6 +14,31 @@ How blockwatch compares to related cross-file drift checkers, sorting linters, d
 
 Google's IFTTT linter pattern puts `LINT.IfChange` and `LINT.ThenChange` comments around linked code. Open-source tools
 like `ifchange` and `ifttt-lint` check that both sides changed in the same diff.
+
+A rule written for those tools:
+
+```python
+# LINT.IfChange
+PORT = 8080
+# LINT.ThenChange(//deploy.json)
+```
+
+The same rule in blockwatch, which needs `--diff` to see what changed:
+
+```python
+# <block affects="deploy.json">
+PORT = 8080
+# </block>
+```
+
+Any edit to `deploy.json` passes both rules, even one that leaves the old port there. To compare the ports themselves,
+use `same-as`. It needs no diff:
+
+```python
+# <block same-as="deploy.json#/port" same-as-pattern="\d+">
+PORT = 8080
+# </block>
+```
 
 - **What blockwatch shares:** [`affects`](validators/affects.md) runs the same diff-based co-change check in pre-commit
   hooks or CI.

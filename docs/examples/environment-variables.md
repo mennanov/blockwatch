@@ -1,4 +1,4 @@
-# Environment variables
+# Keep environment variables in sync
 
 | Example                                       | Catches                                                       |
 |-----------------------------------------------|---------------------------------------------------------------|

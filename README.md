@@ -1,5 +1,6 @@
-# <img src="site/src/assets/logo.svg" alt="" width="32" height="32" align="absmiddle"> blockwatch
+# <img src="https://blockwatch.sh/favicon.svg" alt="" width="32" height="32" align="absmiddle"> blockwatch
 
+[![Website](https://img.shields.io/badge/docs-blockwatch.sh-f5a524)](https://blockwatch.sh)
 [![Build Status](https://github.com/mennanov/blockwatch/actions/workflows/rust.yml/badge.svg)](https://github.com/mennanov/blockwatch/actions)
 [![codecov](https://codecov.io/gh/mennanov/blockwatch/graph/badge.svg?token=LwUfGTZ551)](https://codecov.io/gh/mennanov/blockwatch)
 [![Crates.io](https://img.shields.io/crates/v/blockwatch)](https://crates.io/crates/blockwatch)
@@ -83,45 +84,46 @@ Block Dockerfile:port at line 2 disagrees with app/settings.py#/PORT: ["8080"] !
 Block deploy.json:(unnamed) at line 1 of "blockwatch.toml" disagrees with app/settings.py#/PORT: ["8080"] != ["9090"]
 ```
 
-Names after `#` target [symbols](docs/symbols.md) (code constants, JSON/TOML/YAML keys, Markdown sections, etc.).
-`same-as` checks values directly with no diff needed. See [Validators](#validators) for diff-based and single-block
-rules.
+Names after `#` target [symbols](https://blockwatch.sh/docs/symbols/) (code constants, JSON/TOML/YAML keys, Markdown
+sections, etc.). `same-as` checks values directly with no diff needed. See [Validators](#validators) for diff-based and
+single-block rules.
 
 ## Examples
 
-See [Examples](docs/examples/README.md) for copy-paste rules:
+See [Examples](https://blockwatch.sh/docs/examples/) for copy-paste rules:
 
-- [Folder map in `AGENTS.md`](docs/examples/ai-agents.md#folder-map) out of sync with `src/*/`.
-- [`CLAUDE.md` over 200 lines](docs/examples/ai-agents.md#size-limits).
-- [UI code changed without updating its screenshot](docs/examples/docs.md#screenshots).
-- [Kubernetes grace period](docs/examples/shared-values.md#numbers-that-depend-on-each-other) shorter than the server's
-  shutdown timeout.
+- [Folder map in `AGENTS.md`](https://blockwatch.sh/docs/examples/ai-agents/#folder-map) out of sync with `src/*/`.
+- [`CLAUDE.md` over 200 lines](https://blockwatch.sh/docs/examples/ai-agents/#size-limits).
+- [UI code changed without updating its screenshot](https://blockwatch.sh/docs/examples/docs/#screenshots).
+- [Kubernetes grace period](https://blockwatch.sh/docs/examples/shared-values/#numbers-that-depend-on-each-other)
+  shorter than the server's shutdown timeout.
 
 ## Validators
 
-Cross-file validators (`affects`, `same-as`) can target another block, a file, or a [symbol](docs/symbols.md) (such as
-`package.json#/version`, a Markdown heading, or a code constant). All other validators check a single block.
+Cross-file validators (`affects`, `same-as`) can target another block, a file, or a
+[symbol](https://blockwatch.sh/docs/symbols/) (such as `package.json#/version`, a Markdown heading, or a code constant).
+All other validators check a single block.
 
 <!-- <block name="available-validators" same-as-pattern='^\|\s*\[`(?P<value>[a-z-]+)`\]'> -->
 
-| Validator                                         | Description                                                         | Attributes                                                                                         |
-|---------------------------------------------------|---------------------------------------------------------------------|----------------------------------------------------------------------------------------------------|
-| [`affects`](docs/validators/affects.md)           | Requires linked blocks to change together in a diff                 | `affects`                                                                                          |
-| [`same-as`](docs/validators/same-as.md)           | Checks that two or more targets hold the same value; no diff needed | `same-as`, `same-as-paths`, `same-as-pattern`, `same-as-symbols`, `same-as-mode`, `same-as-format` |
-| [`keep-sorted`](docs/validators/keep-sorted.md)   | Requires list items to be sorted alphabetically or numerically      | `keep-sorted`, `keep-sorted-pattern`, `keep-sorted-format`                                         |
-| [`keep-unique`](docs/validators/keep-unique.md)   | Rejects duplicate lines in a block                                  | `keep-unique`                                                                                      |
-| [`line-pattern`](docs/validators/line-pattern.md) | Requires every line to match a regex, or forbids lines matching one | `line-pattern`, `line-pattern-forbidden`                                                           |
-| [`line-count`](docs/validators/line-count.md)     | Sets min or max line count on a block                               | `line-count`, `line-count-pattern`                                                                 |
-| [`check-ai`](docs/validators/check-ai.md)         | Checks content against a plain-English rule using an LLM            | `check-ai`, `check-ai-pattern`                                                                     |
-| [`check-lua`](docs/validators/check-lua.md)       | Runs custom validation in Lua                                       | `check-lua`, `check-lua-pattern`, `check-lua-timeout`                                              |
+| Validator                                                             | Description                                                         | Attributes                                                                                         |
+|-----------------------------------------------------------------------|---------------------------------------------------------------------|----------------------------------------------------------------------------------------------------|
+| [`affects`](https://blockwatch.sh/docs/validators/affects/)           | Requires linked blocks to change together in a diff                 | `affects`                                                                                          |
+| [`same-as`](https://blockwatch.sh/docs/validators/same-as/)           | Checks that two or more targets hold the same value; no diff needed | `same-as`, `same-as-paths`, `same-as-pattern`, `same-as-symbols`, `same-as-mode`, `same-as-format` |
+| [`keep-sorted`](https://blockwatch.sh/docs/validators/keep-sorted/)   | Requires list items to be sorted alphabetically or numerically      | `keep-sorted`, `keep-sorted-pattern`, `keep-sorted-format`                                         |
+| [`keep-unique`](https://blockwatch.sh/docs/validators/keep-unique/)   | Rejects duplicate lines in a block                                  | `keep-unique`                                                                                      |
+| [`line-pattern`](https://blockwatch.sh/docs/validators/line-pattern/) | Requires every line to match a regex, or forbids lines matching one | `line-pattern`, `line-pattern-forbidden`                                                           |
+| [`line-count`](https://blockwatch.sh/docs/validators/line-count/)     | Sets min or max line count on a block                               | `line-count`, `line-count-pattern`                                                                 |
+| [`check-ai`](https://blockwatch.sh/docs/validators/check-ai/)         | Checks content against a plain-English rule using an LLM            | `check-ai`, `check-ai-pattern`                                                                     |
+| [`check-lua`](https://blockwatch.sh/docs/validators/check-lua/)       | Runs custom validation in Lua                                       | `check-lua`, `check-lua-pattern`, `check-lua-timeout`                                              |
 
 <!-- </block> -->
 
-Every block also accepts `name` and [`severity`](docs/validators/README.md#severity) (default: `error`; only `error`
-fails the run). See [Validators Reference](docs/validators/README.md).
+Every block also accepts `name` and [`severity`](https://blockwatch.sh/docs/validators/#severity) (default: `error`;
+only `error` fails the run). See [Validators Reference](https://blockwatch.sh/docs/validators/).
 
-See [Comparisons](docs/comparisons.md) for how blockwatch compares to `LINT.IfChange`/`ThenChange` tools, Google's
-`keep-sorted`, and doc-drift linters.
+See [Comparisons](https://blockwatch.sh/docs/comparisons/) for how blockwatch compares to `LINT.IfChange`/`ThenChange`
+tools, Google's `keep-sorted`, and doc-drift linters.
 
 ## Installation
 
@@ -147,11 +149,12 @@ cargo install blockwatch
 <!-- </block> -->
 
 Signed prebuilt binaries are on [Releases](https://github.com/mennanov/blockwatch/releases)
-([verify a download](SECURITY.md#verifying-a-download)).
+([verify a download](https://github.com/mennanov/blockwatch/blob/main/SECURITY.md#verifying-a-download)).
 
 ## AI Agents
 
-Run `blockwatch skill` to print the [agent skill](src/skill.md). To install it globally in Claude Code:
+Run `blockwatch skill` to print the [agent skill](https://github.com/mennanov/blockwatch/blob/main/src/skill.md). To
+install it globally in Claude Code:
 
 <!-- <block name="plugin-install"> -->
 
@@ -162,7 +165,8 @@ Run `blockwatch skill` to print the [agent skill](src/skill.md). To install it g
 
 <!-- </block> -->
 
-See [docs/agents.md](docs/agents.md) for per-project setup and Cursor, Copilot, Codex, or other tools.
+See [the AI agents guide](https://blockwatch.sh/docs/agents/) for per-project setup and Cursor, Copilot, Codex, or other
+tools.
 
 ## Usage
 
@@ -192,8 +196,8 @@ blockwatch list
 blockwatch explain Dockerfile:port
 ```
 
-Project-wide settings and [virtual blocks](docs/cli.md#blocks-in-the-config-file) (for files without comments) go in
-`blockwatch.toml` at the repository root:
+Project-wide settings and [virtual blocks](https://blockwatch.sh/docs/cli/#blocks-in-the-config-file) (for files without
+comments) go in `blockwatch.toml` at the repository root:
 
 ```toml
 ignore = ['**/generated/**']
@@ -205,10 +209,10 @@ ino = 'cpp'
 
 - **Suppress a violation:** pass its `address` (or a shorter prefix like `src/lib.rs`) to `--suppress`
   (e.g. `blockwatch --suppress Dockerfile:port:same-as:1037fd9c`). See
-  [Suppressing a Violation](docs/cli.md#suppressing-a-violation).
+  [Suppressing a Violation](https://blockwatch.sh/docs/cli/#suppressing-a-violation).
 - **Filter blocks:** use `--only-block` / `--skip-block` with `FILE:BLOCK_NAME`, or `only-blocks` / `skip-blocks` in
-  `blockwatch.toml`. See [Selecting Blocks](docs/cli.md#selecting-blocks).
-- **Full CLI & config reference:** see [docs/cli.md](docs/cli.md).
+  `blockwatch.toml`. See [Selecting Blocks](https://blockwatch.sh/docs/cli/#selecting-blocks).
+- **Full CLI & config reference:** see [the CLI reference](https://blockwatch.sh/docs/cli/).
 
 ## CI Integration
 
@@ -225,21 +229,23 @@ ino = 'cpp'
 
 <!-- </block> -->
 
-**GitHub Actions** ([pin to a commit](docs/ci.md#pinning-the-action) to avoid moving `v1` tags):
+**GitHub Actions** ([pin to a commit](https://blockwatch.sh/docs/ci/#pinning-the-action) to avoid moving `v1` tags):
 
 ```yaml
 - uses: mennanov/blockwatch-action@v1
 ```
 
 - **Exit codes:** `0` = pass (warnings/info/hints don't fail), `1` = `error` violations found, `2` = run error (e.g.
-  malformed tag). See [Exit Codes](docs/cli.md#exit-codes).
-- **SARIF:** use `blockwatch --format sarif` for GitHub code scanning ([SARIF Output](docs/cli.md#sarif-output)).
-- **More setups:** plain git hooks, local pre-commit, and Lua sandboxing in [docs/ci.md](docs/ci.md).
+  malformed tag). See [Exit Codes](https://blockwatch.sh/docs/cli/#exit-codes).
+- **SARIF:** use `blockwatch --format sarif` for GitHub code scanning
+  ([SARIF Output](https://blockwatch.sh/docs/cli/#sarif-output)).
+- **More setups:** plain git hooks, local pre-commit, and Lua sandboxing in
+  [the CI guide](https://blockwatch.sh/docs/ci/).
 
 ## Supported Languages
 
-See [Language detection](docs/cli.md#language-detection) for exact file names (like `Gemfile`), variants
-(`Dockerfile.ci`), and copy suffixes (`config.toml.example`).
+See [Language detection](https://blockwatch.sh/docs/cli/#language-detection) for exact file names (like `Gemfile`),
+variants (`Dockerfile.ci`), and copy suffixes (`config.toml.example`).
 
 <!-- <block name="supported-grammar" keep-sorted="asc" affects=":pitch"
      same-as-pattern="^- (?P<value>[^(]+?)(?: \(|$)"

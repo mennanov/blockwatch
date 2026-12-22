@@ -1,7 +1,9 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import path from 'node:path';
+import sitemap from '@astrojs/sitemap';
 import starlight from '@astrojs/starlight';
+import { lastChanged } from './scripts/last-changed.mjs';
 import { sourcePaths, syncDocs } from './scripts/sync-docs.mjs';
 import { umamiScript } from './src/lib/analytics.mjs';
 import { ogImageAlt, pageMeta, repoUrl, sidebar, siteDescription, siteTitle, siteUrl } from './src/lib/sidebar.mjs';
@@ -62,6 +64,9 @@ export default defineConfig({
 	site: siteUrl,
 	integrations: [
 		repositoryDocs(),
+		sitemap({
+			serialize: async (item) => ({ ...item, lastmod: await lastChanged(new URL(item.url).pathname) }),
+		}),
 		starlight({
 			title: siteTitle,
 			description: siteDescription,
