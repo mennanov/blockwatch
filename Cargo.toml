@@ -6,6 +6,7 @@ rust-version = "1.98"
 repository = "https://github.com/mennanov/blockwatch"
 description = "Cross-file drift checker and codebase hygiene linter that keeps code, configs, and documentation in sync"
 homepage = "https://blockwatch.sh"
+documentation = "https://blockwatch.sh/docs/"
 license = "MIT"
 keywords = ["linter", "sync", "drift", "comments", "agents"]
 categories = ["development-tools", "command-line-utilities"]

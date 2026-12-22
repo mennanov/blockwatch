@@ -7,7 +7,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { siteTitle } from '../src/lib/sidebar.mjs';
+import { siteTitle, siteUrl } from '../src/lib/sidebar.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const docsDir = path.join(repoRoot, 'docs');
@@ -36,9 +36,14 @@ export async function listPages() {
  * Turns a link target written in `source` into a URL that works on the site.
  *
  * Takes the published `pages` and the target as written, such as `../cli.md#exit-codes`. Returns the site URL of a
- * published page, a GitHub URL for any other file in the repository, and an external URL or a `#anchor` unchanged.
+ * published page, a GitHub URL for any other file in the repository, and an external URL or a `#anchor` unchanged. A
+ * full URL on this site loses its origin.
  */
 function rewriteTarget(pages, source, target) {
+	// The README uses full URLs, because PyPI shows it too. Without this, its links would leave a local preview.
+	if (target.startsWith(`${siteUrl}/`)) {
+		return target.slice(siteUrl.length);
+	}
 	if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) {
 		return target;
 	}

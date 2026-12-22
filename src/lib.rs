@@ -2,6 +2,8 @@
 //! comments, and blockwatch checks them. It can check the whole repository, or only the lines
 //! that a unified diff changes.
 //!
+//! To learn how to use blockwatch, read the [documentation](https://blockwatch.sh/docs/).
+//!
 //! This crate is a program, not a library. The library exists so that the `blockwatch` binary and
 //! the fuzz target in `fuzz/` can share the code. Only [`run`] and [`count_rust_blocks`] are
 //! `pub`.

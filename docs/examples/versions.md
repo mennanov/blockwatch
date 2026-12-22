@@ -1,4 +1,4 @@
-# Versions and dependencies
+# Keep versions and dependencies in sync
 
 | Example                                                     | Catches                                                   |
 |-------------------------------------------------------------|-----------------------------------------------------------|

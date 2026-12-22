@@ -1,4 +1,4 @@
-# Instructions for AI agents
+# Keep instructions for AI agents up to date
 
 | Example                                             | Catches                                                               |
 |-----------------------------------------------------|-----------------------------------------------------------------------|
