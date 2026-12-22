@@ -9,8 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { siteTitle, siteUrl } from '../src/lib/sidebar.mjs';
 
-/** The absolute path of the repository's root folder. */
-export const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const docsDir = path.join(repoRoot, 'docs');
 const outDir = fileURLToPath(new URL('../src/content/docs/', import.meta.url));
 const githubBlob = 'https://github.com/mennanov/blockwatch/blob/main/';
