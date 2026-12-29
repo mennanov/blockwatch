@@ -24,13 +24,15 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
   [Go](docs/symbols.md#go).
 - The fields of Go structs and the methods of Go interfaces are symbols: `#/Server/Port`, `#/Store/Get`. An embedded
   field has the name of its type: `*sync.Mutex` is `#/Server/Mutex`.
+- The keys of map and struct literals in Go variables are symbols, at any depth: `#/Limits/slug`, `#/Default/TLS/Cert`.
 
 ### Changed
 
 - `same-as-symbols="paths"` on a whole Rust file now lists the members of types and the items of modules, such as
   `/LogLevel/Error` where it listed `/LogLevel`.
-- `same-as-symbols="paths"` on a whole Go file now lists the members of types. It lists `/Server/Port` where it listed
-  `/Server`, and `/Mode/Red` next to `/Red` where it listed `/Mode` and `/Red`.
+- `same-as-symbols="paths"` on a whole Go file now lists the members of types and the keys of literals. It lists
+  `/Server/Port` where it listed `/Server`, `/Limits/slug` where it listed `/Limits`, and `/Mode/Red` next to `/Red`
+  where it listed `/Mode` and `/Red`.
 - A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
 
 ## [0.23.4] - 2026-12-15

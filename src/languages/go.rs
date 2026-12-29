@@ -1,7 +1,10 @@
 use crate::languages;
-use crate::languages::code_symbols::{self, CodeLanguage, CodeSymbolsParser, Definition};
+use crate::languages::code_symbols::{
+    self, CodeLanguage, CodeSymbolsParser, Definition, NestedWalk,
+};
 use crate::languages::{CommentsParser, LanguageParser, LanguageParserImpl, node_text};
 use anyhow::{anyhow, bail};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::str::Chars;
@@ -20,37 +23,20 @@ pub(super) fn sum_and_work_parser() -> impl LanguageParser {
 }
 
 /// Go, whose symbols are the top-level constants, variables, types and functions, and the members
-/// of each type: its constants, struct fields and interface methods.
+/// of each type: its constants, struct fields and interface methods. The keys of a map or struct
+/// literal are symbols under its variable.
 struct Go;
 
 impl CodeLanguage for Go {
-    /// The top-level definitions under `root`, the root of a Go file's syntax tree, in document
-    /// order. A constant whose type is defined in the file comes twice: at the top level, and then
-    /// as a member of its type. `source` is the text of the file.
+    /// The definitions under `root`, the root of a Go file's syntax tree, in document order. A
+    /// constant whose type is defined in the file comes twice: at the top level, and as a member of
+    /// its type. `source` is the text of the file.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
         let types = type_names(root, source);
-        let mut cursor = root.walk();
-        root.named_children(&mut cursor)
-            .flat_map(|node| match node.kind() {
-                "const_declaration" => constant_definitions(node, &types, source),
-                "var_declaration" => declaration_specs(node)
-                    .into_iter()
-                    .flat_map(|(spec, range)| spec_definitions(spec, &[], &range, source))
-                    .collect(),
-                "type_declaration" => declaration_specs(node)
-                    .into_iter()
-                    .flat_map(|(spec, range)| {
-                        let mut definitions = spec_definitions(spec, &[], &range, source);
-                        definitions.extend(member_definitions(spec, source));
-                        definitions
-                    })
-                    .collect(),
-                "function_declaration" => function_definition(node, source).into_iter().collect(),
-                // Methods are left out. They would mix into a comparison of the type's fields, and
-                // the ones in other files would be missing.
-                _ => Vec::new(),
-            })
-            .collect()
+        code_symbols::nested_definitions(root, |body, parents, walk| match body.kind() {
+            "literal_value" => self.push_keys(body, parents, source, walk),
+            _ => push_declarations(body, &types, source, walk),
+        })
     }
 
     /// Decodes a Go string literal, following Go's escapes. Returns `None` for any other node.
@@ -67,6 +53,117 @@ impl CodeLanguage for Go {
             _ => Ok(None),
         }
     }
+
+    /// The text of `name` in `source`, or the decoded text if it is a string key of a map.
+    fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
+        match self.decode_string(name, source) {
+            Ok(Some(text)) => Cow::Owned(text),
+            Ok(None) => Cow::Borrowed(node_text(name, source)),
+            // `push_keys` keeps only keys that `decode_string` decoded.
+            Err(error) => unreachable!("undecodable string key reached name_segment: {error:#}"),
+        }
+    }
+
+    // A map key can be a string in either kind of quotes.
+    const NAME_QUOTES: &'static [char] = &['"', '`'];
+}
+
+impl Go {
+    /// Adds the entries of `literal`, the part in braces of a map or struct literal, to `walk`,
+    /// with the literals in them. `parents` are the names of the variable and the keys that
+    /// `literal` sits in. Leaves out an entry whose key is not a name, a decimal integer or a
+    /// string that is text.
+    fn push_keys<'tree>(
+        &self,
+        literal: Node<'tree>,
+        parents: &[Node<'tree>],
+        source: &str,
+        walk: &mut NestedWalk<'tree>,
+    ) {
+        let mut cursor = literal.walk();
+        for entry in literal.named_children(&mut cursor) {
+            // A value without a key has no `key` field.
+            let field = |name| {
+                entry
+                    .child_by_field_name(name)
+                    .and_then(code_symbols::only_child)
+            };
+            let (Some(key), Some(value)) = (field("key"), field("value")) else {
+                continue;
+            };
+            let has_path = match key.kind() {
+                // The name of a struct field or of a constant. The syntax doesn't tell which.
+                "identifier" => true,
+                "int_literal" => is_plain_decimal(node_text(&key, source)),
+                _ => matches!(self.decode_string(&key, source), Ok(Some(_))),
+            };
+            if has_path {
+                walk.add_definition_with_body(
+                    parents,
+                    key,
+                    entry.byte_range(),
+                    Some(value),
+                    literal_body(value),
+                );
+            }
+        }
+    }
+}
+
+/// Whether `number`, a Go integer literal, is a decimal number without separators, such as `404`.
+fn is_plain_decimal(number: &str) -> bool {
+    // Go reads `010` as an octal number.
+    number.bytes().all(|digit| digit.is_ascii_digit())
+        && (number == "0" || !number.starts_with('0'))
+}
+
+/// The part in braces of `value` if it is a map or struct literal, or a pointer to one, such as
+/// `&Config{Port: 1}`. Returns `None` for any other value, and for a slice or an array.
+fn literal_body(value: Node<'_>) -> Option<Node<'_>> {
+    let literal = match value.kind() {
+        "unary_expression" => value.child_by_field_name("operand")?,
+        _ => value,
+    };
+    match literal.kind() {
+        // A literal inside another one can leave out its type.
+        "literal_value" => Some(literal),
+        "composite_literal" => match literal.child_by_field_name("type")?.kind() {
+            "slice_type" | "array_type" | "implicit_length_array_type" => None,
+            _ => literal.child_by_field_name("body"),
+        },
+        _ => None,
+    }
+}
+
+/// Adds the definitions of the declarations under `root`, the root of a file, to `walk`. `types`
+/// are the names of the types that the file defines.
+fn push_declarations<'tree>(
+    root: Node<'tree>,
+    types: &HashSet<&str>,
+    source: &str,
+    walk: &mut NestedWalk<'tree>,
+) {
+    let mut cursor = root.walk();
+    for node in root.named_children(&mut cursor) {
+        match node.kind() {
+            "const_declaration" => push_constants(node, types, source, walk),
+            "var_declaration" => {
+                for (spec, range) in declaration_specs(node) {
+                    push_names(spec, &[], &range, source, walk);
+                }
+            }
+            "type_declaration" => {
+                for (spec, range) in declaration_specs(node) {
+                    push_names(spec, &[], &range, source, walk);
+                    push_members(spec, source, walk);
+                }
+            }
+            "function_declaration" => push_function(node, source, walk),
+            // Methods are left out. They would mix into a comparison of the type's fields, and
+            // the ones in other files would be missing.
+            _ => {}
+        }
+    }
 }
 
 /// The names of the types that the file under `root` defines at the top level.
@@ -80,14 +177,14 @@ fn type_names<'s>(root: Node<'_>, source: &'s str) -> HashSet<&'s str> {
         .collect()
 }
 
-/// The definitions of `declaration`, a `const` declaration, with one for each name it declares. A
-/// constant whose type is one of `types` has a second one, as a member of that type.
-fn constant_definitions<'tree>(
+/// Adds a definition for each name in `declaration`, a `const` declaration, to `walk`. A constant
+/// whose type is one of `types` gets a second one, as a member of that type.
+fn push_constants<'tree>(
     declaration: Node<'tree>,
     types: &HashSet<&str>,
     source: &str,
-) -> Vec<Definition<'tree>> {
-    let mut definitions = Vec::new();
+    walk: &mut NestedWalk<'tree>,
+) {
     let mut constant_type = None;
     for (spec, range) in declaration_specs(declaration) {
         // A line without a value, such as those after `A Mode = iota`, repeats the type and the
@@ -97,7 +194,7 @@ fn constant_definitions<'tree>(
                 .child_by_field_name("type")
                 .filter(|name| types.contains(node_text(name, source)));
         }
-        definitions.extend(spec_definitions(spec, &[], &range, source));
+        push_names(spec, &[], &range, source, walk);
         if let Some(name) = constant_type {
             // The parser may have skipped another constant of the type. The error is outside the
             // type's own text, so the members carry it, and none of them can be read.
@@ -106,21 +203,20 @@ fn constant_definitions<'tree>(
             } else {
                 range
             };
-            definitions.extend(spec_definitions(spec, &[name], &member_range, source));
+            push_names(spec, &[name], &member_range, source, walk);
         }
     }
-    definitions
 }
 
-/// The definitions of the fields or methods in the body of `spec`, one type of a `type`
-/// declaration. Empty unless the type is a struct or an interface with a name other than `_`.
-fn member_definitions<'tree>(spec: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
+/// Adds the fields or methods in the body of `spec`, one type of a `type` declaration, to `walk`.
+/// Adds nothing unless the type is a struct or an interface with a name other than `_`.
+fn push_members<'tree>(spec: Node<'tree>, source: &str, walk: &mut NestedWalk<'tree>) {
     // Code can't refer to a type called `_`, nor to its members.
     let type_name = spec
         .child_by_field_name("name")
         .filter(|name| node_text(name, source) != "_");
     let (Some(type_name), Some(definition)) = (type_name, spec.child_by_field_name("type")) else {
-        return Vec::new();
+        return;
     };
     let body = match definition.kind() {
         "struct_type" => code_symbols::child(definition, "field_declaration_list"),
@@ -128,21 +224,17 @@ fn member_definitions<'tree>(spec: Node<'tree>, source: &str) -> Vec<Definition<
         _ => None,
     };
     let Some(body) = body else {
-        return Vec::new();
+        return;
     };
     let mut cursor = body.walk();
     // A comment, an embedded interface or a type union has no name, so it gives nothing.
-    body.named_children(&mut cursor)
-        .flat_map(|member| match embedded_name(member) {
-            Some(name) => vec![Definition::new(
-                vec![type_name],
-                name,
-                member.byte_range(),
-                None,
-            )],
-            None => spec_definitions(member, &[type_name], &member.byte_range(), source),
-        })
-        .collect()
+    for member in body.named_children(&mut cursor) {
+        let range = member.byte_range();
+        match embedded_name(member) {
+            Some(name) => walk.add_definition(&[type_name], name, range, None),
+            None => push_names(member, &[type_name], &range, source, walk),
+        }
+    }
 }
 
 /// The name of `member` if it is an embedded field, which is the name of its type, such as `Mutex`
@@ -199,14 +291,16 @@ fn declaration_specs(declaration: Node<'_>) -> Vec<(Node<'_>, Range<usize>)> {
         .collect()
 }
 
-/// The definitions of `spec`, a line that declares names, with one for each name. Each is at
-/// `range`, inside the definitions whose names are `parents`.
-fn spec_definitions<'tree>(
+/// Adds a definition for each name in `spec`, a line that declares names, to `walk`, with the map or
+/// struct literal in its value. Each is at `range`, inside the definitions whose names are
+/// `parents`.
+fn push_names<'tree>(
     spec: Node<'tree>,
     parents: &[Node<'tree>],
     range: &Range<usize>,
     source: &str,
-) -> Vec<Definition<'tree>> {
+    walk: &mut NestedWalk<'tree>,
+) {
     let mut cursor = spec.walk();
     // The field also holds the commas between the names.
     let names: Vec<Node> = spec
@@ -225,33 +319,24 @@ fn spec_definitions<'tree>(
     // Values pair with names by position. In `var x, y = f()`, one call gives both names, so
     // neither has a value of its own.
     let paired = values.len() == names.len();
-    names
-        .iter()
-        .enumerate()
+    for (index, name) in names.into_iter().enumerate() {
         // `_` declares nothing that code can refer to.
-        .filter(|(_, name)| node_text(name, source) != "_")
-        .map(|(index, name)| {
-            Definition::new(
-                parents.to_vec(),
-                *name,
-                range.clone(),
-                paired.then(|| values[index]),
-            )
-        })
-        .collect()
+        if node_text(&name, source) != "_" {
+            let value = paired.then(|| values[index]);
+            let body = value.and_then(literal_body);
+            walk.add_definition_with_body(parents, name, range.clone(), value, body);
+        }
+    }
 }
 
-/// The definition of `function`, or `None` when no code can refer to it by name: `init` and `_`.
-fn function_definition<'tree>(function: Node<'tree>, source: &str) -> Option<Definition<'tree>> {
-    let name = function.child_by_field_name("name")?;
-    match node_text(&name, source) {
-        "init" | "_" => None,
-        _ => Some(Definition::new(
-            Vec::new(),
-            name,
-            function.byte_range(),
-            None,
-        )),
+/// Adds the definition of `function` to `walk`, unless no code can refer to it by name, as with
+/// `init` and `_`.
+fn push_function<'tree>(function: Node<'tree>, source: &str, walk: &mut NestedWalk<'tree>) {
+    if let Some(name) = function
+        .child_by_field_name("name")
+        .filter(|name| !matches!(node_text(name, source), "init" | "_"))
+    {
+        walk.add_definition(&[], name, function.byte_range(), None);
     }
 }
 
@@ -548,6 +633,102 @@ var Current Mode = "current"
     }
 
     #[test]
+    fn map_and_struct_literals_parse_symbols_returns_their_keys_at_any_depth() -> anyhow::Result<()>
+    {
+        // A key of a map or struct literal in a variable is a symbol under that variable.
+        let source = r#"package p
+
+var Limits = map[string]int{
+	"slug": 40, // The longest slug.
+	"branch/name": (100),
+	`raw`: 1,
+}
+var (
+	Default, Codes = &Config{Port: 8080, TLS: TLS{Cert: "a\tb"}}, map[int]string{404: "not found", 0: "none"}
+	Labels = map[Mode]*Label{Red: {Text: "red"}, Blue: &Label{Text: "blue"}}
+	Anonymous = struct{ Left int }{Left: 1}
+	_ = Config{Port: 1}
+)
+"#;
+
+        assert_eq!(
+            values(&go(source)?, source),
+            vec![
+                value("/Limits", text_of(source, "map[string]int{", "\n}")?),
+                value("/Limits/slug", "40"),
+                value("/Limits/branch~1name", "100"),
+                value("/Limits/raw", "1"),
+                value("/Default", r#"&Config{Port: 8080, TLS: TLS{Cert: "a\tb"}}"#),
+                value("/Codes", r#"map[int]string{404: "not found", 0: "none"}"#),
+                value("/Default/Port", "8080"),
+                value("/Default/TLS", r#"TLS{Cert: "a\tb"}"#),
+                value("/Default/TLS/Cert", "a\tb"),
+                value("/Codes/404", "not found"),
+                value("/Codes/0", "none"),
+                value(
+                    "/Labels",
+                    r#"map[Mode]*Label{Red: {Text: "red"}, Blue: &Label{Text: "blue"}}"#
+                ),
+                value("/Labels/Red", r#"{Text: "red"}"#),
+                value("/Labels/Red/Text", "red"),
+                value("/Labels/Blue", r#"&Label{Text: "blue"}"#),
+                value("/Labels/Blue/Text", "blue"),
+                value("/Anonymous", "struct{ Left int }{Left: 1}"),
+                value("/Anonymous/Left", "1"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn literal_without_plain_keys_parse_symbols_returns_only_its_variable() -> anyhow::Result<()> {
+        // Only a string, a decimal integer and a name are keys with a path. A slice, an array and
+        // the argument of a call have none.
+        let source = r#"package p
+
+var Keys = map[any]string{
+	http.StatusOK: "constant of a package",
+	0x10: "hexadecimal",
+	010: "octal",
+	1_000: "with a separator",
+	-1: "negative",
+	1.5: "fraction",
+	'a': "rune",
+	f(): "call",
+	[1]int{2}: "array",
+	"\xff": "not text",
+}
+var Slice = []Label{0: {Text: "red"}}
+var Array = [2]int{0: 1}
+var Counted = [...]int{1: 1}
+var Nested = map[string][]Label{"a": {{Text: "red"}}, "b": []Label{{Text: "red"}}}
+var Call = f(Label{Text: "red"})
+
+func Local() { var x = Label{Text: "red"} }
+"#;
+
+        let paths: Vec<String> = symbols(&go(source)?, source)
+            .into_iter()
+            .map(|(path, _, _)| path)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/Keys",
+                "/Slice",
+                "/Array",
+                "/Counted",
+                "/Nested",
+                "/Nested/a",
+                "/Nested/b",
+                "/Call",
+                "/Local",
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn string_kinds_parse_symbols_returns_decoded_values() -> anyhow::Result<()> {
         let source = r#"package p
 
@@ -644,6 +825,11 @@ const (
 )
 
 const Green Mode = 5
+
+var Ports = map[string]int{
+	`web-ui`: 1,
+	`my-api` `other`: 2,
+}
 ";
 
         assert_eq!(
@@ -655,8 +841,16 @@ const Green Mode = 5
                 symbol("/Red", "Red Mode = 4", Some("4")),
                 symbol("/Mode/Green", "const Green Mode = 5", Some("5")),
                 symbol("/Green", "const Green Mode = 5", Some("5")),
+                symbol("/Ports/web-ui", "`web-ui`: 1", Some("1")),
+                symbol("/Ports/other", "`other`: 2", Some("2")),
             ]
         );
+        for (path, name) in [("/Ports", "Ports"), ("/Ports/my-api", "my-api")] {
+            assert_eq!(
+                unresolved(&go(source)?, source, path)?,
+                syntax_error(24, 2, name)
+            );
+        }
         // `Blue` could be a constant of `Mode` too. So no constant of its group is readable under
         // `Mode`, or a comparison of `Mode` would pass without `Blue`.
         assert_eq!(

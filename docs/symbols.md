@@ -384,22 +384,29 @@ type Store interface {
     Get(key string) error
 }
 
+var Limits = map[string]int{"slug": 40}
+
+var Default = &Config{TLS: TLS{Cert: "a.pem"}}
+
 func Helper() {}
 ```
 
-| Path               | Points at                                  |
-|--------------------|--------------------------------------------|
-| `#/ExprStatusBits` | `4`                                        |
-| `#/DNSPortsMax`    | `8`                                        |
-| `#/Mode`           | `type Mode int`, without its constants     |
-| `#/Mode/ModeA`     | `iota`, as does `#/ModeA`                  |
-| `#/Mode/ModeB`     | `ModeB`, its line, as it has no value      |
-| `#/Port`           | `8080`                                     |
-| `#/Server`         | the whole struct, without its methods      |
-| `#/Server/Port`    | ``Port int `json:"port"` ``                |
-| `#/Server/Mutex`   | `*sync.Mutex`                              |
-| `#/Store/Get`      | `Get(key string) error`                    |
-| `#/Helper`         | the whole function                         |
+| Path                 | Points at                              |
+|----------------------|----------------------------------------|
+| `#/ExprStatusBits`   | `4`                                    |
+| `#/DNSPortsMax`      | `8`                                    |
+| `#/Mode`             | `type Mode int`, without its constants |
+| `#/Mode/ModeA`       | `iota`, as does `#/ModeA`              |
+| `#/Mode/ModeB`       | `ModeB`, its line, as it has no value  |
+| `#/Port`             | `8080`                                 |
+| `#/Server`           | the whole struct, without its methods  |
+| `#/Server/Port`      | ``Port int `json:"port"` ``            |
+| `#/Server/Mutex`     | `*sync.Mutex`                          |
+| `#/Store/Get`        | `Get(key string) error`                |
+| `#/Limits`           | the whole map, as written              |
+| `#/Limits/slug`      | `40`                                   |
+| `#/Default/TLS/Cert` | `a.pem`                                |
+| `#/Helper`           | the whole function                     |
 
 - Grouped `const ( ... )` / `var ( ... )` items cover only their own line; standalone declarations include `const`/`var`.
 - **Struct fields:** an embedded field has the name of its type: `*sync.Mutex` is `Mutex`. In `X, Y int`, both names
@@ -417,6 +424,11 @@ func Helper() {}
   `--only-changed`.
 - A syntax error in a `const` group stops the paths of the whole group under the type (`#/Mode/ModeA`), but not
   `#/ModeA`.
+- **Keys of map and struct literals:** symbols at any depth, on top-level variables. A key can be a string
+  (`#/Limits/slug`), a decimal integer (`#/Codes/404`) or a name (`#/Default/TLS`). A name is kept as written, even when
+  it is a constant: `map[Mode]string{Red: "r"}` gives `#/Labels/Red`.
+- **Keys without a path:** `http.StatusOK`, `0x10`, `'a'` and other expressions, so a comparison doesn't check them.
+  Nothing inside a slice, an array or a call has a path either.
 - Positional values: `var x, y = f()` leaves both without a value. Types are stripped (`const X Mode = 3` -> `3`).
 - Strings decode Go escapes (`"\xc3\xa9"` -> `é`); raw strings strip `\r`; runes (`'r'`) stay raw; non-UTF-8 strings
   stop the run.
