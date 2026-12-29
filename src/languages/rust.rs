@@ -1,8 +1,11 @@
-use crate::languages::code_symbols::{self, CodeLanguage, CodeSymbolsParser, Definition};
+use crate::languages::code_symbols::{
+    self, CodeLanguage, CodeSymbolsParser, Definition, NestedWalk, child,
+};
 use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, SLASH_MARKERS, c_style_comments_parser,
     node_text,
 };
+use std::ops::Range;
 use tree_sitter::Node;
 
 /// Returns a [`LanguageParser`] for Rust, with its symbols.
@@ -21,47 +24,9 @@ impl CodeLanguage for Rust {
     /// The top-level items under `root`, the root of a Rust file's syntax tree, in document order.
     /// `source` is the text of the file.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
-        let mut cursor = root.walk();
-        root.named_children(&mut cursor)
-            .filter_map(|item| {
-                let value = match item.kind() {
-                    "const_item" | "static_item" => item.child_by_field_name("value"),
-                    "enum_item" | "struct_item" | "union_item" | "type_item" | "trait_item"
-                    | "function_item" | "macro_definition" => None,
-                    // `mod file;` only says which file holds the module.
-                    "mod_item" if item.child_by_field_name("body").is_some() => None,
-                    _ => return None,
-                };
-                // `const _` runs a check at compile time, and code can't refer to it.
-                let name = item
-                    .child_by_field_name("name")
-                    .filter(|name| node_text(name, source) != "_")?;
-                // The item node also holds the doc comments above it, but only its attributes
-                // belong to it, even with comments between them.
-                let first_attribute =
-                    item.child_by_field_name("attributes")
-                        .and_then(|attributes| {
-                            let mut cursor = attributes.walk();
-                            attributes
-                                .named_children(&mut cursor)
-                                .find(|node| node.kind() == "attribute_item")
-                        });
-                let mut cursor = item.walk();
-                let start = first_attribute
-                    .or_else(|| {
-                        item.children(&mut cursor)
-                            .find(|node| node.kind() != "attributes" && !node.is_extra())
-                    })
-                    .expect("an item has a keyword after its attributes")
-                    .start_byte();
-                Some(Definition::new(
-                    Vec::new(),
-                    name,
-                    start..item.end_byte(),
-                    value,
-                ))
-            })
-            .collect()
+        code_symbols::nested_definitions(root, |body, parents, walk| {
+            push_members(body, parents, walk, source);
+        })
     }
 
     /// Decodes a Rust string literal. Returns `None` for any other node, and for a byte string or a
@@ -80,6 +45,52 @@ impl CodeLanguage for Rust {
             _ => Ok(None),
         }
     }
+}
+
+/// Adds the definitions of the items in `body`, the root of a file, to `walk`. `parents` are the
+/// names of the definitions that `body` belongs to. `source` is the text of the file.
+fn push_members<'tree>(
+    body: Node<'tree>,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+    source: &str,
+) {
+    let mut cursor = body.walk();
+    for member in body.named_children(&mut cursor) {
+        let value = match member.kind() {
+            "const_item" | "static_item" => member.child_by_field_name("value"),
+            "enum_item" | "struct_item" | "union_item" | "type_item" | "trait_item"
+            | "function_item" | "macro_definition" => None,
+            // `mod file;` only says which file holds the module.
+            "mod_item" if member.child_by_field_name("body").is_some() => None,
+            _ => continue,
+        };
+        // `const _` runs a check at compile time, and code can't refer to it.
+        if let Some(name) = member
+            .child_by_field_name("name")
+            .filter(|name| node_text(name, source) != "_")
+        {
+            walk.add_definition(parents, name, member_range(member), value);
+        }
+    }
+}
+
+/// The byte range of `member`, from its first attribute if it has one, to its end.
+fn member_range(member: Node<'_>) -> Range<usize> {
+    // The node also holds the doc comments above the member, but only the attributes belong to
+    // it, even with comments between them.
+    let first_attribute =
+        child(member, "attributes").and_then(|attributes| child(attributes, "attribute_item"));
+    let mut cursor = member.walk();
+    let start = first_attribute
+        .or_else(|| {
+            member
+                .children(&mut cursor)
+                .find(|node| node.kind() != "attributes" && !node.is_extra())
+        })
+        .expect("a member has a keyword or a name after its attributes")
+        .start_byte();
+    start..member.end_byte()
 }
 
 /// The text that `literal`, a string or raw string literal, stands for, with its escapes
