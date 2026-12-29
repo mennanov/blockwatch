@@ -76,6 +76,10 @@ cargo run -- list '<path or glob>' # print the blocks parsed from matching files
 The goal is a test suite that fails when behavior changes. Running every line is not the goal.
 
 - Write a failing test first. Check that it fails for the reason you expect.
+- Grow the existing tests before you add a new one, for a feature and for a bug fix. First look for a test whose fixture
+  or table can hold the new case. For example, a new kind of Rust symbol goes into the test that lists every symbol of
+  one file. If no test fits because of how the tests are split, restructure them. Add a new test only for a rule that
+  no existing test covers. A test per change piles up tests that overlap, and nobody can tell which one owns a rule.
 - Find the inputs whose result your change changes, and test the edges of that group. A change can be right for the
   obvious input and wrong just next to it.
 - Mutation-test each new test: flip each comparison or boundary the change touched, and check that a test fails. Do it
