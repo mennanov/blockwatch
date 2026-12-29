@@ -609,7 +609,8 @@ fn run() {}
   Functions aren't symbols, so `same-as-symbols` compares only fields or variants, and constants. To leave the constants
   out, add `same-as-pattern = '^/\w*[a-z]\w*$'`, which keeps the names that have a lowercase letter. Don't use it on a
   type with a variant such as `V1` or `OK`: it would skip that variant too. Nothing in a trait's `impl`
-  (`impl Named for Config`) is a symbol, nor in an `impl` for a type such as `fmt::Error` or `dyn Named`.
+  (`impl Named for Config`) is a symbol, nor in an `impl` for a type such as `fmt::Error` or `dyn Named`. A syntax
+  error between the items of an `impl` stops the paths of all its constants.
 - **Raw names:** lose their `r#` (`r#type` is `#/Config/type`). A `#[serde(rename = "...")]` doesn't change a path.
 - **Spans:** include attributes (`#[cfg(...)]`), exclude doc comments.
 - **Strings:** decode Rust escapes (`"\u{e9}"` -> `é`) and line-continuation whitespace; raw strings decode; byte/C

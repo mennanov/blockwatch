@@ -128,6 +128,10 @@ fn push_impl_constants<'tree>(
     };
     let parents = [parents, &[type_name]].concat();
     let mut cursor = body.walk();
+    // The parser may have skipped another constant of the type. The error is outside the type's own
+    // text, so the constants carry it, and none of them can be read. An error inside a function
+    // hides no constant.
+    let skipped_item = body.children(&mut cursor).any(|item| item.is_error());
     // Functions are left out. They would mix into a comparison of the type's fields or variants,
     // and a getter with the name of its field would make the path ambiguous.
     for constant in body
@@ -135,7 +139,11 @@ fn push_impl_constants<'tree>(
         .filter(|item| item.kind() == "const_item")
     {
         if let Some(name) = constant.child_by_field_name("name") {
-            let range = member_range(constant, child(constant, "attributes"));
+            let range = if skipped_item {
+                body.byte_range()
+            } else {
+                member_range(constant, child(constant, "attributes"))
+            };
             let value = constant.child_by_field_name("value");
             walk.add_definition(&parents, name, range, value);
         }
@@ -574,6 +582,15 @@ fn helper( {
 }
 const BROKEN: u8 = = 1;
 const AFTER: u8 = 3;
+struct Config;
+impl Config {
+    const MAX: u8 = 4;
+    @@ Skipped
+}
+impl Config {
+    const MIN: u8 = 5;
+    fn new() { let a = = 1; }
+}
 ";
 
         assert_eq!(
@@ -581,7 +598,15 @@ const AFTER: u8 = 3;
             vec![
                 symbol("/PORTS", "const PORTS: u8 = 8;", Some("8")),
                 symbol("/AFTER", "const AFTER: u8 = 3;", Some("3")),
+                symbol("/Config", "struct Config;", None),
+                symbol("/Config/MIN", "const MIN: u8 = 5;", Some("5")),
             ]
+        );
+        // `Skipped` could be a constant of `Config` too. So no constant of its `impl` is readable,
+        // or a comparison of `Config` would pass without `Skipped`.
+        assert_eq!(
+            unresolved(&rust(source)?, source, "/Config/MAX")?,
+            syntax_error(10, 5, "MAX")
         );
         assert_eq!(
             unresolved(&rust(source)?, source, "/helper")?,
