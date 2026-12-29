@@ -435,6 +435,9 @@ func Helper() {}
 - Positional values: `var x, y = f()` leaves both without a value. Types are stripped (`const X Mode = 3` -> `3`).
 - Strings decode Go escapes (`"\xc3\xa9"` -> `é`); raw strings strip `\r`; runes (`'r'`) stay raw; non-UTF-8 strings
   stop the run.
+- **Parser limit (`tree-sitter-go`):** a value in `new`, such as `new(3)` (Go 1.26), is read as a syntax error. So a path
+  to a definition that uses it stops the run, and so does a comparison of the whole file. Use a named block instead. See
+  [#200](https://github.com/mennanov/blockwatch/issues/200).
 - Not symbols: `func init`, `_`, and methods such as `func (s *Server) Start()`. So `same-as-symbols` on a struct
   compares only its fields.
 
