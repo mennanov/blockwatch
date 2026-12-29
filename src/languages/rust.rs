@@ -5,6 +5,7 @@ use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, SLASH_MARKERS, c_style_comments_parser,
     node_text,
 };
+use std::borrow::Cow;
 use std::ops::Range;
 use tree_sitter::Node;
 
@@ -16,13 +17,14 @@ pub(crate) fn parser() -> impl LanguageParser {
     ))
 }
 
-/// Rust, whose top-level items are constants, statics, functions, types, traits, macros and
-/// modules.
+/// Rust, whose files hold constants, statics, functions, types, traits, macros and modules, and
+/// whose types and traits hold their members.
 struct Rust;
 
 impl CodeLanguage for Rust {
-    /// The top-level items under `root`, the root of a Rust file's syntax tree, in document order.
-    /// `source` is the text of the file.
+    /// The items under `root`, the root of a Rust file's syntax tree, with the variants of enums,
+    /// the named fields of structs and unions, and the items of traits, in document order. A type
+    /// comes before its members. `source` is the text of the file.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
         code_symbols::nested_definitions(root, |body, parents, walk| {
             push_members(body, parents, walk, source);
@@ -45,42 +47,63 @@ impl CodeLanguage for Rust {
             _ => Ok(None),
         }
     }
+
+    /// The text of `name` in `source` without the `r#` of a raw identifier, such as `r#type`.
+    fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
+        let text = node_text(name, source);
+        Cow::Borrowed(text.strip_prefix("r#").unwrap_or(text))
+    }
 }
 
-/// Adds the definitions of the items in `body`, the root of a file, to `walk`. `parents` are the
-/// names of the definitions that `body` belongs to. `source` is the text of the file.
+/// Adds the definitions of the members of `body`, the root of a file or the body of a type or a
+/// trait, to `walk`. `parents` are the names of the definitions that `body` belongs to. Adds the
+/// body of each type and trait in `body` to `walk`, with its own parents. `source` is the text of
+/// the file.
 fn push_members<'tree>(
     body: Node<'tree>,
     parents: &[Node<'tree>],
     walk: &mut NestedWalk<'tree>,
     source: &str,
 ) {
+    // The grammar puts the attributes of a field in front of it, not inside it.
+    let mut field_attributes = None;
     let mut cursor = body.walk();
     for member in body.named_children(&mut cursor) {
-        let value = match member.kind() {
-            "const_item" | "static_item" => member.child_by_field_name("value"),
-            "enum_item" | "struct_item" | "union_item" | "type_item" | "trait_item"
-            | "function_item" | "macro_definition" => None,
+        let field = |name| member.child_by_field_name(name);
+        let (value, body) = match member.kind() {
+            "attributes" => {
+                field_attributes = Some(member);
+                continue;
+            }
+            // A variant ends its path, so the paths under an enum are always its variants, even
+            // when some have fields.
+            "const_item" | "static_item" | "enum_variant" => (field("value"), None),
+            "enum_item" | "struct_item" | "union_item" | "trait_item" => (None, field("body")),
+            "type_item"
+            | "function_item"
+            | "function_signature_item"
+            | "field_declaration"
+            | "macro_definition" => (None, None),
             // `mod file;` only says which file holds the module.
-            "mod_item" if member.child_by_field_name("body").is_some() => None,
+            "mod_item" if field("body").is_some() => (None, None),
             _ => continue,
         };
         // `const _` runs a check at compile time, and code can't refer to it.
-        if let Some(name) = member
-            .child_by_field_name("name")
-            .filter(|name| node_text(name, source) != "_")
-        {
-            walk.add_definition(parents, name, member_range(member), value);
+        if let Some(name) = field("name").filter(|name| node_text(name, source) != "_") {
+            let attributes = field_attributes
+                .take()
+                .or_else(|| child(member, "attributes"));
+            let range = member_range(member, attributes);
+            walk.add_definition_with_body(parents, name, range, value, body);
         }
     }
 }
 
-/// The byte range of `member`, from its first attribute if it has one, to its end.
-fn member_range(member: Node<'_>) -> Range<usize> {
-    // The node also holds the doc comments above the member, but only the attributes belong to
-    // it, even with comments between them.
-    let first_attribute =
-        child(member, "attributes").and_then(|attributes| child(attributes, "attribute_item"));
+/// The byte range of `member`, from the first of its `attributes` if it has one, to its end.
+fn member_range(member: Node<'_>, attributes: Option<Node<'_>>) -> Range<usize> {
+    // The doc comments above the member are part of `attributes`, but don't belong to it, even
+    // with attributes between them.
+    let first_attribute = attributes.and_then(|attributes| child(attributes, "attribute_item"));
     let mut cursor = member.walk();
     let start = first_attribute
         .or_else(|| {
@@ -205,15 +228,29 @@ extern crate alloc;
 
 #[derive(Debug)]
 pub enum LogLevel {
-    Error,
+    Error = 1,
+    #[default]
+    Warning,
+    Custom(u8),
+    Remote { port: u16 },
 }
 struct Unit;
 struct Pair<T>(T, T);
+struct Config {
+    #[serde(default)]
+    // Note.
+    pub name: String,
+    r#type: u8,
+}
 union Bits {
     a: u8,
 }
 type Alias<T> = Vec<T>;
-trait Named {}
+trait Named {
+    const LIMIT: u8 = 3;
+    type Item;
+    fn label(&self) -> String;
+}
 fn run() {}
 pub async unsafe fn fetch() {}
 const fn size() -> usize {
@@ -275,14 +312,37 @@ lazy_static! {
                 ),
                 symbol(
                     "/LogLevel",
-                    "#[derive(Debug)]\npub enum LogLevel {\n    Error,\n}",
+                    "#[derive(Debug)]\npub enum LogLevel {\n    Error = 1,\n    #[default]\n    Warning,\n    Custom(u8),\n    Remote { port: u16 },\n}",
                     None
                 ),
+                symbol("/LogLevel/Error", "Error = 1", Some("1")),
+                symbol("/LogLevel/Warning", "#[default]\n    Warning", None),
+                symbol("/LogLevel/Custom", "Custom(u8)", None),
+                symbol("/LogLevel/Remote", "Remote { port: u16 }", None),
                 symbol("/Unit", "struct Unit;", None),
                 symbol("/Pair", "struct Pair<T>(T, T);", None),
+                symbol(
+                    "/Config",
+                    "struct Config {\n    #[serde(default)]\n    // Note.\n    pub name: String,\n    r#type: u8,\n}",
+                    None
+                ),
+                symbol(
+                    "/Config/name",
+                    "#[serde(default)]\n    // Note.\n    pub name: String",
+                    None
+                ),
+                symbol("/Config/type", "r#type: u8", None),
                 symbol("/Bits", "union Bits {\n    a: u8,\n}", None),
+                symbol("/Bits/a", "a: u8", None),
                 symbol("/Alias", "type Alias<T> = Vec<T>;", None),
-                symbol("/Named", "trait Named {}", None),
+                symbol(
+                    "/Named",
+                    "trait Named {\n    const LIMIT: u8 = 3;\n    type Item;\n    fn label(&self) -> String;\n}",
+                    None
+                ),
+                symbol("/Named/LIMIT", "const LIMIT: u8 = 3;", Some("3")),
+                symbol("/Named/Item", "type Item;", None),
+                symbol("/Named/label", "fn label(&self) -> String;", None),
                 symbol("/run", "fn run() {}", None),
                 symbol("/fetch", "pub async unsafe fn fetch() {}", None),
                 symbol("/size", "const fn size() -> usize {\n    1\n}", None),
@@ -307,11 +367,24 @@ lazy_static! {
         let source = r"/// Doc.
 // Note.
 const KEY: u8 = 1;
+struct Config {
+    /// Doc.
+    // Note.
+    size: u8,
+}
 ";
 
         assert_eq!(
             symbols(&rust(source)?, source),
-            [symbol("/KEY", "const KEY: u8 = 1;", Some("1"))]
+            [
+                symbol("/KEY", "const KEY: u8 = 1;", Some("1")),
+                symbol(
+                    "/Config",
+                    "struct Config {\n    /// Doc.\n    // Note.\n    size: u8,\n}",
+                    None
+                ),
+                symbol("/Config/size", "size: u8", None),
+            ]
         );
         Ok(())
     }

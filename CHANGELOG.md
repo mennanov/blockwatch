@@ -12,6 +12,18 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- Members of Rust types are symbols: enum variants (`#/LogLevel/Error`), the named fields of structs and unions
+  (`#/Config/name`), and the items of traits (`#/Named/LIMIT`). So `same-as-symbols="paths"` can compare a Rust enum or
+  struct with a type in another language, without tags. See [Rust](docs/symbols.md#rust).
+
+### Changed
+
+- `same-as-symbols="paths"` on a whole Rust file now lists the members of types, such as `/LogLevel/Error` where it
+  listed `/LogLevel`.
+- A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
+
 ## [0.23.4] - 2026-12-15
 
 ### Fixed

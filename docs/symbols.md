@@ -340,10 +340,9 @@ h1, h2 { margin: 0; }
 ## Code files
 
 Top-level constants, variables, types, functions, and macros are `#/NAME` (`consts.go#/MaxPorts` -> `8`). In Java, C#,
-Kotlin, Swift,
-Protocol Buffers, PHP, Dart, Prisma, Python, TypeScript and JavaScript, the members of a type are symbols too
-(`Config.java#/Config/MAX_PORTS`). In HCL, blocks, attributes, and object keys are symbols
-(`main.tf#/variable/region/default`).
+Kotlin, Swift, Protocol Buffers, PHP, Dart, Prisma, Python, Rust,
+TypeScript and JavaScript, the members of a type are symbols too (`Config.java#/Config/MAX_PORTS`). In HCL, blocks,
+attributes, and object keys are symbols (`main.tf#/variable/region/default`).
 
 - **Values aren't evaluated:** `20 * 1024 * 1024` and `0x10` stay literal; use `same-as-pattern` to extract parts.
   Strings decode escapes; outer parentheses are stripped (`(32)` -> `32`, `(1) + (2)` stays).
@@ -353,7 +352,7 @@ Protocol Buffers, PHP, Dart, Prisma, Python, TypeScript and JavaScript, the memb
 - **Syntax & decode errors:** stop only paths on or near the broken syntax (or undecodable string); other symbols in
   the file still resolve.
 - **Members aren't symbols yet**, except in Java, C#, Kotlin, Swift, Protocol Buffers, HCL, PHP, Dart, Prisma, Python,
-  TypeScript and JavaScript.
+  Rust, TypeScript and JavaScript.
 
 ## Go
 
@@ -531,7 +530,22 @@ const PLATFORM: &str = "windows";
 
 #[derive(Debug)]
 pub enum LogLevel {
-    Error,
+    Error = 1,
+    #[serde(rename = "warn")]
+    Warning,
+    Remote { port: u16 },
+}
+
+pub struct Config {
+    /// The name to show.
+    #[serde(default)]
+    pub name: String,
+    r#type: u8,
+}
+
+trait Named {
+    const LIMIT: u8 = 3;
+    fn label(&self) -> String;
 }
 
 fn run() {}
@@ -543,14 +557,27 @@ fn run() {}
 | `#/NAMES`            | `["a", "b"]`                                  |
 | `#/PLATFORM`         | a violation, as `PLATFORM` is defined twice   |
 | `#/LogLevel`         | the whole enum, `#[derive(Debug)]` included   |
+| `#/LogLevel/Error`   | `1`                                           |
+| `#/LogLevel/Warning` | `#[serde(rename = "warn")]` and `Warning`     |
+| `#/LogLevel/Remote`  | `Remote { port: u16 }`                        |
+| `#/Config/name`      | `#[serde(default)]` and `pub name: String`    |
+| `#/Config/type`      | `r#type: u8`                                  |
+| `#/Named/LIMIT`      | `3`                                           |
+| `#/Named/label`      | `fn label(&self) -> String;`                  |
 | `#/run`              | the whole function                            |
 
 - **Symbols:** `const`, `static`, `fn`, `struct`/`enum`/`type`, `trait`, `macro_rules!`, and inline `mod foo { ... }`
   (items inside `mod` aren't symbols yet; `mod file;` isn't). Types are stripped (`const X: u8 = 3` -> `3`).
+- **Members:** enum variants, the named fields of structs and unions, and the constants, types and functions of traits.
+  A variant's value is its discriminant, if written. So
+  [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on an enum compares its variants, even when
+  some have fields.
+- **Raw names:** lose their `r#` (`r#type` is `#/Config/type`). A `#[serde(rename = "...")]` doesn't change a path.
 - **Spans:** include attributes (`#[cfg(...)]`), exclude doc comments.
 - **Strings:** decode Rust escapes (`"\u{e9}"` -> `é`) and line-continuation whitespace; raw strings decode; byte/C
   strings and chars stay raw.
-- **Not symbols:** `impl`, `use`, `extern`, `const _`, macro-generated items (`lazy_static!`).
+- **Not symbols:** `impl` blocks and their items, tuple fields, the fields of a variant, `use`, `extern`, `const _`,
+  macro-generated items (`lazy_static!`).
 
 ## TypeScript and JavaScript
 
