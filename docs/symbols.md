@@ -427,8 +427,11 @@ func Helper() {}
 - **Keys of map and struct literals:** symbols at any depth, on top-level variables. A key can be a string
   (`#/Limits/slug`), a decimal integer (`#/Codes/404`) or a name (`#/Default/TLS`). A name is kept as written, even when
   it is a constant: `map[Mode]string{Red: "r"}` gives `#/Labels/Red`.
-- **Keys without a path:** `http.StatusOK`, `0x10`, `'a'` and other expressions, so a comparison doesn't check them.
-  Nothing inside a slice, an array or a call has a path either.
+- **Keys without a path:** `http.StatusOK`, `0x10`, `'a'` and other expressions, a key in parentheses, and a string that
+  isn't UTF-8 text. A comparison doesn't check them. Nothing inside a slice, an array, a call or a literal in
+  parentheses has a path either.
+- **Limit:** in `map[string][]string{"a": {0: "x"}}`, the inner slice leaves out its type, so its index gets a path
+  (`/a/0`). Write `[]string{0: "x"}` to avoid it.
 - Positional values: `var x, y = f()` leaves both without a value. Types are stripped (`const X Mode = 3` -> `3`).
 - Strings decode Go escapes (`"\xc3\xa9"` -> `é`); raw strings strip `\r`; runes (`'r'`) stay raw; non-UTF-8 strings
   stop the run.
