@@ -471,7 +471,8 @@ config file, or pass `--ignore`.
 - Symbols in Go, C, C++, Python, Starlark, Rust, TypeScript and JavaScript files. `consts.go#/MaxPorts` points at a
   top-level constant, variable, type or function, and `limits.h#/MAX_PORTS` at a macro. A value is the initializer as
   written, such as `20 * 1024 * 1024`, so `same-as` can compare it with a constant in another file without a
-  `target-pattern`. A syntax error stops the run only for the names near it. See [Code files](docs/symbols.md#code-files),
+  `target-pattern`. A syntax error stops the run only for the names near it. See
+  [Programming languages](docs/symbols.md#programming-languages),
   [Go](docs/symbols.md#go), [C and C++](docs/symbols.md#c-and-c),
   [Python and Starlark](docs/symbols.md#python-and-starlark), [Rust](docs/symbols.md#rust) and
   [TypeScript and JavaScript](docs/symbols.md#typescript-and-javascript).

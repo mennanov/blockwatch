@@ -109,7 +109,8 @@ services:
 ## When a path does not resolve
 
 - **Missing key:** violation with suggestions (`symbol not found; did you mean: /version`).
-- **Syntax error:** stops the run (in [Code files](#code-files), only paths near the error stop it).
+- **Syntax error:** stops the run. In [programming languages](#programming-languages), and in other formats whose
+  section says so, only paths near the error stop it.
 - **Missing file or unsupported language:** stops the run.
 - **Virtual blocks:** stricter — missing or duplicate keys stop the run too.
 
@@ -337,22 +338,27 @@ h1, h2 { margin: 0; }
 - **Not symbols:** blockless at-rules (`@import`), HTML `<style>`, `.scss`, `.sass`, `.less`.
 - **Error recovery:** skipped CSS regions (e.g. IE `*zoom: 1`, stray `}`) stop only paths using words from that region.
 
-## Code files
+## Programming languages
 
-Top-level constants, variables, types, functions, and macros are `#/NAME` (`consts.go#/MaxPorts` -> `8`). In Java, C#,
-Kotlin, Swift, Protocol Buffers, PHP, Dart, Prisma, Python, Rust,
-TypeScript and JavaScript, the members of a type are symbols too (`Config.java#/Config/MAX_PORTS`). In HCL, blocks,
-attributes, and object keys are symbols (`main.tf#/variable/region/default`).
+These rules are the same for every programming language. The section of each language lists its symbols and says where
+it differs.
 
-- **Values aren't evaluated:** `20 * 1024 * 1024` and `0x10` stay literal; use `same-as-pattern` to extract parts.
-  Strings decode escapes; outer parentheses are stripped (`(32)` -> `32`, `(1) + (2)` stays).
-- **Declarations without values** (functions, types) yield their full definition text.
-- **Spans:** include keywords/attributes, exclude leading comments.
-- **Duplicates fail** as ambiguous.
-- **Syntax & decode errors:** stop only paths on or near the broken syntax (or undecodable string); other symbols in
-  the file still resolve.
-- **Members aren't symbols yet**, except in Java, C#, Kotlin, Swift, Protocol Buffers, HCL, PHP, Dart, Prisma, Python,
-  Rust, TypeScript and JavaScript.
+A path follows the names in the code, from the outside in:
+
+| Symbol             | Path                            |
+|--------------------|---------------------------------|
+| A top-level name   | `consts.go#/MaxPorts`           |
+| A member of a type | `Config.java#/Config/MAX_PORTS` |
+
+The members of Go, C and C++ types aren't symbols yet.
+
+- **With a value**, such as a constant, a symbol points at the value as written: `20 * 1024` stays `20 * 1024`. Two
+  things change: a string loses its quotes and escapes, and `(32)` becomes `32`. To compare part of a value, use
+  `same-as-pattern`.
+- **Without a value**, such as a function or a type, it points at the whole definition: keywords and attributes
+  included, comments above it left out.
+- **A name defined twice** fails as ambiguous.
+- **A syntax error** stops only the paths near it. So does a string that can't be decoded.
 
 ## Go
 
@@ -419,6 +425,7 @@ require (
 - `require ( ... )` entries cover only their line; comments (`// indirect`) aren't part of the span. Only `//` comments
   are parsed (not `/* */`).
 - Quoted tokens decode Go string escapes (invalid escapes / non-UTF-8 stop the run). Duplicate `require` entries fail.
+- A syntax error stops only the paths near it. An unclosed `require (` stops every requirement from there on.
 - Parser limit (`tree-sitter-gomod-orchard`): unquoted 1-char tokens like `module m` fail as syntax errors.
 
 ## C and C++
@@ -1243,6 +1250,8 @@ ENTRYPOINT ["/app"]
   escape char (leading spaces before `#` fail to resolve).
 - **Not symbols:** valueless `ARG`, `ONBUILD` instructions, other instructions, comments. Valueless `ENV`/`LABEL` and
   blank lines inside continuations fail to resolve.
+- **Errors:** a syntax error stops only the paths near it. A `FROM` without an image also stops the index of every later
+  stage (`#/1`), but not its name (`#/run`).
 
 ## Prisma
 

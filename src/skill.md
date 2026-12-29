@@ -165,12 +165,12 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
     properties (`theme.css#/:root/--brand`).
   - **Go modules:** `go.mod#/go`, `#/module`, `#/toolchain`, and versions at `#/require/golang.org~1x~1mod`.
   - **Dotenv:** `KEY=VALUE` assignments (`.env#/PORT`); `"..."` decodes escapes, `'...'` and `` `...` `` stay literal.
-  - **Code files:** top-level names (`consts.go#/MaxPorts`), HCL/Python/JS/TS keys, Dockerfile stages (`#/0`). The
-    members of a type are symbols too, under the type's name, in Java, C#, Kotlin, Swift, Protocol Buffers, PHP,
-    Dart, Prisma, Python, Rust, TypeScript and JavaScript. Strings decode escapes; other values stay as written.
+  - **Programming languages:** top-level names (`consts.go#/MaxPorts`), members under their type (`#/Config/MAX_PORTS`),
+    and Python/JS/TS keys. The members of Go, C and C++ types aren't symbols yet. Only strings are decoded.
+  - **HCL / Dockerfile:** block keys (`main.tf#/variable/region/default`) and stages (`#/0`, `#/builder`).
 - **Check paths with the CLI:** a missing key is a violation (exit `1`) that prints `"did you mean: ..."` suggestions,
   and `blockwatch explain FILE:NAME` prints the exact extracted text.
-- **These stop the run (exit `2`):** missing file or syntax error (in code files, only for paths near the error).
+- **These stop the run (exit `2`):** missing file or syntax error (in programming languages, only for paths near it).
 
 ## Config file
 
