@@ -55,6 +55,9 @@ impl CodeLanguage for Go {
     }
 
     /// The text of `name` in `source`, or the decoded text if it is a string key of a map.
+    ///
+    /// # Panics
+    /// Panics if `name` is a string that [`Self::decode_string`] cannot decode.
     fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
         match self.decode_string(name, source) {
             Ok(Some(text)) => Cow::Owned(text),
@@ -682,8 +685,8 @@ var (
 
     #[test]
     fn literal_without_plain_keys_parse_symbols_returns_only_its_variable() -> anyhow::Result<()> {
-        // Only a string, a decimal integer and a name are keys with a path. A slice, an array and
-        // the argument of a call have none.
+        // Only a string, a decimal integer and a name are keys with a path. A slice, an array, the
+        // argument of a call and a literal in parentheses have none.
         let source = r#"package p
 
 var Keys = map[any]string{
@@ -697,12 +700,14 @@ var Keys = map[any]string{
 	f(): "call",
 	[1]int{2}: "array",
 	"\xff": "not text",
+	("a"): "in parentheses",
 }
 var Slice = []Label{0: {Text: "red"}}
 var Array = [2]int{0: 1}
 var Counted = [...]int{1: 1}
 var Nested = map[string][]Label{"a": {{Text: "red"}}, "b": []Label{{Text: "red"}}}
 var Call = f(Label{Text: "red"})
+var Parentheses = (Label{Text: "red"})
 
 func Local() { var x = Label{Text: "red"} }
 "#;
@@ -722,6 +727,7 @@ func Local() { var x = Label{Text: "red"} }
                 "/Nested/a",
                 "/Nested/b",
                 "/Call",
+                "/Parentheses",
                 "/Local",
             ]
         );

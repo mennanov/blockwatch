@@ -128,10 +128,13 @@ fn push_impl_constants<'tree>(
     };
     let parents = [parents, &[type_name]].concat();
     let mut cursor = body.walk();
-    // The parser may have skipped another constant of the type. The error is outside the type's own
-    // text, so the constants carry it, and none of them can be read. An error inside a function
-    // hides no constant.
-    let skipped_item = body.children(&mut cursor).any(|item| item.is_error());
+    // The parser may have skipped a constant of the type. The error is outside the type's own text,
+    // so an unreadable member stands for the constant. Without it, a comparison of the type would
+    // pass. The type's name is only there for the message. An error inside a function hides no
+    // constant.
+    if let Some(error) = body.children(&mut cursor).find(Node::is_error) {
+        walk.add_definition(&parents, type_name, error.byte_range(), None);
+    }
     // Functions are left out. They would mix into a comparison of the type's fields or variants,
     // and a getter with the name of its field would make the path ambiguous.
     for constant in body
@@ -139,11 +142,7 @@ fn push_impl_constants<'tree>(
         .filter(|item| item.kind() == "const_item")
     {
         if let Some(name) = constant.child_by_field_name("name") {
-            let range = if skipped_item {
-                body.byte_range()
-            } else {
-                member_range(constant, child(constant, "attributes"))
-            };
+            let range = member_range(constant, child(constant, "attributes"));
             let value = constant.child_by_field_name("value");
             walk.add_definition(&parents, name, range, value);
         }
@@ -246,7 +245,7 @@ mod symbols_tests {
     use crate::languages::code_symbols::test_utils::{
         decode_error, symbol, symbols, syntax_error, unresolved, value, values,
     };
-    use crate::symbols::{Symbols, SymbolsParser};
+    use crate::symbols::{LeafPathsError, SymbolPath, SymbolRoot, Symbols, SymbolsParser};
 
     /// The symbols of `source`, a Rust file.
     fn rust(source: &str) -> anyhow::Result<Symbols> {
@@ -591,6 +590,14 @@ impl Config {
     const MIN: u8 = 5;
     fn new() { let a = = 1; }
 }
+struct Server;
+impl Server {
+    const PORT = 6;
+}
+struct Client;
+impl Client {
+    fn new() { let a = = 1; }
+}
 ";
 
         assert_eq!(
@@ -599,15 +606,27 @@ impl Config {
                 symbol("/PORTS", "const PORTS: u8 = 8;", Some("8")),
                 symbol("/AFTER", "const AFTER: u8 = 3;", Some("3")),
                 symbol("/Config", "struct Config;", None),
+                symbol("/Config/MAX", "const MAX: u8 = 4;", Some("4")),
                 symbol("/Config/MIN", "const MIN: u8 = 5;", Some("5")),
+                symbol("/Server", "struct Server;", None),
+                symbol("/Client", "struct Client;", None),
             ]
         );
-        // `Skipped` could be a constant of `Config` too. So no constant of its `impl` is readable,
-        // or a comparison of `Config` would pass without `Skipped`.
-        assert_eq!(
-            unresolved(&rust(source)?, source, "/Config/MAX")?,
-            syntax_error(10, 5, "MAX")
-        );
+        // The parser skipped a constant of `Config` and the only one of `Server`. A comparison of
+        // either type would pass without it. The error in `Client` is inside a function.
+        let symbols = rust(source)?;
+        let comparable = |path: &str| -> anyhow::Result<bool> {
+            match symbols.leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse(path)?)) {
+                Ok(_) => Ok(true),
+                Err(LeafPathsError::Unreadable(_)) => Ok(false),
+                Err(error) => anyhow::bail!("{error:?}"),
+            }
+        };
+        assert!(!comparable("/Config")?);
+        assert!(!comparable("/Server")?);
+        assert!(comparable("/Client")?);
+        // A reference to the type itself reads only its own text.
+        assert!(symbols.resolve(&SymbolPath::parse("/Server")?).is_ok());
         assert_eq!(
             unresolved(&rust(source)?, source, "/helper")?,
             syntax_error(2, 11, "helper")
