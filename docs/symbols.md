@@ -350,7 +350,7 @@ A path follows the names in the code, from the outside in:
 | A top-level name   | `consts.go#/MaxPorts`           |
 | A member of a type | `Config.java#/Config/MAX_PORTS` |
 
-The members of C and C++ types aren't symbols yet. In [Go](#go), only the constants of a type are members.
+The members of C and C++ types aren't symbols yet.
 
 - **With a value**, such as a constant, a symbol points at the value as written: `20 * 1024` stays `20 * 1024`. Two
   things change: a string loses its quotes and escapes, and `(32)` becomes `32`. To compare part of a value, use
@@ -375,7 +375,14 @@ const (
 
 var Name, Port = "web", 8080
 
-type Server struct{ port int }
+type Server struct {
+    *sync.Mutex
+    Port int `json:"port"`
+}
+
+type Store interface {
+    Get(key string) error
+}
 
 func Helper() {}
 ```
@@ -388,10 +395,19 @@ func Helper() {}
 | `#/Mode/ModeA`     | `iota`, as does `#/ModeA`                  |
 | `#/Mode/ModeB`     | `ModeB`, its line, as it has no value      |
 | `#/Port`           | `8080`                                     |
-| `#/Server`         | the whole `type Server struct{ port int }` |
+| `#/Server`         | the whole struct, without its methods      |
+| `#/Server/Port`    | ``Port int `json:"port"` ``                |
+| `#/Server/Mutex`   | `*sync.Mutex`                              |
+| `#/Store/Get`      | `Get(key string) error`                    |
 | `#/Helper`         | the whole function                         |
 
 - Grouped `const ( ... )` / `var ( ... )` items cover only their own line; standalone declarations include `const`/`var`.
+- **Struct fields:** an embedded field has the name of its type: `*sync.Mutex` is `Mutex`. In `X, Y int`, both names
+  point at the whole line. A nested `struct{ ... }` is one field, without paths for the fields in it.
+- **Field tags** don't change a path. `same-as-format = 'flat'` matches `SizeBytes` with `size_bytes`. When the names
+  differ more, compare the tags with a [pattern](examples/shared-values.md#types-shared-with-the-frontend).
+- **Interface methods** are symbols, but embedded interfaces and type unions (`~int | string`) aren't. So a comparison
+  of `interface { io.Closer; Get() }` checks `Get`, but not the methods of `io.Closer`.
 - **Constants of a type:** a constant is also a member of its type when the same file defines the type. Its line must
   write the type (`ModeA Mode = iota`) or repeat a line that does (`ModeB`). `Blue = Mode(3)` is only `#/Blue`. So
   [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on `#/Mode` compares the constants. When their
@@ -404,7 +420,8 @@ func Helper() {}
 - Positional values: `var x, y = f()` leaves both without a value. Types are stripped (`const X Mode = 3` -> `3`).
 - Strings decode Go escapes (`"\xc3\xa9"` -> `é`); raw strings strip `\r`; runes (`'r'`) stay raw; non-UTF-8 strings
   stop the run.
-- Not symbols: methods, `func init`, `_`.
+- Not symbols: `func init`, `_`, and methods such as `func (s *Server) Start()`. So `same-as-symbols` on a struct
+  compares only its fields.
 
 ## Go modules
 

@@ -22,13 +22,15 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 - A Go constant with a type from the same file has a second path, under the type: `#/Mode/Red` next to `#/Red`. So
   `same-as-symbols="paths"` can compare a Go enum with one in another language, without tags. See
   [Go](docs/symbols.md#go).
+- The fields of Go structs and the methods of Go interfaces are symbols: `#/Server/Port`, `#/Store/Get`. An embedded
+  field has the name of its type: `*sync.Mutex` is `#/Server/Mutex`.
 
 ### Changed
 
 - `same-as-symbols="paths"` on a whole Rust file now lists the members of types and the items of modules, such as
   `/LogLevel/Error` where it listed `/LogLevel`.
-- `same-as-symbols="paths"` on a whole Go file now lists the typed constants under their type too: `/Mode/Red` next to
-  `/Red`, where it listed `/Mode` and `/Red`.
+- `same-as-symbols="paths"` on a whole Go file now lists the members of types. It lists `/Server/Port` where it listed
+  `/Server`, and `/Mode/Red` next to `/Red` where it listed `/Mode` and `/Red`.
 - A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
 
 ## [0.23.4] - 2026-12-15

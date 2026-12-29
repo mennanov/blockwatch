@@ -19,8 +19,8 @@ pub(super) fn sum_and_work_parser() -> impl LanguageParser {
     LanguageParserImpl::new(comments_parser())
 }
 
-/// Go, whose symbols are the top-level constants, variables, types and functions, and the constants
-/// of each type.
+/// Go, whose symbols are the top-level constants, variables, types and functions, and the members
+/// of each type: its constants, struct fields and interface methods.
 struct Go;
 
 impl CodeLanguage for Go {
@@ -33,13 +33,21 @@ impl CodeLanguage for Go {
         root.named_children(&mut cursor)
             .flat_map(|node| match node.kind() {
                 "const_declaration" => constant_definitions(node, &types, source),
-                "var_declaration" | "type_declaration" => declaration_specs(node)
+                "var_declaration" => declaration_specs(node)
                     .into_iter()
                     .flat_map(|(spec, range)| spec_definitions(spec, &[], &range, source))
                     .collect(),
+                "type_declaration" => declaration_specs(node)
+                    .into_iter()
+                    .flat_map(|(spec, range)| {
+                        let mut definitions = spec_definitions(spec, &[], &range, source);
+                        definitions.extend(member_definitions(spec, source));
+                        definitions
+                    })
+                    .collect(),
                 "function_declaration" => function_definition(node, source).into_iter().collect(),
-                // A method belongs to its type, so it gets a path under the type, not one of its
-                // own.
+                // Methods are left out. They would mix into a comparison of the type's fields, and
+                // the ones in other files would be missing.
                 _ => Vec::new(),
             })
             .collect()
@@ -104,6 +112,54 @@ fn constant_definitions<'tree>(
     definitions
 }
 
+/// The definitions of the fields or methods in the body of `spec`, one type of a `type`
+/// declaration. Empty unless the type is a struct or an interface.
+fn member_definitions<'tree>(spec: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
+    let field = |name| spec.child_by_field_name(name);
+    let (Some(type_name), Some(definition)) = (field("name"), field("type")) else {
+        return Vec::new();
+    };
+    let body = match definition.kind() {
+        "struct_type" => code_symbols::child(definition, "field_declaration_list"),
+        "interface_type" => Some(definition),
+        _ => None,
+    };
+    let Some(body) = body else {
+        return Vec::new();
+    };
+    let mut cursor = body.walk();
+    // A comment, an embedded interface or a type union has no name, so it gives nothing.
+    body.named_children(&mut cursor)
+        .flat_map(|member| match embedded_name(member) {
+            Some(name) => vec![Definition::new(
+                vec![type_name],
+                name,
+                member.byte_range(),
+                None,
+            )],
+            None => spec_definitions(member, &[type_name], &member.byte_range(), source),
+        })
+        .collect()
+}
+
+/// The name of `member` if it is an embedded field, which is the name of its type, such as `Mutex`
+/// for `*sync.Mutex`. Returns `None` for a member that writes its own name.
+fn embedded_name(member: Node<'_>) -> Option<Node<'_>> {
+    if member.child_by_field_name("name").is_some() {
+        return None;
+    }
+    let mut name = member.child_by_field_name("type")?;
+    if name.kind() == "generic_type" {
+        name = name.child_by_field_name("type")?;
+    }
+    // Not `else if`, as a type can need both steps: `pkg.Box[int]` is a generic type that holds the
+    // qualified type `pkg.Box`.
+    if name.kind() == "qualified_type" {
+        name = name.child_by_field_name("name")?;
+    }
+    Some(name)
+}
+
 /// The lines of `declaration`, a `const`, `var` or `type` declaration, that declare names, each
 /// with the byte range of its definitions.
 fn declaration_specs(declaration: Node<'_>) -> Vec<(Node<'_>, Range<usize>)> {
@@ -140,8 +196,8 @@ fn declaration_specs(declaration: Node<'_>) -> Vec<(Node<'_>, Range<usize>)> {
         .collect()
 }
 
-/// The definitions of `spec`, one for each name it declares, each at `range` inside the
-/// definitions whose names are `parents`.
+/// The definitions of `spec`, a line that declares names, with one for each name. Each is at
+/// `range`, inside the definitions whose names are `parents`.
 fn spec_definitions<'tree>(
     spec: Node<'tree>,
     parents: &[Node<'tree>],
@@ -318,7 +374,7 @@ fn comments_parser() -> impl CommentsParser {
 mod symbols_tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::{
-        decode_error, symbol, symbols, syntax_error, unresolved, value, values,
+        decode_error, symbol, symbols, syntax_error, text_of, unresolved, value, values,
     };
     use crate::symbols::{Symbols, SymbolsParser};
 
@@ -363,11 +419,27 @@ var (
 	V1 = (20 * 1024)
 )
 var _ = 1
-type Server struct{ a int }
+type Server struct {
+	*sync.Mutex
+	Base `json:",inline"`
+	*pkg.Box[int]
+	Name string `json:"name"` // The name to show.
+	X, Y int
+	TLS  struct{ Cert string }
+	_    int
+}
+type Store interface {
+	io.Closer
+	Get(key string) error
+	~int | string
+}
 type Alias = Server
+type Point = struct{ Left int }
 type List[T any] []T
+type Pair[T any] struct{ First T }
 type (
 	T1 int
+	T2 struct{ a int }
 )
 func Helper() {}
 func (s *Server) Start() {}
@@ -403,10 +475,25 @@ func _() {}
                 symbol("/R", "var R = 'r'", Some("'r'")),
                 symbol("/Z", "var Z int", None),
                 symbol("/V1", "V1 = (20 * 1024)", Some("20 * 1024")),
-                symbol("/Server", "type Server struct{ a int }", None),
+                symbol("/Server", text_of(source, "type Server", "\n}")?, None),
+                symbol("/Server/Mutex", "*sync.Mutex", None),
+                symbol("/Server/Base", r#"Base `json:",inline"`"#, None),
+                symbol("/Server/Box", "*pkg.Box[int]", None),
+                symbol("/Server/Name", r#"Name string `json:"name"`"#, None),
+                symbol("/Server/X", "X, Y int", None),
+                symbol("/Server/Y", "X, Y int", None),
+                symbol("/Server/TLS", "TLS  struct{ Cert string }", None),
+                symbol("/Store", text_of(source, "type Store", "\n}")?, None),
+                symbol("/Store/Get", "Get(key string) error", None),
                 symbol("/Alias", "type Alias = Server", None),
+                symbol("/Point", "type Point = struct{ Left int }", None),
+                symbol("/Point/Left", "Left int", None),
                 symbol("/List", "type List[T any] []T", None),
+                symbol("/Pair", "type Pair[T any] struct{ First T }", None),
+                symbol("/Pair/First", "First T", None),
                 symbol("/T1", "T1 int", None),
+                symbol("/T2", "T2 struct{ a int }", None),
+                symbol("/T2/a", "a int", None),
                 symbol("/Helper", "func Helper() {}", None),
             ]
         );
