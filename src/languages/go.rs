@@ -113,10 +113,13 @@ fn constant_definitions<'tree>(
 }
 
 /// The definitions of the fields or methods in the body of `spec`, one type of a `type`
-/// declaration. Empty unless the type is a struct or an interface.
+/// declaration. Empty unless the type is a struct or an interface with a name other than `_`.
 fn member_definitions<'tree>(spec: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
-    let field = |name| spec.child_by_field_name(name);
-    let (Some(type_name), Some(definition)) = (field("name"), field("type")) else {
+    // Code can't refer to a type called `_`, nor to its members.
+    let type_name = spec
+        .child_by_field_name("name")
+        .filter(|name| node_text(name, source) != "_");
+    let (Some(type_name), Some(definition)) = (type_name, spec.child_by_field_name("type")) else {
         return Vec::new();
     };
     let body = match definition.kind() {
@@ -437,6 +440,7 @@ type Alias = Server
 type Point = struct{ Left int }
 type List[T any] []T
 type Pair[T any] struct{ First T }
+type _ struct{ Hidden int }
 type (
 	T1 int
 	T2 struct{ a int }
