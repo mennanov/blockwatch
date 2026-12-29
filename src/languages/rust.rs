@@ -23,8 +23,8 @@ struct Rust;
 
 impl CodeLanguage for Rust {
     /// The items under `root`, the root of a Rust file's syntax tree, with the variants of enums,
-    /// the named fields of structs and unions, and the items of traits, in document order. A type
-    /// comes before its members. `source` is the text of the file.
+    /// the named fields of structs and unions, the items of traits, and the constants that a type
+    /// has in its own `impl` blocks, in document order. `source` is the text of the file.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
         code_symbols::nested_definitions(root, |body, parents, walk| {
             push_members(body, parents, walk, source);
@@ -75,6 +75,10 @@ fn push_members<'tree>(
                 field_attributes = Some(member);
                 continue;
             }
+            "impl_item" => {
+                push_impl_constants(member, parents, walk);
+                continue;
+            }
             // A variant ends its path, so the paths under an enum are always its variants, even
             // when some have fields.
             "const_item" | "static_item" | "enum_variant" => (field("value"), None),
@@ -95,6 +99,44 @@ fn push_members<'tree>(
                 .or_else(|| child(member, "attributes"));
             let range = member_range(member, attributes);
             walk.add_definition_with_body(parents, name, range, value, body);
+        }
+    }
+}
+
+/// Adds the constants of `block`, an `impl` block, to `walk` as members of the type it is for.
+/// `parents` are the names of the definitions that `block` belongs to. Adds nothing for the `impl`
+/// of a trait, or for a type that is not a plain name, such as `fmt::Error` or `dyn Named`.
+fn push_impl_constants<'tree>(
+    block: Node<'tree>,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    // Two traits can have items with the same name, so their paths would be ambiguous.
+    if block.child_by_field_name("trait").is_some() {
+        return;
+    }
+    let type_name = block
+        .child_by_field_name("type")
+        .and_then(|implemented| match implemented.kind() {
+            "generic_type" => implemented.child_by_field_name("type"),
+            _ => Some(implemented),
+        })
+        .filter(|name| name.kind() == "type_identifier");
+    let (Some(type_name), Some(body)) = (type_name, block.child_by_field_name("body")) else {
+        return;
+    };
+    let parents = [parents, &[type_name]].concat();
+    let mut cursor = body.walk();
+    // Functions are left out. They would mix into a comparison of the type's fields or variants,
+    // and a getter with the name of its field would make the path ambiguous.
+    for constant in body
+        .named_children(&mut cursor)
+        .filter(|item| item.kind() == "const_item")
+    {
+        if let Some(name) = constant.child_by_field_name("name") {
+            let range = member_range(constant, child(constant, "attributes"));
+            let value = constant.child_by_field_name("value");
+            walk.add_definition(&parents, name, range, value);
         }
     }
 }
@@ -267,9 +309,25 @@ mod tests {
 }
 mod file;
 impl Unit {
+    /// Doc.
+    #[deprecated]
+    pub const LIMIT: u8 = 1;
     fn new() {}
 }
-impl Named for Unit {}
+impl<T> Elsewhere<T> {
+    const SIZE: usize = 2;
+}
+impl Named for Unit {
+    const LIMIT: u8 = 4;
+    type Item = u8;
+    fn label(&self) -> String {}
+}
+impl fmt::Error {
+    const CODE: u8 = 5;
+}
+impl dyn Named {
+    const KIND: u8 = 6;
+}
 extern "C" {
     fn external();
     static EXTERNAL: u8;
@@ -356,6 +414,12 @@ lazy_static! {
                     "#[cfg(test)]\nmod tests {\n    const INNER: u8 = 1;\n}",
                     None
                 ),
+                symbol(
+                    "/Unit/LIMIT",
+                    "#[deprecated]\n    pub const LIMIT: u8 = 1;",
+                    Some("1")
+                ),
+                symbol("/Elsewhere/SIZE", "const SIZE: usize = 2;", Some("2")),
             ]
         );
         // </block>

@@ -550,6 +550,11 @@ pub struct Config {
     r#type: u8,
 }
 
+impl Config {
+    pub const MAX_PORTS: u8 = 8;
+    pub fn new() -> Self { todo!() }
+}
+
 trait Named {
     const LIMIT: u8 = 3;
     fn label(&self) -> String;
@@ -569,6 +574,7 @@ fn run() {}
 | `#/LogLevel/Remote`  | `Remote { port: u16 }`                        |
 | `#/Config/name`      | `#[serde(default)]` and `pub name: String`    |
 | `#/Config/type`      | `r#type: u8`                                  |
+| `#/Config/MAX_PORTS` | `8`                                           |
 | `#/Named/LIMIT`      | `3`                                           |
 | `#/Named/label`      | `fn label(&self) -> String;`                  |
 | `#/run`              | the whole function                            |
@@ -579,12 +585,15 @@ fn run() {}
   A variant's value is its discriminant, if written. So
   [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on an enum compares its variants, even when
   some have fields.
+- **`impl` blocks:** the constants in a type's own `impl` are members of the type, even when another file defines it.
+  Functions aren't symbols, so `same-as-symbols` compares only fields or variants, and constants. Nothing in a trait's
+  `impl` (`impl Named for Config`) is a symbol, nor in an `impl` for a type such as `fmt::Error` or `dyn Named`.
 - **Raw names:** lose their `r#` (`r#type` is `#/Config/type`). A `#[serde(rename = "...")]` doesn't change a path.
 - **Spans:** include attributes (`#[cfg(...)]`), exclude doc comments.
 - **Strings:** decode Rust escapes (`"\u{e9}"` -> `é`) and line-continuation whitespace; raw strings decode; byte/C
   strings and chars stay raw.
-- **Not symbols:** `impl` blocks and their items, tuple fields, the fields of a variant, `use`, `extern`, `const _`,
-  macro-generated items (`lazy_static!`).
+- **Not symbols:** tuple fields, the fields of a variant, `use`, `extern`, `const _`, macro-generated items
+  (`lazy_static!`).
 
 ## TypeScript and JavaScript
 

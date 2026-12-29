@@ -15,8 +15,9 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 ### Added
 
 - Members of Rust types are symbols: enum variants (`#/LogLevel/Error`), the named fields of structs and unions
-  (`#/Config/name`), and the items of traits (`#/Named/LIMIT`). So `same-as-symbols="paths"` can compare a Rust enum or
-  struct with a type in another language, without tags. See [Rust](docs/symbols.md#rust).
+  (`#/Config/name`), the constants in a type's own `impl` (`#/Config/MAX_PORTS`), and the items of traits
+  (`#/Named/LIMIT`). So `same-as-symbols="paths"` can compare a Rust enum or struct with a type in another language,
+  without tags. See [Rust](docs/symbols.md#rust).
 
 ### Changed
 
