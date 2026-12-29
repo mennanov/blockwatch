@@ -18,11 +18,12 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
   (`#/Config/name`), the constants in a type's own `impl` (`#/Config/MAX_PORTS`), and the items of traits
   (`#/Named/LIMIT`). So `same-as-symbols="paths"` can compare a Rust enum or struct with a type in another language,
   without tags. See [Rust](docs/symbols.md#rust).
+- Items in an inline Rust module are symbols, in test modules too: `#/limits/MAX`.
 
 ### Changed
 
-- `same-as-symbols="paths"` on a whole Rust file now lists the members of types, such as `/LogLevel/Error` where it
-  listed `/LogLevel`.
+- `same-as-symbols="paths"` on a whole Rust file now lists the members of types and the items of modules, such as
+  `/LogLevel/Error` where it listed `/LogLevel`.
 - A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
 
 ## [0.23.4] - 2026-12-15

@@ -560,6 +560,10 @@ trait Named {
     fn label(&self) -> String;
 }
 
+mod limits {
+    pub const MAX: u8 = 5;
+}
+
 fn run() {}
 ```
 
@@ -577,16 +581,20 @@ fn run() {}
 | `#/Config/MAX_PORTS` | `8`                                           |
 | `#/Named/LIMIT`      | `3`                                           |
 | `#/Named/label`      | `fn label(&self) -> String;`                  |
+| `#/limits/MAX`       | `5`                                           |
 | `#/run`              | the whole function                            |
 
-- **Symbols:** `const`, `static`, `fn`, `struct`/`enum`/`type`, `trait`, `macro_rules!`, and inline `mod foo { ... }`
-  (items inside `mod` aren't symbols yet; `mod file;` isn't). Types are stripped (`const X: u8 = 3` -> `3`).
+- **Symbols:** `const`, `static`, `fn`, `struct`/`enum`/`type`, `trait`, `macro_rules!`, and inline `mod foo { ... }`.
+  Types are stripped (`const X: u8 = 3` -> `3`).
+- **Modules:** the items of an inline module sit under it, in test modules too (`#/tests/PORT`). `mod file;` isn't a
+  symbol, as its items are in another file.
 - **Members:** enum variants, the named fields of structs and unions, and the constants, types and functions of traits.
   A variant's value is its discriminant, if written. So
   [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on an enum compares its variants, even when
   some have fields.
 - **`impl` blocks:** the constants in a type's own `impl` are members of the type, even when another file defines it.
-  Functions aren't symbols, so `same-as-symbols` compares only fields or variants, and constants. Nothing in a trait's
+  Functions aren't symbols, so `same-as-symbols` compares only fields or variants, and constants. To leave the constants
+  out, add `same-as-pattern = '^/[A-Z][a-z]\w*$'` for variants, or `'^/[a-z]\w*$'` for fields. Nothing in a trait's
   `impl` (`impl Named for Config`) is a symbol, nor in an `impl` for a type such as `fmt::Error` or `dyn Named`.
 - **Raw names:** lose their `r#` (`r#type` is `#/Config/type`). A `#[serde(rename = "...")]` doesn't change a path.
 - **Spans:** include attributes (`#[cfg(...)]`), exclude doc comments.

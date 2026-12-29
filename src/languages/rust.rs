@@ -17,14 +17,15 @@ pub(crate) fn parser() -> impl LanguageParser {
     ))
 }
 
-/// Rust, whose files hold constants, statics, functions, types, traits, macros and modules, and
-/// whose types and traits hold their members.
+/// Rust, whose files and modules hold constants, statics, functions, types, traits, macros and
+/// modules, and whose types and traits hold their members.
 struct Rust;
 
 impl CodeLanguage for Rust {
     /// The items under `root`, the root of a Rust file's syntax tree, with the variants of enums,
     /// the named fields of structs and unions, the items of traits, and the constants that a type
-    /// has in its own `impl` blocks, in document order. `source` is the text of the file.
+    /// has in its own `impl` blocks, in document order. The items of an inline module are members
+    /// of the module. `source` is the text of the file.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
         code_symbols::nested_definitions(root, |body, parents, walk| {
             push_members(body, parents, walk, source);
@@ -55,10 +56,10 @@ impl CodeLanguage for Rust {
     }
 }
 
-/// Adds the definitions of the members of `body`, the root of a file or the body of a type or a
-/// trait, to `walk`. `parents` are the names of the definitions that `body` belongs to. Adds the
-/// body of each type and trait in `body` to `walk`, with its own parents. `source` is the text of
-/// the file.
+/// Adds the definitions of the members of `body`, the root of a file or the body of a type, a
+/// trait or a module, to `walk`. `parents` are the names of the definitions that `body` belongs
+/// to. Adds the body of each type, trait and module in `body` to `walk`, with its own parents.
+/// `source` is the text of the file.
 fn push_members<'tree>(
     body: Node<'tree>,
     parents: &[Node<'tree>],
@@ -89,7 +90,7 @@ fn push_members<'tree>(
             | "field_declaration"
             | "macro_definition" => (None, None),
             // `mod file;` only says which file holds the module.
-            "mod_item" if field("body").is_some() => (None, None),
+            "mod_item" if field("body").is_some() => (None, field("body")),
             _ => continue,
         };
         // `const _` runs a check at compile time, and code can't refer to it.
@@ -306,6 +307,11 @@ macro_rules! square {
 #[cfg(test)]
 mod tests {
     const INNER: u8 = 1;
+    mod nested {
+        impl Config {
+            const DEPTH: u8 = 3;
+        }
+    }
 }
 mod file;
 impl Unit {
@@ -411,8 +417,19 @@ lazy_static! {
                 ),
                 symbol(
                     "/tests",
-                    "#[cfg(test)]\nmod tests {\n    const INNER: u8 = 1;\n}",
+                    "#[cfg(test)]\nmod tests {\n    const INNER: u8 = 1;\n    mod nested {\n        impl Config {\n            const DEPTH: u8 = 3;\n        }\n    }\n}",
                     None
+                ),
+                symbol("/tests/INNER", "const INNER: u8 = 1;", Some("1")),
+                symbol(
+                    "/tests/nested",
+                    "mod nested {\n        impl Config {\n            const DEPTH: u8 = 3;\n        }\n    }",
+                    None
+                ),
+                symbol(
+                    "/tests/nested/Config/DEPTH",
+                    "const DEPTH: u8 = 3;",
+                    Some("3")
                 ),
                 symbol(
                     "/Unit/LIMIT",
