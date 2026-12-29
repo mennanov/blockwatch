@@ -396,7 +396,11 @@ func Helper() {}
   write the type (`ModeA Mode = iota`) or repeat a line that does (`ModeB`). `Blue = Mode(3)` is only `#/Blue`. So
   [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on `#/Mode` compares the constants. When their
   names repeat the type, `same-as-pattern = '^/(?:Mode)?(?P<value>\w+)$'` matches `ModeRed` with `Red`.
-- `#/Mode` doesn't cover the constants, so `affects` on it doesn't notice when one changes.
+- `#/Mode` doesn't cover the constants, so a change to one doesn't count as a change to `#/Mode`: `affects` on it
+  doesn't fire, and `--only-changed` skips a block with that target. To compare the constants, run without
+  `--only-changed`.
+- A syntax error in a `const` group stops the paths of the whole group under the type (`#/Mode/ModeA`), but not
+  `#/ModeA`.
 - Positional values: `var x, y = f()` leaves both without a value. Types are stripped (`const X Mode = 3` -> `3`).
 - Strings decode Go escapes (`"\xc3\xa9"` -> `é`); raw strings strip `\r`; runes (`'r'`) stay raw; non-UTF-8 strings
   stop the run.

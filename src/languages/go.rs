@@ -91,7 +91,14 @@ fn constant_definitions<'tree>(
         }
         definitions.extend(spec_definitions(spec, &[], &range, source));
         if let Some(name) = constant_type {
-            definitions.extend(spec_definitions(spec, &[name], &range, source));
+            // The parser may have skipped another constant of the type. The error is outside the
+            // type's own text, so the members carry it, and none of them can be read.
+            let member_range = if declaration.has_error() {
+                declaration.byte_range()
+            } else {
+                range
+            };
+            definitions.extend(spec_definitions(spec, &[name], &member_range, source));
         }
     }
     definitions
@@ -537,6 +544,15 @@ const (
 	X =
 	B = 2
 )
+
+type Mode int
+
+const (
+	Red Mode = 4
+	Blue @@
+)
+
+const Green Mode = 5
 ";
 
         assert_eq!(
@@ -544,7 +560,17 @@ const (
             vec![
                 symbol("/A", "const A = 1", Some("1")),
                 symbol("/C", "C = 3", Some("3")),
+                symbol("/Mode", "type Mode int", None),
+                symbol("/Red", "Red Mode = 4", Some("4")),
+                symbol("/Mode/Green", "const Green Mode = 5", Some("5")),
+                symbol("/Green", "const Green Mode = 5", Some("5")),
             ]
+        );
+        // `Blue` could be a constant of `Mode` too. So no constant of its group is readable under
+        // `Mode`, or a comparison of `Mode` would pass without `Blue`.
+        assert_eq!(
+            unresolved(&go(source)?, source, "/Mode/Red")?,
+            syntax_error(17, 2, "Red")
         );
         assert_eq!(
             unresolved(&go(source)?, source, "/F")?,
