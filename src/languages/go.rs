@@ -2,6 +2,7 @@ use crate::languages;
 use crate::languages::code_symbols::{self, CodeLanguage, CodeSymbolsParser, Definition};
 use crate::languages::{CommentsParser, LanguageParser, LanguageParserImpl, node_text};
 use anyhow::{anyhow, bail};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::str::Chars;
 use tree_sitter::Node;
@@ -18,19 +19,24 @@ pub(super) fn sum_and_work_parser() -> impl LanguageParser {
     LanguageParserImpl::new(comments_parser())
 }
 
-/// Go, whose top-level names are constants, variables, types and functions.
+/// Go, whose symbols are the top-level constants, variables, types and functions, and the constants
+/// of each type.
 struct Go;
 
 impl CodeLanguage for Go {
     /// The top-level definitions under `root`, the root of a Go file's syntax tree, in document
-    /// order. `source` is the text of the file.
+    /// order. A constant whose type is defined in the file comes twice: at the top level, and then
+    /// as a member of its type. `source` is the text of the file.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
+        let types = type_names(root, source);
         let mut cursor = root.walk();
         root.named_children(&mut cursor)
             .flat_map(|node| match node.kind() {
-                "const_declaration" | "var_declaration" | "type_declaration" => {
-                    declaration_definitions(node, source)
-                }
+                "const_declaration" => constant_definitions(node, &types, source),
+                "var_declaration" | "type_declaration" => declaration_specs(node)
+                    .into_iter()
+                    .flat_map(|(spec, range)| spec_definitions(spec, &[], &range, source))
+                    .collect(),
                 "function_declaration" => function_definition(node, source).into_iter().collect(),
                 // A method belongs to its type, so it gets a path under the type, not one of its
                 // own.
@@ -55,12 +61,45 @@ impl CodeLanguage for Go {
     }
 }
 
-/// The definitions of `declaration`, a `const`, `var` or `type` declaration, with one for each
-/// name it declares.
-fn declaration_definitions<'tree>(
+/// The names of the types that the file under `root` defines at the top level.
+fn type_names<'s>(root: Node<'_>, source: &'s str) -> HashSet<&'s str> {
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .filter(|node| node.kind() == "type_declaration")
+        .flat_map(declaration_specs)
+        .filter_map(|(spec, _)| spec.child_by_field_name("name"))
+        .map(|name| node_text(&name, source))
+        .collect()
+}
+
+/// The definitions of `declaration`, a `const` declaration, with one for each name it declares. A
+/// constant whose type is one of `types` has a second one, as a member of that type.
+fn constant_definitions<'tree>(
     declaration: Node<'tree>,
+    types: &HashSet<&str>,
     source: &str,
 ) -> Vec<Definition<'tree>> {
+    let mut definitions = Vec::new();
+    let mut constant_type = None;
+    for (spec, range) in declaration_specs(declaration) {
+        // A line without a value, such as those after `A Mode = iota`, repeats the type and the
+        // value of the line above it.
+        if spec.child_by_field_name("value").is_some() {
+            constant_type = spec
+                .child_by_field_name("type")
+                .filter(|name| types.contains(node_text(name, source)));
+        }
+        definitions.extend(spec_definitions(spec, &[], &range, source));
+        if let Some(name) = constant_type {
+            definitions.extend(spec_definitions(spec, &[name], &range, source));
+        }
+    }
+    definitions
+}
+
+/// The lines of `declaration`, a `const`, `var` or `type` declaration, that declare names, each
+/// with the byte range of its definitions.
+fn declaration_specs(declaration: Node<'_>) -> Vec<(Node<'_>, Range<usize>)> {
     let mut cursor = declaration.walk();
     let children: Vec<Node> = declaration.children(&mut cursor).collect();
     // A `var` group keeps its lines in a node of their own.
@@ -83,21 +122,23 @@ fn declaration_definitions<'tree>(
                 "const_spec" | "var_spec" | "type_spec" | "type_alias"
             )
         })
-        .flat_map(|spec| {
+        .map(|spec| {
             let range = if grouped {
                 spec.byte_range()
             } else {
                 declaration.byte_range()
             };
-            spec_definitions(spec, range, source)
+            (spec, range)
         })
         .collect()
 }
 
-/// The definitions of `spec`, one for each name it declares, each at `range`.
+/// The definitions of `spec`, one for each name it declares, each at `range` inside the
+/// definitions whose names are `parents`.
 fn spec_definitions<'tree>(
     spec: Node<'tree>,
-    range: Range<usize>,
+    parents: &[Node<'tree>],
+    range: &Range<usize>,
     source: &str,
 ) -> Vec<Definition<'tree>> {
     let mut cursor = spec.walk();
@@ -125,7 +166,7 @@ fn spec_definitions<'tree>(
         .filter(|(_, name)| node_text(name, source) != "_")
         .map(|(index, name)| {
             Definition::new(
-                Vec::new(),
+                parents.to_vec(),
                 *name,
                 range.clone(),
                 paired.then(|| values[index]),
@@ -292,10 +333,18 @@ const ExprStatusBits = 4
 const (
 	DNSPortsMax = 8
 	A, B = 1, "x"
-	C, D = 1, /* note */ 2
+	C, D Mode = 1, /* note */ 2
 	Mode0 Mode = iota
 	Mode1
 )
+
+const (
+	_ Level = iota
+	Low
+)
+
+type Mode int
+type Level = int
 
 const X Mode = 3
 var x, y = f()
@@ -327,10 +376,19 @@ func _() {}
                 symbol("/DNSPortsMax", "DNSPortsMax = 8", Some("8")),
                 symbol("/A", r#"A, B = 1, "x""#, Some("1")),
                 symbol("/B", r#"A, B = 1, "x""#, Some("x")),
-                symbol("/C", "C, D = 1, /* note */ 2", Some("1")),
-                symbol("/D", "C, D = 1, /* note */ 2", Some("2")),
+                symbol("/C", "C, D Mode = 1, /* note */ 2", Some("1")),
+                symbol("/D", "C, D Mode = 1, /* note */ 2", Some("2")),
+                symbol("/Mode/C", "C, D Mode = 1, /* note */ 2", Some("1")),
+                symbol("/Mode/D", "C, D Mode = 1, /* note */ 2", Some("2")),
                 symbol("/Mode0", "Mode0 Mode = iota", Some("iota")),
+                symbol("/Mode/Mode0", "Mode0 Mode = iota", Some("iota")),
                 symbol("/Mode1", "Mode1", None),
+                symbol("/Mode/Mode1", "Mode1", None),
+                symbol("/Low", "Low", None),
+                symbol("/Level/Low", "Low", None),
+                symbol("/Mode", "type Mode int", None),
+                symbol("/Level", "type Level = int", None),
+                symbol("/Mode/X", "const X Mode = 3", Some("3")),
                 symbol("/X", "const X Mode = 3", Some("3")),
                 symbol("/x", "var x, y = f()", None),
                 symbol("/y", "var x, y = f()", None),
@@ -346,6 +404,48 @@ func _() {}
             ]
         );
         // </block>
+        Ok(())
+    }
+
+    #[test]
+    fn constant_without_a_written_type_of_the_file_parse_symbols_returns_only_its_top_level_path()
+    -> anyhow::Result<()> {
+        // A constant is a member of a type only when its line, or the line it repeats, writes the
+        // name of a type that the file defines.
+        let source = r#"package p
+
+type Mode string
+
+const (
+	Red   Mode = "red"
+	Blue       = Mode("blue")
+	Repeated
+	Size  int       = 1
+	Other pkg.Mode  = "other"
+	Kind  OtherFile = "kind"
+)
+
+var Current Mode = "current"
+"#;
+
+        let paths: Vec<String> = symbols(&go(source)?, source)
+            .into_iter()
+            .map(|(path, _, _)| path)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/Mode",
+                "/Mode/Red",
+                "/Red",
+                "/Blue",
+                "/Repeated",
+                "/Size",
+                "/Other",
+                "/Kind",
+                "/Current",
+            ]
+        );
         Ok(())
     }
 

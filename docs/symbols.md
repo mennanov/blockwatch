@@ -350,7 +350,7 @@ A path follows the names in the code, from the outside in:
 | A top-level name   | `consts.go#/MaxPorts`           |
 | A member of a type | `Config.java#/Config/MAX_PORTS` |
 
-The members of Go, C and C++ types aren't symbols yet.
+The members of C and C++ types aren't symbols yet. In [Go](#go), only the constants of a type are members.
 
 - **With a value**, such as a constant, a symbol points at the value as written: `20 * 1024` stays `20 * 1024`. Two
   things change: a string loses its quotes and escapes, and `(32)` becomes `32`. To compare part of a value, use
@@ -364,6 +364,8 @@ The members of Go, C and C++ types aren't symbols yet.
 
 ```go
 const ExprStatusBits = 4
+
+type Mode int
 
 const (
     DNSPortsMax = 8
@@ -382,12 +384,19 @@ func Helper() {}
 |--------------------|--------------------------------------------|
 | `#/ExprStatusBits` | `4`                                        |
 | `#/DNSPortsMax`    | `8`                                        |
-| `#/ModeB`          | `ModeB`, its line, as it has no value      |
+| `#/Mode`           | `type Mode int`, without its constants     |
+| `#/Mode/ModeA`     | `iota`, as does `#/ModeA`                  |
+| `#/Mode/ModeB`     | `ModeB`, its line, as it has no value      |
 | `#/Port`           | `8080`                                     |
 | `#/Server`         | the whole `type Server struct{ port int }` |
 | `#/Helper`         | the whole function                         |
 
 - Grouped `const ( ... )` / `var ( ... )` items cover only their own line; standalone declarations include `const`/`var`.
+- **Constants of a type:** a constant is also a member of its type when the same file defines the type. Its line must
+  write the type (`ModeA Mode = iota`) or repeat a line that does (`ModeB`). `Blue = Mode(3)` is only `#/Blue`. So
+  [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on `#/Mode` compares the constants. When their
+  names repeat the type, `same-as-pattern = '^/(?:Mode)?(?P<value>\w+)$'` matches `ModeRed` with `Red`.
+- `#/Mode` doesn't cover the constants, so `affects` on it doesn't notice when one changes.
 - Positional values: `var x, y = f()` leaves both without a value. Types are stripped (`const X Mode = 3` -> `3`).
 - Strings decode Go escapes (`"\xc3\xa9"` -> `é`); raw strings strip `\r`; runes (`'r'`) stay raw; non-UTF-8 strings
   stop the run.

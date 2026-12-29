@@ -19,11 +19,16 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
   (`#/Named/LIMIT`). So `same-as-symbols="paths"` can compare a Rust enum or struct with a type in another language,
   without tags. See [Rust](docs/symbols.md#rust).
 - Items in an inline Rust module are symbols, in test modules too: `#/limits/MAX`.
+- A Go constant with a type from the same file has a second path, under the type: `#/Mode/Red` next to `#/Red`. So
+  `same-as-symbols="paths"` can compare a Go enum with one in another language, without tags. See
+  [Go](docs/symbols.md#go).
 
 ### Changed
 
 - `same-as-symbols="paths"` on a whole Rust file now lists the members of types and the items of modules, such as
   `/LogLevel/Error` where it listed `/LogLevel`.
+- `same-as-symbols="paths"` on a whole Go file now lists the typed constants under their type too: `/Mode/Red` next to
+  `/Red`, where it listed `/Mode` and `/Red`.
 - A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
 
 ## [0.23.4] - 2026-12-15
