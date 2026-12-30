@@ -512,9 +512,13 @@ int helper(void) { return 0; }
 | `#/server/fd`       | `int fd;`                                        |
 | `#/helper`          | the whole function                               |
 
-- **Macros:** symbols everywhere (even inside `#if` or functions). Multi-line bodies keep backslashes; `#define FOO_H`
-  -> `""`; function-like macros have no value. Macros defined in multiple `#if` branches fail as duplicates. Inline
-  `/* */` comments inside a macro (`#define X 1 /* c */ + 2`) stop that macro (trailing comments work).
+- **Macros:** symbols everywhere (even inside `#if` or functions). A macro in a namespace or a type is top-level too.
+  Multi-line bodies keep backslashes; `#define FOO_H` -> `""`; function-like macros have no value. Macros defined in
+  multiple `#if` branches fail as duplicates. Inline `/* */` comments inside a macro (`#define X 1 /* c */ + 2`) stop
+  that macro (trailing comments work).
+- **Namespaces:** each part of the name starts the path: `kMax` in `namespace app::net { ... }` is `#/app/net/kMax`. An
+  inline namespace counts too. The names in a namespace without a name belong to the level around it (`#/kMax`). A
+  namespace isn't a symbol itself (`#/app` isn't found).
 - **Members:** the fields, nested types and aliases of a struct, union or class, private ones too: `#/Widget/Part/size`.
   A field with a default value points at the value: `5` for `static constexpr int kMax = 5;`. Methods aren't symbols, so
   [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on `#/server` compares only the data.
@@ -536,7 +540,7 @@ int helper(void) { return 0; }
 - **`#define` inside an enum:** the parser can't read it. The macro has no path. A path to the enum, or to the constant
   after the macro, can fail with a syntax error. To avoid both, move the macro out of the enum.
 - **Declarations:** in `int a = 1, b = 2;`, each name covers its own declarator, in a type too. `template <...>` and
-  `extern "C"` are included; `extern "C" { ... }` items are top-level.
+  `extern "C"` are included; `extern "C" { ... }` adds nothing to a path.
 - **Strings:** decode C escapes and join adjacent literals; `R"(...)"` normalizes `\r\n` to `\n`; `L`/`u`/`U` strings
   and char literals stay raw.
 - **Not symbols:** prototypes, `extern` declarations, namespaces, methods, constructors, operators, `friend`

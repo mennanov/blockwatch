@@ -16,9 +16,10 @@ pub(super) fn parser() -> impl LanguageParser {
         .with_symbols(CSymbolsParser::new(&tree_sitter_c::LANGUAGE.into()))
 }
 
-/// Finds the names of a C or C++ file: its macros, its top-level variables, functions and types,
-/// and the members of each type. The members are fields, nested types and enumerators, but not
-/// methods. An enumerator of a plain `enum` at the top level is a top-level name too.
+/// Finds the names of a C or C++ file: its macros, its variables, functions and types, and the
+/// members of each type. The members are fields, nested types and enumerators, but not methods. An
+/// enumerator of a plain `enum` outside a type is a name next to the enum too. The names in a
+/// namespace sit under each part of its name, but a namespace is not a name itself.
 pub(super) struct CSymbolsParser {
     parser: tree_sitter::Parser,
 }
@@ -113,9 +114,9 @@ fn definitions<'tree>(
     Ok(definitions)
 }
 
-/// Adds to `walk` the definitions in `body`, which is the root of a file or the body of a type,
-/// and each body in it. `parents` are the names of the types that `body` sits in, outermost first,
-/// and `source` is the text of the file.
+/// Adds to `walk` the definitions in `body`, which is the root of a file or the body of a namespace
+/// or a type, and each body in it. `parents` are the names of the namespaces and types that `body`
+/// sits in, outermost first, and `source` is the text of the file.
 fn push_members<'tree>(
     body: Node<'tree>,
     parents: &[Node<'tree>],
@@ -124,6 +125,7 @@ fn push_members<'tree>(
 ) {
     for (member, start) in members(body) {
         match member.kind() {
+            "namespace_definition" => push_namespace(member, parents, walk),
             "enumerator" => push_enumerator(member, parents, walk),
             "field_declaration" => push_fields(member, parents, source, walk),
             "declaration" => push_declaration(member, start, parents, source, walk),
@@ -164,6 +166,29 @@ fn members(body: Node<'_>) -> impl Iterator<Item = (Node<'_>, usize)> {
         }
         None
     })
+}
+
+/// Adds to `walk` the body of `namespace`, which sits inside `parents`. Each part of a name such as
+/// `a::b` is a parent of the names in the body. A namespace without a name adds no parent, as code
+/// uses the names in it without a prefix.
+fn push_namespace<'tree>(
+    namespace: Node<'tree>,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    let Some(body) = namespace.child_by_field_name("body") else {
+        return;
+    };
+    let mut parents = parents.to_vec();
+    if let Some(name) = namespace.child_by_field_name("name") {
+        walk_tree(name, |node| {
+            if node.kind() == "namespace_identifier" {
+                parents.push(node);
+            }
+            true
+        });
+    }
+    walk.add_body(body, parents);
 }
 
 /// Adds to `walk` the definition of `enumerator`, such as `GREEN = 2`, inside `parents`.
@@ -963,6 +988,7 @@ void stop [[noreturn]] (void);
         assert_eq!(
             symbols(&cpp(source)?, source),
             vec![
+                symbol("/ns/inner", "int inner = 1;", Some("1")),
                 symbol("/NS_MACRO", "#define NS_MACRO 1", Some("1")),
                 symbol("/Mode", "enum class Mode { A, B }", None),
                 symbol("/Mode/A", "A", None),
@@ -1167,6 +1193,71 @@ private:
                     "std::function<void(int)> callback;",
                     None
                 ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn namespaces_parse_symbols_returns_each_part_of_their_names_as_a_segment() -> anyhow::Result<()>
+    {
+        // A file can open a namespace many times. So a namespace is not a symbol itself, as its
+        // path would be ambiguous.
+        let source = r"namespace app {
+enum Level { LOW };
+struct Point { int x; };
+void run() {}
+#define LIMIT 9
+}
+namespace app { int again = 1; }
+namespace app::net::v4 { int port = 2; }
+namespace app { namespace net { int host = 3; } }
+inline namespace v1 { int y = 4; }
+namespace app::inline v2 { int z = 5; }
+namespace [[deprecated]] old { int o = 6; }
+#ifdef X
+namespace cond { int c = 7; }
+#endif
+namespace fs = std::filesystem;
+";
+
+        assert_eq!(
+            symbols(&cpp(source)?, source),
+            vec![
+                symbol("/app/Level", "enum Level { LOW }", None),
+                symbol("/app/Level/LOW", "LOW", None),
+                symbol("/app/LOW", "LOW", None),
+                symbol("/app/Point", "struct Point { int x; }", None),
+                symbol("/app/Point/x", "int x;", None),
+                symbol("/app/run", "void run() {}", None),
+                symbol("/LIMIT", "#define LIMIT 9", Some("9")),
+                symbol("/app/again", "int again = 1;", Some("1")),
+                symbol("/app/net/v4/port", "int port = 2;", Some("2")),
+                symbol("/app/net/host", "int host = 3;", Some("3")),
+                symbol("/v1/y", "int y = 4;", Some("4")),
+                symbol("/app/v2/z", "int z = 5;", Some("5")),
+                symbol("/old/o", "int o = 6;", Some("6")),
+                symbol("/cond/c", "int c = 7;", Some("7")),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unnamed_namespace_parse_symbols_adds_its_names_to_the_level_around_it() -> anyhow::Result<()>
+    {
+        // Code in the file uses these names without a prefix.
+        let source = r"namespace { int hidden = 1; }
+namespace app { namespace { enum Mode { DEV }; } }
+";
+
+        assert_eq!(
+            symbols(&cpp(source)?, source),
+            vec![
+                symbol("/hidden", "int hidden = 1;", Some("1")),
+                symbol("/app/Mode", "enum Mode { DEV }", None),
+                symbol("/app/Mode/DEV", "DEV", None),
+                symbol("/app/DEV", "DEV", None),
             ]
         );
         Ok(())

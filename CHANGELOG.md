@@ -31,6 +31,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 - The fields, nested types and aliases of C and C++ structs, unions and classes are symbols: `#/Point/x`,
   `#/Widget/Mode/Dev`. Methods are not. So `same-as-symbols="paths"` can compare a struct with a type in another
   language.
+- The names in a C++ namespace are symbols: `kMax` in `namespace app::net` is `#/app/net/kMax`. Before, only macros in a
+  namespace had a path.
 
 ### Changed
 
@@ -41,6 +43,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
   where it listed `/Mode` and `/Red`.
 - `same-as-symbols="paths"` on a whole C or C++ file now lists the members of types. It lists `/Point/x` where it listed
   `/Point`, `/Mode/Dev` where it listed `/Mode`, and `/Color/RED` next to `/RED` where it listed `/Color` and `/RED`.
+  It also lists the names in namespaces, such as `/app/net/kMax`.
+- In C++, a top-level name that a namespace without a name also defines in the same file is now ambiguous.
 - A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
 
 ### Fixed
