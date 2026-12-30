@@ -1,7 +1,7 @@
 use crate::languages;
-use crate::languages::code_symbols::{self, Definition, Value};
+use crate::languages::code_symbols::{self, Definition, NestedWalk, Value};
 use crate::languages::{
-    CommentsParser, LanguageParser, LanguageParserImpl, node_text, tree_sitter_parser,
+    CommentsParser, LanguageParser, LanguageParserImpl, node_text, tree_sitter_parser, walk_tree,
 };
 use crate::position::{Position, character_column_at};
 use crate::symbols::{ScalarValue, Symbols, SymbolsBuilder, SymbolsParser};
@@ -83,18 +83,7 @@ fn fixed_directive_line_ends(source: &str) -> Cow<'_, str> {
     text
 }
 
-/// Where the walk is, for the children of a node.
-enum Level {
-    /// At the top level, where each child's definition starts where the child does.
-    Top,
-    /// At the top level, inside a wrapper such as `template <...>` or `extern "C"`, where a
-    /// definition starts with the wrapper.
-    Wrapped(usize),
-    /// Below the top level, where only macros count.
-    Nested,
-}
-
-/// The definitions in `root`, the root of a C or C++ file's syntax tree, in document order.
+/// The definitions in `root`, the root of a C or C++ file's syntax tree. The macros come last.
 /// `source` is the text of the file, and `parser` parses its language.
 ///
 /// # Errors
@@ -104,85 +93,121 @@ fn definitions<'tree>(
     source: &str,
     parser: &mut tree_sitter::Parser,
 ) -> anyhow::Result<Vec<Definition<'tree>>> {
-    let mut definitions = Vec::new();
-    // The walk keeps its own stack, as deeply nested source could overflow the call stack. Each
-    // node comes with where its definition starts, or `None` below the top level.
-    let mut pending = vec![(root, Some(root.start_byte()))];
-    let mut cursor = root.walk();
-    while let Some((node, start)) = pending.pop() {
-        let level = match (node.kind(), start) {
-            ("preproc_def" | "preproc_function_def", _) => {
-                definitions.extend(macro_definition(node, source, parser)?);
-                continue;
-            }
-            // The preprocessor keeps a macro until the end of the file, wherever it is defined.
-            // So the walk enters every node, but only these keep the top level.
-            (_, None) => Level::Nested,
-            ("translation_unit" | "declaration_list", Some(_)) => Level::Top,
-            (kind, Some(_)) if is_conditional(kind) => Level::Top,
-            ("template_declaration" | "linkage_specification", Some(start)) => {
-                Level::Wrapped(start)
-            }
-            (_, Some(start)) => {
-                definitions.extend(top_level_definitions(node, start, source));
-                Level::Nested
-            }
-        };
-        let first = pending.len();
-        pending.extend(node.children(&mut cursor).map(|child| {
-            let start = match level {
-                Level::Top => Some(child.start_byte()),
-                Level::Wrapped(start) => Some(start),
-                Level::Nested => None,
-            };
-            (child, start)
-        }));
-        // The stack takes the last child first, so the children go on it in reverse.
-        pending[first..].reverse();
+    let mut definitions = code_symbols::nested_definitions(root, |body, parents, walk| {
+        push_members(body, parents, source, walk);
+    });
+    // The preprocessor keeps a macro until the end of the file, wherever it is defined. So a macro
+    // inside a type or a function is a top-level name too.
+    let mut macros = Vec::new();
+    walk_tree(root, |node| {
+        let is_macro = matches!(node.kind(), "preproc_def" | "preproc_function_def");
+        if is_macro {
+            macros.push(node);
+        }
+        !is_macro
+    });
+    for node in macros {
+        definitions.extend(macro_definition(node, source, parser)?);
     }
-    // A macro inside a type comes after the type's declarators in the walk.
-    definitions.sort_by_key(|definition| definition.range.start);
     Ok(definitions)
 }
 
-/// Whether a node of `kind` is a branch of an `#if`, which holds the lines between its directives.
-fn is_conditional(kind: &str) -> bool {
-    matches!(
-        kind,
-        "preproc_if" | "preproc_ifdef" | "preproc_else" | "preproc_elif" | "preproc_elifdef"
-    )
-}
-
-/// The definitions that `node`, a node at the top level, makes. Each one starts at `start`.
-fn top_level_definitions<'tree>(
-    node: Node<'tree>,
-    start: usize,
+/// Adds to `walk` the definitions in `body`, which is the root of a file or the body of a type,
+/// and each body in it. `parents` are the names of the types that `body` sits in, outermost first,
+/// and `source` is the text of the file.
+fn push_members<'tree>(
+    body: Node<'tree>,
+    parents: &[Node<'tree>],
     source: &str,
-) -> Vec<Definition<'tree>> {
-    match node.kind() {
-        "declaration" => declaration_definitions(node, start),
-        "type_definition" => typedef_definitions(node, start, source),
-        "function_definition" => function_definition(node, start).into_iter().collect(),
-        "struct_specifier" | "union_specifier" | "class_specifier" | "enum_specifier" => {
-            type_definitions(node, start)
+    walk: &mut NestedWalk<'tree>,
+) {
+    for (member, start) in members(body) {
+        match member.kind() {
+            "enumerator" => push_enumerator(member, parents, walk),
+            "declaration" => push_declaration(member, start, parents, walk),
+            "type_definition" => push_typedef(member, start, parents, source, walk),
+            "function_definition" => push_function(member, start, parents, walk),
+            "struct_specifier" | "union_specifier" | "class_specifier" | "enum_specifier" => {
+                push_type(member, start, parents, walk);
+            }
+            "alias_declaration" => push_alias(member, start, parents, walk),
+            _ => {}
         }
-        "alias_declaration" => node
-            .child_by_field_name("name")
-            .map(|name| Definition::new(Vec::new(), name, start..node.end_byte(), None))
-            .into_iter()
-            .collect(),
-        _ => Vec::new(),
     }
 }
 
-/// The definitions of `declaration`, such as `static const int E = 7;`, which starts at `start`:
-/// the type it defines, if any, and each name it declares.
-fn declaration_definitions(declaration: Node<'_>, start: usize) -> Vec<Definition<'_>> {
-    let mut definitions: Vec<Definition> = declaration
-        .child_by_field_name("type")
-        .into_iter()
-        .flat_map(|specifier| type_definitions(specifier, specifier.start_byte()))
+/// The nodes directly in `body`, in any order, each with the byte where its definition starts. The
+/// nodes in a `template <...>`, an `extern "C"` or a branch of an `#if` count as directly in `body`.
+fn members(body: Node<'_>) -> impl Iterator<Item = (Node<'_>, usize)> {
+    let mut cursor = body.walk();
+    // Each node comes with the start of the `template <...>` or `extern "C"` it is in, if any, as
+    // its definition starts there.
+    let mut pending: Vec<(Node, Option<usize>)> = body
+        .children(&mut cursor)
+        .map(|node| (node, None))
         .collect();
+    std::iter::from_fn(move || {
+        while let Some((node, wrapper_start)) = pending.pop() {
+            let start = wrapper_start.unwrap_or_else(|| node.start_byte());
+            let children_start = match node.kind() {
+                "template_declaration" | "linkage_specification" => Some(start),
+                "declaration_list" | "preproc_if" | "preproc_ifdef" | "preproc_else"
+                | "preproc_elif" | "preproc_elifdef" => None,
+                _ => return Some((node, start)),
+            };
+            pending.extend(
+                node.children(&mut cursor)
+                    .map(|child| (child, children_start)),
+            );
+        }
+        None
+    })
+}
+
+/// Adds to `walk` the definition of `enumerator`, such as `GREEN = 2`, inside `parents`.
+fn push_enumerator<'tree>(
+    enumerator: Node<'tree>,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    // The grammar has no `#define` in an enum. In an `#if`, it can skip the `#define` of
+    // `#define N 3` and read `N` as an enumerator. So an error right before an enumerator is part
+    // of it.
+    let start = enumerator
+        .prev_sibling()
+        .filter(Node::is_error)
+        .unwrap_or(enumerator)
+        .start_byte();
+    if let Some(name) = enumerator.child_by_field_name("name") {
+        let value = enumerator.child_by_field_name("value");
+        walk.add_definition(parents, name, start..enumerator.end_byte(), value);
+    }
+}
+
+/// Adds to `walk` the definition of `alias`, such as `using Alias = int;`, which starts at `start`
+/// inside `parents`.
+fn push_alias<'tree>(
+    alias: Node<'tree>,
+    start: usize,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    if let Some(name) = alias.child_by_field_name("name") {
+        walk.add_definition(parents, name, start..alias.end_byte(), None);
+    }
+}
+
+/// Adds to `walk` the definitions of `declaration`, such as `static const int E = 7;`, which starts
+/// at `start` inside `parents`: the type it defines, if any, and each name it declares.
+fn push_declaration<'tree>(
+    declaration: Node<'tree>,
+    start: usize,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    if let Some(specifier) = declaration.child_by_field_name("type") {
+        push_type(specifier, specifier.start_byte(), parents, walk);
+    }
     let mut cursor = declaration.walk();
     let is_extern = declaration.children(&mut cursor).any(|child| {
         child.kind() == "storage_class_specifier"
@@ -206,19 +231,20 @@ fn declaration_definitions(declaration: Node<'_>, start: usize) -> Vec<Definitio
         if value.is_none() && (is_function || is_extern) {
             continue;
         }
-        definitions.push(Definition::new(Vec::new(), name, range, value));
+        walk.add_definition(parents, name, range, value);
     }
-    definitions
 }
 
-/// The definitions of `typedef`, which starts at `start`. Its names, such as `foo` and `foo_t`
-/// in `typedef struct foo {...} foo_t;`, make one definition. The enumerators of an enum make
-/// their own, under each of its names.
-fn typedef_definitions<'tree>(
+/// Adds to `walk` the definition of `typedef`, which starts at `start` inside `parents`, and the
+/// body of the type in it. Its names, such as `foo` and `foo_t` in
+/// `typedef struct foo {...} foo_t;`, make one definition. `source` is the text of the file.
+fn push_typedef<'tree>(
     typedef: Node<'tree>,
     start: usize,
+    parents: &[Node<'tree>],
     source: &str,
-) -> Vec<Definition<'tree>> {
+    walk: &mut NestedWalk<'tree>,
+) {
     let specifier = typedef.child_by_field_name("type");
     let mut type_names: Vec<Node> = specifier.and_then(defined_type_name).into_iter().collect();
     let mut names = type_names.clone();
@@ -242,43 +268,74 @@ fn typedef_definitions<'tree>(
             type_names.push(name);
         }
     }
-    let mut definitions = Vec::new();
     if !names.is_empty() {
-        definitions.push(Definition {
-            parents: Vec::new(),
+        walk.definitions.push(Definition {
+            parents: parents.to_vec(),
             names,
             range: start..typedef.end_byte(),
             value: None,
         });
     }
     if let Some(specifier) = specifier {
-        definitions.extend(enumerators(specifier, &type_names));
+        push_type_body(specifier, &type_names, parents, walk);
     }
-    definitions
 }
 
-/// The definition of `function`, which starts at `start`, or `None` when its name is not an
-/// identifier, such as `Foo::bar` or `operator==`.
-fn function_definition(function: Node<'_>, start: usize) -> Option<Definition<'_>> {
-    let (name, _) = declared_name(function.child_by_field_name("declarator")?)?;
-    Some(Definition::new(
-        Vec::new(),
-        name,
-        start..function.end_byte(),
-        None,
-    ))
+/// Adds to `walk` the definition of `function`, which starts at `start` inside `parents`, unless
+/// its name is not an identifier, such as `Foo::bar` or `operator==`.
+fn push_function<'tree>(
+    function: Node<'tree>,
+    start: usize,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    if let Some((name, _)) = function
+        .child_by_field_name("declarator")
+        .and_then(declared_name)
+    {
+        walk.add_definition(parents, name, start..function.end_byte(), None);
+    }
 }
 
-/// The definitions of `specifier`, a struct, union, class or enum type that starts at `start`:
-/// the type's name when it has a body, and the enumerators of an enum.
-fn type_definitions(specifier: Node<'_>, start: usize) -> Vec<Definition<'_>> {
+/// Adds to `walk` the definition of `specifier`, a type that starts at `start` inside `parents`,
+/// and its body. A type without a body, such as `struct foo` in `struct foo *p;`, adds nothing.
+fn push_type<'tree>(
+    specifier: Node<'tree>,
+    start: usize,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
     let name = defined_type_name(specifier);
-    let mut definitions: Vec<Definition> = name
-        .map(|name| Definition::new(Vec::new(), name, start..specifier.end_byte(), None))
-        .into_iter()
-        .collect();
-    definitions.extend(enumerators(specifier, name.as_slice()));
-    definitions
+    if let Some(name) = name {
+        walk.add_definition(parents, name, start..specifier.end_byte(), None);
+    }
+    push_type_body(specifier, name.as_slice(), parents, walk);
+}
+
+/// Adds to `walk` the body of `specifier`, when it is an enum with one, inside each of
+/// `type_names`, the names of the enum inside `parents`. The body of a plain `enum` is added inside
+/// `parents` too.
+fn push_type_body<'tree>(
+    specifier: Node<'tree>,
+    type_names: &[Node<'tree>],
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    let body = match specifier.child_by_field_name("body") {
+        Some(body) if specifier.kind() == "enum_specifier" => body,
+        _ => return,
+    };
+    for name in type_names {
+        walk.add_body(body, [parents, &[*name]].concat());
+    }
+    // C++ keeps the enumerators of an `enum class` or `enum struct` inside the type, as `Mode::A`.
+    let mut cursor = specifier.walk();
+    let is_scoped = specifier
+        .children(&mut cursor)
+        .any(|child| matches!(child.kind(), "class" | "struct"));
+    if !is_scoped {
+        walk.add_body(body, parents.to_vec());
+    }
 }
 
 /// The name of the type that `specifier` defines, or `None` when it has no body, such as
@@ -288,53 +345,6 @@ fn defined_type_name(specifier: Node<'_>) -> Option<Node<'_>> {
     specifier
         .child_by_field_name("name")
         .filter(|name| name.kind() == "type_identifier")
-}
-
-/// The definitions of the enumerators of `specifier`, a type, in any order, or none when it is not
-/// an enum with a body. Each enumerator is a member of every type in `type_names`, the names of the enum.
-/// An enumerator of a plain `enum` is a top-level name too.
-fn enumerators<'tree>(
-    specifier: Node<'tree>,
-    type_names: &[Node<'tree>],
-) -> Vec<Definition<'tree>> {
-    let Some(body) = specifier.child_by_field_name("body") else {
-        return Vec::new();
-    };
-    let mut cursor = specifier.walk();
-    // C++ keeps the enumerators of an `enum class` or `enum struct` inside the type, as `Mode::A`.
-    let scoped = specifier
-        .children(&mut cursor)
-        .any(|child| matches!(child.kind(), "class" | "struct"));
-    let mut parents: Vec<Vec<Node>> = type_names.iter().map(|name| vec![*name]).collect();
-    if !scoped {
-        parents.push(Vec::new());
-    }
-    let mut definitions = Vec::new();
-    let mut pending = vec![body];
-    while let Some(node) = pending.pop() {
-        let mut previous = None;
-        for child in node.children(&mut cursor) {
-            // The grammar has no `#define` in an enum. In an `#if`, it can skip the `#define` of
-            // `#define N 3` and read `N` as an enumerator. So an error right before an enumerator
-            // is part of it.
-            let start = previous
-                .replace(child)
-                .filter(Node::is_error)
-                .unwrap_or(child)
-                .start_byte();
-            if is_conditional(child.kind()) {
-                pending.push(child);
-            } else if child.kind() == "enumerator"
-                && let Some(name) = child.child_by_field_name("name")
-            {
-                let value = child.child_by_field_name("value");
-                definitions.extend(parents.iter().map(|parents| {
-                    Definition::new(parents.clone(), name, start..child.end_byte(), value)
-                }));
-            }
-        }
-    }
-    definitions
 }
 
 /// The identifier that `declarator` declares, such as `p` in `*p = 0`, and whether it declares a
@@ -761,6 +771,7 @@ enum Color { RED, GREEN = 2 };
 class Widget { int m; };
 struct Point { int x; };
 using Alias = int;
+template <class T> using Ptr = T *;
 template <class T> constexpr T pi = T(3);
 template <class T> T id(T x) { return x; }
 template <class T> class Box {};
@@ -808,6 +819,7 @@ void stop [[noreturn]] (void);
                 symbol("/Widget", "class Widget { int m; }", None),
                 symbol("/Point", "struct Point { int x; }", None),
                 symbol("/Alias", "using Alias = int;", None),
+                symbol("/Ptr", "template <class T> using Ptr = T *;", None),
                 symbol(
                     "/pi",
                     "template <class T> constexpr T pi = T(3);",
