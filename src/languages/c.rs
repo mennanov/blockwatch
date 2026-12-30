@@ -58,18 +58,18 @@ fn parse_without_type_macros(
     source: &str,
     parser: &mut tree_sitter::Parser,
 ) -> anyhow::Result<Tree> {
-    let mut text = fixed_directive_line_ends(source).into_owned();
-    // Without the macro, the parser can find more of them: a second one next to the same name, or
-    // one in the body of the type. Each round removes at least one word, so the loop ends.
+    let mut text = fixed_directive_line_ends(source);
+    // Without the macro, the parser can find more of them, such as one in the body of the type. Each
+    // round removes at least one word, so the loop ends.
     loop {
         let tree = parser
-            .parse(&text, None)
+            .parse(text.as_ref(), None)
             .context("failed to parse syntax tree")?;
         let macros = type_macros(tree.root_node(), &text);
         if macros.is_empty() {
             return Ok(tree);
         }
-        let mut bytes = text.into_bytes();
+        let mut bytes = text.into_owned().into_bytes();
         for range in macros {
             for byte in &mut bytes[range] {
                 // The parser counts the lines, so the line ends in the arguments of a macro stay.
@@ -78,7 +78,7 @@ fn parse_without_type_macros(
                 }
             }
         }
-        text = String::from_utf8(bytes).expect("each range covers whole characters");
+        text = Cow::Owned(String::from_utf8(bytes).expect("each range covers whole characters"));
     }
 }
 
@@ -87,7 +87,7 @@ fn parse_without_type_macros(
 fn type_macros(root: Node<'_>, source: &str) -> Vec<Range<usize>> {
     let mut macros = Vec::new();
     walk_tree(root, |node| {
-        macros.extend(type_macro(node, source));
+        macros.extend(text_around_type_name(node, source));
         true
     });
     macros
@@ -104,90 +104,102 @@ fn is_real_function(function: Node<'_>) -> bool {
         .is_some_and(|(_, is_function)| is_function)
 }
 
-/// Where the macro next to the name of a type is, with its arguments, if `specifier` is the start of
-/// a type that the grammar can't read because of the macro. `source` is the text of the file.
-fn type_macro(specifier: Node<'_>, source: &str) -> Option<Range<usize>> {
-    // No real name is longer, macros and arguments included. Without a limit, each type in a broken
-    // file could search the rest of the file.
-    const MAX_LEN: usize = 1024;
-    if !matches!(
+/// The text before and after the name of a type that the grammar can't read because of a macro, if
+/// `specifier` is the start of one. The text holds the macros with their arguments, and any comments
+/// and attributes between them. `source` is the text of the file.
+fn text_around_type_name(specifier: Node<'_>, source: &str) -> Vec<Range<usize>> {
+    let is_specifier = matches!(
         specifier.kind(),
         "class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier"
-    ) {
-        return None;
-    }
-    // The parser can make up an empty name. There is nothing to remove then.
-    let name = specifier
+    );
+    let Some(first_name) = specifier
         .child_by_field_name("name")
-        .filter(|name| !name.is_missing())?;
-    let end = source.floor_char_boundary(name.end_byte() + MAX_LEN);
-    let after_name = source.get(name.end_byte()..end)?;
-    let (arguments, rest) = after_name.split_at_checked(arguments_len(after_name)?)?;
-    let head = TypeHead {
-        first: node_text(&name, source),
-        has_arguments: !arguments.is_empty(),
-        rest,
+        .filter(|_| is_specifier)
+    else {
+        return Vec::new();
     };
-    if !head.has_second_name() || !is_type_with_macro(specifier, &head) {
-        return None;
-    }
-    if head.is_second_macro() {
-        let start = name.end_byte() + rest.find(head.second())?;
-        Some(start..start + head.second().len())
-    } else {
-        Some(name.start_byte()..name.end_byte() + arguments.len())
+    let head = TypeHead::new(source, first_name.start_byte());
+    match (head.words.as_slice(), head.name()) {
+        ([first, .., last], Some(name)) if is_type_with_macro(specifier, &head) => {
+            vec![
+                first.range.start..name.range.start,
+                name.range.end..last.range.end,
+            ]
+        }
+        _ => Vec::new(),
     }
 }
 
-/// The names after the keyword of a type, such as `API Foo : public Base {` in
-/// `class API Foo : public Base {...}`. One of them can be a macro.
+/// The text between the keyword of a type and its body, such as `API Foo : public Base` in
+/// `class API Foo : public Base {...}`.
 struct TypeHead<'source> {
-    /// The first name.
-    first: &'source str,
-    /// Whether `(...)` comes after the first name, which makes it a macro.
-    has_arguments: bool,
-    /// The text after the first name and its arguments.
+    /// The name of the type and the macros around it, in document order.
+    words: Vec<HeadWord<'source>>,
+    /// The text after the words, such as `: public Base {`.
     rest: &'source str,
 }
 
-impl TypeHead<'_> {
-    /// The word after the first name. It is empty if something else comes next.
-    fn second(&self) -> &str {
-        let rest = self.rest.trim_start();
-        let len = rest.find(|character| !is_word_character(character));
-        len.and_then(|len| rest.get(..len)).unwrap_or(rest)
-    }
+/// The name of a type, or a macro next to it.
+struct HeadWord<'source> {
+    text: &'source str,
+    /// Where the word is in the file, with its arguments.
+    range: Range<usize>,
+    has_arguments: bool,
+}
 
-    /// Whether another name comes after the first one. In `class Foo {...}` and
-    /// `class Foo final {...}`, none does.
-    fn has_second_name(&self) -> bool {
-        // In `class API [[nodiscard]] Foo`, the name comes after the attribute.
-        self.second() != "final"
-            && (!self.second().is_empty() || self.rest.trim_start().starts_with("[["))
-    }
-
-    /// Whether the first name looks like a macro.
-    fn is_first_macro(&self) -> bool {
-        self.has_arguments || is_macro_name(self.first)
-    }
-
-    /// Whether the macro comes after the name, as in `struct Table FINAL_CLASS {...}`.
-    fn is_second_macro(&self) -> bool {
-        !self.is_first_macro() && is_macro_name(self.second())
-    }
-
-    /// The text after all the names, such as `: public Base {`.
-    fn after_names(&self) -> &str {
-        self.rest.trim_start_matches(|character: char| {
-            is_word_character(character) || character.is_whitespace()
-        })
+impl HeadWord<'_> {
+    /// Whether the word looks like a macro: it has arguments, is in capital letters, or starts with
+    /// `__`, as in `__packed`.
+    fn is_macro(&self) -> bool {
+        self.has_arguments || self.text.starts_with("__") || is_upper_case(self.text)
     }
 }
 
-/// Whether `specifier` is the start of a type with a macro next to its name, and not of a variable
-/// such as `struct point p;`. `head` is the text after its keyword.
+impl<'source> TypeHead<'source> {
+    /// Reads the head whose first word starts at `start` in `source`.
+    fn new(source: &'source str, start: usize) -> Self {
+        // No real head is longer. Without a limit, each type in a broken file could search the rest
+        // of the file.
+        const MAX_LEN: usize = 1024;
+        let end = source.floor_char_boundary(start + MAX_LEN);
+        let mut rest = source.get(start..end).unwrap_or_default();
+        let mut words = Vec::new();
+        loop {
+            rest = skip_spaces_comments_and_attributes(rest);
+            let after_word = rest.trim_start_matches(is_word_character);
+            let text = rest.strip_suffix(after_word).unwrap_or_default();
+            if text.is_empty() {
+                return Self { words, rest };
+            }
+            let after_arguments = skip_arguments(after_word);
+            // In `class Foo final`, `final` is a keyword.
+            if text != "final" {
+                words.push(HeadWord {
+                    text,
+                    range: end - rest.len()..end - after_arguments.len(),
+                    has_arguments: after_arguments.len() < after_word.len(),
+                });
+            }
+            rest = after_arguments;
+        }
+    }
+
+    /// The name of the type. It is the last word that doesn't look like a macro. If all of them do,
+    /// it is the last one without arguments, as in `class API JSON`.
+    fn name(&self) -> Option<&HeadWord<'source>> {
+        self.words
+            .iter()
+            .rfind(|word| !word.is_macro())
+            .or_else(|| self.words.iter().rfind(|word| !word.has_arguments))
+    }
+}
+
+/// Whether `specifier` is the start of a type, maybe with macros next to its name, and not of a
+/// variable such as `struct point p;`. `head` is the text after its keyword.
 fn is_type_with_macro(specifier: Node<'_>, head: &TypeHead) -> bool {
-    let Some(parent) = specifier.parent() else {
+    let (Some(parent), Some(first), Some(last)) =
+        (specifier.parent(), head.words.first(), head.words.last())
+    else {
         return false;
     };
     match parent.kind() {
@@ -205,67 +217,91 @@ fn is_type_with_macro(specifier: Node<'_>, head: &TypeHead) -> bool {
             .any(|child| matches!(child.kind(), "class" | "struct"));
     // `const struct point p{};` and `static class Foo foo;` are variables.
     let has_qualifier = parent.start_byte() != specifier.start_byte();
-    let after_names = head.after_names();
-    match after_names.chars().next() {
+    match head.rest.chars().next() {
         _ if is_enum_class => true,
+        // `class Foo foo(1);` is a variable.
+        _ if last.has_arguments => false,
         // `Foo::origin` is a variable that a type declares.
-        Some(':') if after_names.starts_with("::") => false,
+        Some(':') if head.rest.starts_with("::") => false,
         // In `enum mode m : 3;`, the number is the width of a field.
-        Some(':') if is_enum => after_names
+        Some(':') if is_enum => head
+            .rest
             .trim_start_matches(|character: char| {
                 is_word_character(character) || character.is_whitespace() || character == ':'
             })
             .starts_with('{'),
         Some(':') => true,
-        Some('{') if parent.kind() == "type_definition" || head.has_arguments => true,
+        Some('{') if parent.kind() == "type_definition" || has_members(head.rest) => true,
+        Some('{') if head.words.iter().any(|word| word.has_arguments) => true,
         Some('{') if has_qualifier => false,
-        Some('{') if is_enum => head.is_first_macro() || head.is_second_macro(),
-        // The grammar takes a type with members for a function. So `struct RECT r{0, 0};` is a
-        // variable.
-        Some('{') => {
-            is_upper_case(head.first)
-                && after_names
-                    .trim_start_matches('{')
-                    .trim_start()
-                    .starts_with('}')
-        }
+        Some('{') if is_enum => head.words.iter().any(HeadWord::is_macro),
+        // `struct RECT r{0, 0};` is a variable.
+        Some('{') => is_upper_case(first.text) && is_empty_body(head.rest),
         // `struct DATE_TBL table;` and `class Widget widget;` are variables.
-        Some(';') => is_class && !has_qualifier && head.is_first_macro(),
+        Some(';') => is_class && !has_qualifier && first.is_macro(),
         _ => false,
     }
 }
 
-/// How many bytes the arguments of a macro take at the start of `text`, with the spaces before them.
-/// Returns 0 without arguments, and `None` if their `)` is missing.
-fn arguments_len(text: &str) -> Option<usize> {
-    if !text.trim_start().starts_with('(') {
-        return Some(0);
-    }
+/// Whether the `{...}` at the start of `text` is empty.
+fn is_empty_body(text: &str) -> bool {
+    text.strip_prefix('{')
+        .is_some_and(|body| body.trim_start().starts_with('}'))
+}
+
+/// Whether the `{...}` at the start of `text` holds a declaration, such as `{ int x; }`, and not
+/// values, such as `{0, 0}`.
+fn has_members(text: &str) -> bool {
     let mut depth = 0_usize;
-    for (index, character) in text.char_indices() {
+    for character in text.chars() {
         match character {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index + 1);
-                }
-            }
+            '{' => depth += 1,
+            '}' if depth <= 1 => return false,
+            '}' => depth -= 1,
+            ';' => return true,
             _ => {}
         }
     }
-    None
+    false
+}
+
+/// `text` without the spaces, comments and `[[...]]` attributes at its start.
+fn skip_spaces_comments_and_attributes(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some((_, after)) = [("/*", "*/"), ("//", "\n"), ("[[", "]]")]
+        .iter()
+        .find_map(|(open, close)| rest.strip_prefix(open)?.split_once(close))
+    {
+        rest = after.trim_start();
+    }
+    rest
+}
+
+/// `text` without the `(...)` at its start and the spaces before it. Returns `text` as it is when it
+/// has none, or when the `)` is missing.
+fn skip_arguments(text: &str) -> &str {
+    let arguments = text.trim_start();
+    if !arguments.starts_with('(') {
+        return text;
+    }
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    for (index, character) in arguments.char_indices() {
+        match character {
+            '"' => in_string = !in_string,
+            _ if in_string => {}
+            '(' => depth += 1,
+            ')' if depth == 1 => return arguments.get(index + 1..).unwrap_or_default(),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    text
 }
 
 /// Whether `character` can be part of a name.
 fn is_word_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
-}
-
-/// Whether `name` looks like a macro: it is in capital letters, or starts with `__`, as in
-/// `__packed`.
-fn is_macro_name(name: &str) -> bool {
-    name.starts_with("__") || is_upper_case(name)
 }
 
 /// Whether `name` is in capital letters, such as `API_2`. A single letter isn't enough, as it is
@@ -1574,6 +1610,7 @@ enum class API Soon;
 namespace app { class API Server { int port; }; }
 struct Outer { struct API Inner { int i; }; enum API Kind { ONE }; int last; };
 typedef struct API tag { int t; } tag_t;
+typedef enum API speed { FAST } speed_t;
 ";
 
         assert_eq!(
@@ -1615,6 +1652,11 @@ typedef struct API tag { int t; } tag_t;
                 symbol("/tag_t", "typedef struct API tag { int t; } tag_t;", None),
                 symbol("/tag/t", "int t;", None),
                 symbol("/tag_t/t", "int t;", None),
+                symbol("/speed", "typedef enum API speed { FAST } speed_t;", None),
+                symbol("/speed_t", "typedef enum API speed { FAST } speed_t;", None),
+                symbol("/speed/FAST", "FAST", None),
+                symbol("/speed_t/FAST", "FAST", None),
+                symbol("/FAST", "FAST", None),
             ]
         );
         Ok(())
@@ -1631,6 +1673,13 @@ class ÉTÉ Season { int s; };
 struct aligned(sizeof(int)) PAIR { int p; };
 struct aligned(8) Nothing {};
 class API [[nodiscard]] Marked { int m; };
+enum API [[nodiscard]] Color { RED };
+class API [[nodiscard]] Later;
+enum API ALIGN(16) Size { BIG };
+class API /* exported */ Noted { int n; };
+class API // exported
+    Lined { int e; };
+class DEPRECATED("see :)") Old { int o; };
 struct __packed GUID { int g; };
 struct Plain __packed { int l; };
 struct Table FINAL_CLASS : private Base { int id; };
@@ -1656,6 +1705,22 @@ class CAPABILITY("mutex") Mutex { int x; };
                 symbol("/Nothing", "struct aligned(8) Nothing {}", None),
                 symbol("/Marked", "class API [[nodiscard]] Marked { int m; }", None),
                 symbol("/Marked/m", "int m;", None),
+                symbol("/Color", "enum API [[nodiscard]] Color { RED }", None),
+                symbol("/Color/RED", "RED", None),
+                symbol("/RED", "RED", None),
+                symbol("/Size", "enum API ALIGN(16) Size { BIG }", None),
+                symbol("/Size/BIG", "BIG", None),
+                symbol("/BIG", "BIG", None),
+                symbol("/Noted", "class API /* exported */ Noted { int n; }", None),
+                symbol("/Noted/n", "int n;", None),
+                symbol(
+                    "/Lined",
+                    "class API // exported\n    Lined { int e; }",
+                    None
+                ),
+                symbol("/Lined/e", "int e;", None),
+                symbol("/Old", r#"class DEPRECATED("see :)") Old { int o; }"#, None),
+                symbol("/Old/o", "int o;", None),
                 symbol("/GUID", "struct __packed GUID { int g; }", None),
                 symbol("/GUID/g", "int g;", None),
                 symbol("/Plain", "struct Plain __packed { int l; }", None),
@@ -1681,6 +1746,42 @@ class CAPABILITY("mutex") Mutex { int x; };
     }
 
     #[test]
+    fn type_with_an_export_macro_in_a_c_type_parse_symbols_returns_it_and_its_members()
+    -> anyhow::Result<()> {
+        // A struct in C holds no functions, so the parser reads these types in another way than in
+        // C++.
+        let source = r"struct Outer {
+    struct API Inner { enum { ON } state; int i; };
+    union API Cell { int c; } cell;
+    enum API Kind { ONE };
+    int last;
+};
+";
+
+        assert_eq!(
+            symbols(&c(source)?, source),
+            vec![
+                symbol("/Outer", source.trim_end().trim_end_matches(';'), None),
+                symbol(
+                    "/Outer/Inner",
+                    "struct API Inner { enum { ON } state; int i; }",
+                    None
+                ),
+                symbol("/Outer/Inner/state", "enum { ON } state;", None),
+                symbol("/Outer/Inner/ON", "ON", None),
+                symbol("/Outer/Inner/i", "int i;", None),
+                symbol("/Outer/Cell", "union API Cell { int c; }", None),
+                symbol("/Outer/cell", "union API Cell { int c; } cell;", None),
+                symbol("/Outer/Cell/c", "int c;", None),
+                symbol("/Outer/Kind", "enum API Kind { ONE }", None),
+                symbol("/Outer/Kind/ONE", "ONE", None),
+                symbol("/Outer/last", "int last;", None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn variable_of_a_struct_or_enum_type_parse_symbols_stays_a_variable() -> anyhow::Result<()> {
         // These look like a type with a macro before its name.
         let source = r"struct point p{1, 2};
@@ -1699,6 +1800,7 @@ struct 点数 dot{};
 struct É letter{};
 struct T single{1};
 struct point ORIGIN{0, 0};
+class RECT corner_of(1);
 struct DATE_TBL first = {1};
 ";
 
@@ -1727,6 +1829,7 @@ struct DATE_TBL first = {1};
                 symbol("/letter", "struct É letter{};", Some("{}")),
                 symbol("/single", "struct T single{1};", Some("{1}")),
                 symbol("/ORIGIN", "struct point ORIGIN{0, 0};", Some("{0, 0}")),
+                symbol("/corner_of", "class RECT corner_of(1);", Some("(1)")),
                 symbol("/first", "struct DATE_TBL first = {1};", Some("{1}")),
             ]
         );
