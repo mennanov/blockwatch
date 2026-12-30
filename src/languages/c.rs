@@ -125,14 +125,14 @@ fn push_members<'tree>(
     for (member, start) in members(body) {
         match member.kind() {
             "enumerator" => push_enumerator(member, parents, walk),
-            "field_declaration" => push_fields(member, parents, walk),
-            "declaration" => push_declaration(member, start, parents, walk),
+            "field_declaration" => push_fields(member, parents, source, walk),
+            "declaration" => push_declaration(member, start, parents, source, walk),
             "type_definition" => push_typedef(member, start, parents, source, walk),
             "function_definition" => push_function(member, start, parents, walk),
             "struct_specifier" | "union_specifier" | "class_specifier" | "enum_specifier" => {
                 push_type(member, start, parents, walk);
             }
-            "alias_declaration" => push_alias(member, start, parents, walk),
+            "alias_declaration" => push_alias(member, start, parents, source, walk),
             _ => {}
         }
     }
@@ -187,42 +187,64 @@ fn push_enumerator<'tree>(
 }
 
 /// Adds to `walk` the definition of `alias`, such as `using Alias = int;`, which starts at `start`
-/// inside `parents`.
+/// inside `parents`, and the body of the type in it. `source` is the text of the file.
 fn push_alias<'tree>(
     alias: Node<'tree>,
     start: usize,
     parents: &[Node<'tree>],
+    source: &str,
     walk: &mut NestedWalk<'tree>,
 ) {
-    if let Some(name) = alias.child_by_field_name("name") {
-        walk.add_definition(parents, name, start..alias.end_byte(), None);
-    }
+    let (Some(name), Some(aliased)) = (
+        alias.child_by_field_name("name"),
+        alias.child_by_field_name("type"),
+    ) else {
+        return;
+    };
+    // In `using Ptr = struct {...} *;`, `Ptr` is a pointer, so it has no members.
+    let is_type = aliased.child_by_field_name("declarator").is_none();
+    push_type_names(
+        aliased.child_by_field_name("type"),
+        &[(name, is_type)],
+        start..alias.end_byte(),
+        parents,
+        source,
+        walk,
+    );
 }
 
 /// Adds to `walk` the definitions of `declaration`, such as `int x = 0, y;` in the type that
-/// `parents` lead to: the type it defines, if any, and each field. A method gives none.
+/// `parents` lead to: the type it defines, if any, and each field. A method gives none. `source` is
+/// the text of the file.
 fn push_fields<'tree>(
     declaration: Node<'tree>,
     parents: &[Node<'tree>],
+    source: &str,
     walk: &mut NestedWalk<'tree>,
 ) {
     let fields = fields(declaration);
-    if let Some(specifier) = declaration.child_by_field_name("type") {
-        push_type(specifier, specifier.start_byte(), parents, walk);
-        // Code reads the `a` in `struct S { union { int a; }; }` as `s.a`.
-        if fields.is_empty()
-            && specifier.kind() != "enum_specifier"
-            && specifier.child_by_field_name("name").is_none()
-            && let Some(body) = specifier.child_by_field_name("body")
-        {
-            walk.add_body(body, parents.to_vec());
-        }
+    // Code reads the `a` in `struct S { union { int a; }; }` as `s.a`.
+    if fields.is_empty()
+        && let Some(specifier) = declaration.child_by_field_name("type")
+        && specifier.kind() != "enum_specifier"
+        && specifier.child_by_field_name("name").is_none()
+        && let Some(body) = specifier.child_by_field_name("body")
+    {
+        walk.add_body(body, parents.to_vec());
     }
-    for field in fields {
-        if let Some((name, false)) = declared_name(field.declarator) {
-            walk.add_definition(parents, name, field.range, field.value);
-        }
-    }
+    let variables = fields
+        .into_iter()
+        .filter_map(|field| match declared_name(field.declarator)? {
+            (name, false) => Some(Definition::new(
+                parents.to_vec(),
+                name,
+                field.range,
+                field.value,
+            )),
+            (_, true) => None,
+        })
+        .collect();
+    push_variables(declaration, variables, parents, source, walk);
 }
 
 /// One part of a declaration in a type, such as `y = 1` in `int x, y = 1;`.
@@ -265,16 +287,16 @@ fn fields(declaration: Node<'_>) -> Vec<Field<'_>> {
 }
 
 /// Adds to `walk` the definitions of `declaration`, such as `static const int E = 7;`, which starts
-/// at `start` inside `parents`: the type it defines, if any, and each name it declares.
+/// at `start` inside `parents`: the type it defines, if any, and each name it declares. `source` is
+/// the text of the file.
 fn push_declaration<'tree>(
     declaration: Node<'tree>,
     start: usize,
     parents: &[Node<'tree>],
+    source: &str,
     walk: &mut NestedWalk<'tree>,
 ) {
-    if let Some(specifier) = declaration.child_by_field_name("type") {
-        push_type(specifier, specifier.start_byte(), parents, walk);
-    }
+    let mut variables = Vec::new();
     let mut cursor = declaration.walk();
     let is_extern = declaration.children(&mut cursor).any(|child| {
         child.kind() == "storage_class_specifier"
@@ -298,8 +320,39 @@ fn push_declaration<'tree>(
         if value.is_none() && (is_function || is_extern) {
             continue;
         }
-        walk.add_definition(parents, name, range, value);
+        variables.push(Definition::new(parents.to_vec(), name, range, value));
     }
+    push_variables(declaration, variables, parents, source, walk);
+}
+
+/// Adds to `walk` the definitions `variables`, the names that `declaration` declares inside
+/// `parents`, and the type that it defines, if any. In `struct foo {...} foo;`, the type and the
+/// variable make one definition. `source` is the text of the file.
+fn push_variables<'tree>(
+    declaration: Node<'tree>,
+    mut variables: Vec<Definition<'tree>>,
+    parents: &[Node<'tree>],
+    source: &str,
+    walk: &mut NestedWalk<'tree>,
+) {
+    if let Some(specifier) = declaration.child_by_field_name("type") {
+        let type_name = defined_type_name(specifier);
+        let type_text = type_name.map(|name| node_text(&name, source));
+        let same_name = variables.iter_mut().find(|variable| {
+            variable
+                .names
+                .iter()
+                .any(|name| Some(node_text(name, source)) == type_text)
+        });
+        match same_name {
+            Some(variable) => {
+                variable.range.start = variable.range.start.min(specifier.start_byte());
+                push_type_body(specifier, type_name.as_slice(), parents, walk);
+            }
+            None => push_type(specifier, specifier.start_byte(), parents, walk),
+        }
+    }
+    walk.definitions.extend(variables);
 }
 
 /// Adds to `walk` the definition of `typedef`, which starts at `start` inside `parents`, and the
@@ -312,26 +365,52 @@ fn push_typedef<'tree>(
     source: &str,
     walk: &mut NestedWalk<'tree>,
 ) {
-    let specifier = typedef.child_by_field_name("type");
+    let mut cursor = typedef.walk();
+    let aliases: Vec<(Node, bool)> = typedef
+        .children_by_field_name("declarator", &mut cursor)
+        .filter_map(|declarator| {
+            let (name, _) = declared_name(declarator)?;
+            // In `typedef enum {...} mode, *mode_ptr;`, `mode_ptr` is a pointer, so it has no
+            // members. An attribute, as in `mode [[deprecated]]`, leaves `mode` a name of the type.
+            let is_type = matches!(
+                declarator.kind(),
+                "type_identifier" | "attributed_declarator"
+            );
+            Some((name, is_type))
+        })
+        .collect();
+    push_type_names(
+        typedef.child_by_field_name("type"),
+        &aliases,
+        start..typedef.end_byte(),
+        parents,
+        source,
+        walk,
+    );
+}
+
+/// Adds to `walk` one definition at `range` inside `parents`, with the name of the type that
+/// `specifier` defines, if any, and the names in `aliases`. Also adds the body of the type, inside
+/// its name and inside each alias that comes with `true`, which stands for the type itself and not
+/// for a pointer to it. `source` is the text of the file.
+fn push_type_names<'tree>(
+    specifier: Option<Node<'tree>>,
+    aliases: &[(Node<'tree>, bool)],
+    range: Range<usize>,
+    parents: &[Node<'tree>],
+    source: &str,
+    walk: &mut NestedWalk<'tree>,
+) {
     let mut type_names: Vec<Node> = specifier.and_then(defined_type_name).into_iter().collect();
     let mut names = type_names.clone();
-    let mut cursor = typedef.walk();
-    for declarator in typedef.children_by_field_name("declarator", &mut cursor) {
-        let Some((name, _)) = declared_name(declarator) else {
-            continue;
-        };
+    for &(name, is_type) in aliases {
         // `typedef struct foo {...} foo;` writes one name twice, for one type.
         let text = node_text(&name, source);
         if names.iter().any(|other| node_text(other, source) == text) {
             continue;
         }
         names.push(name);
-        // In `typedef enum {...} mode, *mode_ptr;`, `mode_ptr` is a pointer, so it has no members.
-        // An attribute, as in `mode [[deprecated]]`, leaves `mode` a name of the type.
-        if matches!(
-            declarator.kind(),
-            "type_identifier" | "attributed_declarator"
-        ) {
+        if is_type {
             type_names.push(name);
         }
     }
@@ -339,7 +418,7 @@ fn push_typedef<'tree>(
         walk.definitions.push(Definition {
             parents: parents.to_vec(),
             names,
-            range: start..typedef.end_byte(),
+            range,
             value: None,
         });
     }
@@ -445,12 +524,12 @@ fn declared_name(mut declarator: Node<'_>) -> Option<(Node<'_>, bool)> {
         declarator = match declarator.child_by_field_name("declarator") {
             Some(inner) => inner,
             // `(*f)`, `&r` and `x [[maybe_unused]]` don't give their inner declarator a field. It
-            // is their first child.
+            // is their first child, or comes after the `__stdcall` in `(__stdcall *f)`.
             None => {
                 let mut cursor = declarator.walk();
                 declarator
                     .named_children(&mut cursor)
-                    .find(|child| !child.is_extra())?
+                    .find(|child| !child.is_extra() && child.kind() != "ms_call_modifier")?
             }
         };
     }
@@ -942,6 +1021,7 @@ void stop [[noreturn]] (void);
   struct node *next, *last;
   unsigned low : 3, high : 4;
   int (*callback)(int);
+  int (__stdcall *close)(void);
   int items[2];
   union { int a; struct { float b; }; };
   struct { int hidden; } pos;
@@ -966,6 +1046,7 @@ void stop [[noreturn]] (void);
                 symbol("/node/low", "low : 3", None),
                 symbol("/node/high", "high : 4", None),
                 symbol("/node/callback", "int (*callback)(int);", None),
+                symbol("/node/close", "int (__stdcall *close)(void);", None),
                 symbol("/node/items", "int items[2];", None),
                 symbol("/node/a", "int a;", None),
                 symbol("/node/b", "float b;", None),
@@ -979,6 +1060,40 @@ void stop [[noreturn]] (void);
                 symbol("/node/K_B", "K_B = 1", Some("1")),
                 symbol("/node/cond", "int cond;", None),
                 symbol("/node/cond", "long cond;", None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn type_and_variable_with_one_name_parse_symbols_returns_one_symbol() -> anyhow::Result<()> {
+        // C keeps the names of types apart from other names, but a path can't tell them apart.
+        let source = r"const struct addr { int port; } addr;
+struct conn {
+  enum state { IDLE } state;
+  struct peer { int id; } *next, peer, *last;
+};
+extern struct list { int size; } list;
+";
+
+        assert_eq!(
+            symbols(&c(source)?, source),
+            vec![
+                symbol("/addr", "const struct addr { int port; } addr;", None),
+                symbol("/addr/port", "int port;", None),
+                symbol(
+                    "/conn",
+                    "struct conn {\n  enum state { IDLE } state;\n  struct peer { int id; } *next, peer, *last;\n}",
+                    None
+                ),
+                symbol("/conn/state", "enum state { IDLE } state;", None),
+                symbol("/conn/state/IDLE", "IDLE", None),
+                symbol("/conn/peer", "struct peer { int id; } *next, peer", None),
+                symbol("/conn/peer/id", "int id;", None),
+                symbol("/conn/next", "*next", None),
+                symbol("/conn/last", "*last", None),
+                symbol("/list", "struct list { int size; }", None),
+                symbol("/list/size", "int size;", None),
             ]
         );
         Ok(())
@@ -1052,6 +1167,35 @@ private:
                     "std::function<void(int)> callback;",
                     None
                 ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn using_alias_of_a_type_parse_symbols_returns_the_members_of_the_type() -> anyhow::Result<()> {
+        // As in a `typedef`, a pointer to the type has no members.
+        let source = r"using Point = struct { int x; };
+using Pair = struct pair { int a; };
+using Mode = enum { DEV };
+using Ptr = struct node { int size; } *;
+";
+
+        assert_eq!(
+            symbols(&cpp(source)?, source),
+            vec![
+                symbol("/Point", "using Point = struct { int x; };", None),
+                symbol("/Point/x", "int x;", None),
+                symbol("/pair", "using Pair = struct pair { int a; };", None),
+                symbol("/Pair", "using Pair = struct pair { int a; };", None),
+                symbol("/pair/a", "int a;", None),
+                symbol("/Pair/a", "int a;", None),
+                symbol("/Mode", "using Mode = enum { DEV };", None),
+                symbol("/Mode/DEV", "DEV", None),
+                symbol("/DEV", "DEV", None),
+                symbol("/node", "using Ptr = struct node { int size; } *;", None),
+                symbol("/Ptr", "using Ptr = struct node { int size; } *;", None),
+                symbol("/node/size", "int size;", None),
             ]
         );
         Ok(())

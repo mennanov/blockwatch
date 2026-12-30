@@ -520,16 +520,18 @@ int helper(void) { return 0; }
   [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on `#/server` compares only the data.
 - **Types without a name:** the fields of an unnamed `union` or `struct` belong to the type around it (`#/server/fd`).
   With a field name, as in `struct { int x; } pos;`, only the field is a symbol (`#/server/pos`).
+- **A type and a variable with one name:** `struct addr { ... } addr;` is one symbol, `#/addr`, in a type too.
 - **Macros in a type:** the parser (`tree-sitter-c`, `tree-sitter-cpp`) can't expand them. A macro such as `Q_OBJECT`,
   or `GUARDED_BY(mu)` after a field, can be a syntax error. Then a path to the type or to that field fails. The fields
-  that a macro adds have no path.
+  that a macro adds have no path. In `struct { int x; } PACKED;`, the parser takes `PACKED` for the name of a field, so
+  `x` has no path. `__attribute__((packed))` works.
 - **Enums:** a constant of a plain `enum` has two paths, `#/color/RED` and `#/RED`. A constant of an `enum class` has
   only `#/Mode/Dev`, and one of an enum without a name only `#/RED`. In a class, a constant has one path:
   `#/Widget/Color/RED`, or `#/Widget/RED` when the enum has no name. So `same-as-symbols="paths"` on `#/color` compares
   the constants. When their names repeat the type, `same-as-pattern = '^/(?:COLOR_)?(?P<value>\w+)$'` matches
   `COLOR_RED` with `RED`.
-- **Types in a `typedef`:** the members sit under each name of the type (`#/throttle_mode_t/THROTTLE_A`), but not under
-  a pointer to it (`*throttle_mode_ptr`).
+- **Types in a `typedef` or `using`:** the members sit under each name of the type (`#/throttle_mode_t/THROTTLE_A`), but
+  not under a pointer to it (`*throttle_mode_ptr`).
 - **`#if` in a type:** the members of every branch count. One defined in two branches fails as a duplicate.
 - **`#define` inside an enum:** the parser can't read it. The macro has no path. A path to the enum, or to the constant
   after the macro, can fail with a syntax error. To avoid both, move the macro out of the enum.

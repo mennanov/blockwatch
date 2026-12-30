@@ -47,6 +47,9 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 - In C and C++, an enum constant inside an `#if` is a symbol. Before, it had no path, and a comparison of the whole file
   missed it.
+- In C and C++, `struct addr { ... } addr;` is one symbol. Before, `#/addr` failed as ambiguous.
+- In C and C++, a pointer to a function with a calling convention, such as `int (__stdcall *close)(void);`, is a symbol.
+  Before, it had no path.
 
 ## [0.23.4] - 2026-12-15
 
