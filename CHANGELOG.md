@@ -53,6 +53,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 - In C and C++, an enum constant inside an `#if` is a symbol. Before, it had no path, and a comparison of the whole file
   missed it.
+- A syntax error no longer stops every path in a namespace when the text that the parser skipped contains the name of the
+  namespace. The same goes for other names that only group symbols, such as the labels of an HCL block.
 - In C and C++, `struct addr { ... } addr;` is one symbol. Before, `#/addr` failed as ambiguous.
 - In C and C++, a pointer to a function with a calling convention, such as `int (__stdcall *close)(void);`, is a symbol.
   Before, it had no path.

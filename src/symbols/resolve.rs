@@ -97,11 +97,12 @@ impl Symbols {
     ///
     /// # Errors
     /// Returns [`ResolveError::Unreadable`] when `path` leads to an unreadable definition, or one
-    /// of its segments is a word the parser skipped. So does a filter whose key is unreadable in
-    /// one of the children. Returns [`ResolveError::NotFound`] when
-    /// no symbol matches `path`, and [`ResolveError::AmbiguousSymbol`] when several symbols match
-    /// `path`. Returns [`ResolveError::MissingParent`] when the path before a filter does not
-    /// exist, [`ResolveError::UnmatchedFilter`] when a filter matches no child, and
+    /// of its segments is a word the parser skipped and not only a scope, such as a namespace. So
+    /// does a filter whose key is unreadable in one of the children. Returns
+    /// [`ResolveError::NotFound`] when no symbol matches `path`, and
+    /// [`ResolveError::AmbiguousSymbol`] when several symbols match `path`. Returns
+    /// [`ResolveError::MissingParent`] when the path before a filter does not exist,
+    /// [`ResolveError::UnmatchedFilter`] when a filter matches no child, and
     /// [`ResolveError::AmbiguousFilter`] when it matches several.
     pub(crate) fn resolve(&self, path: &SymbolPath) -> Result<&Symbol, ResolveError<'_>> {
         Ok(self
@@ -185,7 +186,7 @@ impl Symbols {
     ///
     /// # Errors
     /// Returns [`Unreadable`] when `path` leads to an unreadable definition, a segment of `path` is
-    /// a word the parser skipped, or a filter compares an unreadable key.
+    /// a word the parser skipped and not only a scope, or a filter compares an unreadable key.
     pub(crate) fn resolve_all(&self, path: &SymbolPath) -> Result<Vec<&Symbol>, Unreadable<'_>> {
         if let Some(unreadable) = self.skipped_reason(path) {
             return Err(unreadable);
@@ -508,6 +509,57 @@ mod resolve_tests {
                 reason: "syntax error near b"
             }))
         );
+    }
+
+    /// The scope `/app`, such as a namespace, with `/app/x` and `/app/y`, and two symbols `/Shape`
+    /// with a scope of the same name, such as a Swift type in two `#if` branches and its extension,
+    /// with `/Shape/area`. The words `app`, `y`, `Shape` and `lost` were skipped. Also returns the
+    /// symbol of `/app/x`.
+    fn symbols_with_skipped_scope_names() -> (Symbols, Symbol) {
+        let x = key(0);
+        let mut tree = SymbolsBuilder::new();
+        let app = tree.add_scope(NodeId::ROOT, "app");
+        tree.add_symbol(app, "x", x.clone());
+        tree.add_symbol(app, "y", key(1));
+        tree.add_symbol(NodeId::ROOT, "Shape", key(2));
+        tree.add_symbol(NodeId::ROOT, "Shape", key(3));
+        let extension = tree.add_scope(NodeId::ROOT, "Shape");
+        tree.add_symbol(extension, "area", key(4));
+        tree.set_skipped(
+            ["app", "y", "Shape", "lost"]
+                .map(|word| (word.to_string(), format!("syntax error near {word}")))
+                .into(),
+        );
+        (tree.build(), x)
+    }
+
+    #[test]
+    fn path_under_a_scope_with_a_skipped_name_resolves() {
+        // The skipped text could open the scope again, but it doesn't hold the word `x`.
+        let (symbols, x) = symbols_with_skipped_scope_names();
+
+        assert_eq!(symbols.resolve(&path("/app/x")), Ok(&x));
+        assert_eq!(symbols.resolve_all(&path("/app/x")), Ok(vec![&x]));
+    }
+
+    #[test]
+    fn path_that_the_skipped_text_could_define_returns_its_reason() {
+        let (symbols, _) = symbols_with_skipped_scope_names();
+
+        for (skipped, reason) in [
+            ("/app", "syntax error near app"),
+            ("/app/y", "syntax error near y"),
+            ("/Shape/area", "syntax error near Shape"),
+            ("/Shape/y", "syntax error near Shape"),
+            ("/lost/x", "syntax error near lost"),
+            ("/~[x=1]/app/x", "syntax error near app"),
+        ] {
+            assert_eq!(
+                symbols.resolve(&path(skipped)),
+                Err(ResolveError::Unreadable(Unreadable { reason })),
+                "{skipped}"
+            );
+        }
     }
 
     #[test]

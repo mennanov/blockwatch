@@ -218,7 +218,7 @@ impl Node {
 pub(crate) struct Symbols {
     nodes: Vec<Node>,
     /// Words in the text that the parser had to skip, each with the reason to report. Every path
-    /// with one of them as a key segment is unreadable.
+    /// with one of them as a key segment is unreadable, unless the segment is only a scope in it.
     pub(crate) skipped: HashMap<String, String>,
 }
 
@@ -281,28 +281,41 @@ impl Symbols {
     }
 
     /// Why `path` can't be read reliably, if one of its key segments is a word the parser skipped.
-    /// When `path` has no filter and its definition is unreadable too, the reason is that of the
-    /// definition.
+    /// A segment that is only a scope in `path`, such as a namespace, doesn't count. When `path`
+    /// has no filter and its definition is unreadable too, the reason is that of the definition.
     pub(super) fn skipped_reason(&self, path: &SymbolPath) -> Option<Unreadable<'_>> {
-        let skipped = path.segments().iter().find_map(|segment| match segment {
-            Segment::Key(name) => self.skipped.get(name),
-            // A filter stands for a list item or a map entry, not for a name the file defines.
-            Segment::Filter(_) => None,
-        })?;
+        // Most files have no syntax error, so they don't pay for the walk below.
+        if self.skipped.is_empty() {
+            return None;
+        }
+        let mut reason = None;
+        let mut nodes = vec![self.root()];
+        let mut segments = path.segments().iter().peekable();
+        while let Some(segment) = segments.next() {
+            match segment {
+                Segment::Key(name) => {
+                    nodes = self.named_children(&nodes, name);
+                    // The skipped text could open a scope again. That matters only when it also
+                    // holds the last segment, which is checked on its own.
+                    let is_scope = segments.peek().is_some()
+                        && !nodes.is_empty()
+                        && nodes.iter().all(|node| node.is_scope());
+                    if !is_scope {
+                        reason = reason.or_else(|| self.skipped.get(name));
+                    }
+                }
+                // A filter stands for a list item or a map entry, not for a name the file defines.
+                // Which nodes it matches is not known here.
+                Segment::Filter(_) => nodes.clear(),
+            }
+        }
+        let reason = reason?;
         // A problem in the path's own definition is closer than a skipped word, so it is reported
         // first.
-        let nodes = path
-            .segments()
-            .iter()
-            .try_fold(vec![self.root()], |nodes, segment| match segment {
-                Segment::Key(name) => Some(self.named_children(&nodes, name)),
-                Segment::Filter(_) => None,
-            });
         nodes
             .into_iter()
-            .flatten()
             .find_map(Node::unreadable)
-            .or(Some(Unreadable { reason: skipped }))
+            .or(Some(Unreadable { reason }))
     }
 
     /// The children named `name` of each of `nodes`, in the order of `nodes` and then in document

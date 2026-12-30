@@ -356,7 +356,9 @@ A path follows the names in the code, from the outside in:
 - **Without a value**, such as a function or a type, it points at the whole definition: keywords and attributes
   included, comments above it left out.
 - **A name defined twice** fails as ambiguous.
-- **A syntax error** stops only the paths near it. So does a string that can't be decoded.
+- **A syntax error** stops only the paths near it, and those with a name from the text that the parser skipped. The name
+  of a namespace doesn't count: `Foo(app::x)` in that text stops `#/app/x`, but not `#/app/y`. A string that can't be
+  decoded stops its own path.
 
 ## Go
 
