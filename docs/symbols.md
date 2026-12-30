@@ -531,6 +531,13 @@ int helper(void) { return 0; }
   or `GUARDED_BY(mu)` after a field, can be a syntax error. Then a path to the type or to that field fails. The fields
   that a macro adds have no path. In `struct { int x; } PACKED;`, the parser takes `PACKED` for the name of a field, so
   `x` has no path. `__attribute__((packed))` works.
+- **Macros next to the name of a type:** `class API Foo { ... }` is `#/Foo`, with its members. The macro is ignored, also
+  with arguments (`struct ALIGN(16) Vec`), after the name (`struct Table FINAL`), or next to another one. When both words
+  could be the name, the one in capital letters is the macro. Two limits:
+  - A macro in lowercase isn't found before the name of an `enum` or an empty `struct`, as `enum api Mode { DEV };` looks
+    like the variable `Mode` of the type `enum api`.
+  - `struct API Foo;` is a variable `Foo`, as in `struct tm now;`. When the file defines `Foo` too, `#/Foo` fails as
+    ambiguous. `class API Foo;` works.
 - **Enums:** a constant of a plain `enum` has two paths, `#/color/RED` and `#/RED`. A constant of an `enum class` has
   only `#/Mode/Dev`, and one of an enum without a name only `#/RED`. In a class, a constant has one path:
   `#/Widget/Color/RED`, or `#/Widget/RED` when the enum has no name. So `same-as-symbols="paths"` on `#/color` compares

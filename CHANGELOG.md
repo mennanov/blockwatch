@@ -55,6 +55,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
   missed it.
 - A syntax error no longer stops every path in a namespace when the text that the parser skipped contains the name of the
   namespace. The same goes for other names that only group symbols, such as the labels of an HCL block.
+- In C and C++, a type with a macro next to its name, such as `class API Foo { ... }`, is a symbol with its members, and
+  the names after it in the file are found too. Before, the parser took `Foo` for a function, and `#/Foo` had no members.
 - In C and C++, `struct addr { ... } addr;` is one symbol. Before, `#/addr` failed as ambiguous.
 - In C and C++, a pointer to a function with a calling convention, such as `int (__stdcall *close)(void);`, is a symbol.
   Before, it had no path.
