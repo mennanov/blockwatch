@@ -32,6 +32,10 @@ cargo run -- list '<path or glob>' # print the blocks parsed from matching files
   is slightly nicer output or a rare edge case. Reword the message to fit the simple code instead. For example, join a
   list with `", "` rather than write a helper that prints "a, b or c". Every extra line is code someone must read and
   keep working.
+- Don't aim for the smallest diff. When you change code, refactor the code around the change if the result is clearer or
+  faster. Judge the final code as if you wrote it from scratch today. Code bolted onto an old shape does the same work
+  twice, and the reader has to work out why. For example, extend the loop that builds a list rather than add a second
+  loop that filters it. Ask first when the refactoring reaches past the code your change touches.
 - Make failures loud. When a value can't be computed, or an input can't be handled as asked, return an error that says
   the cause and, where possible, the fix. Never fall back to a default, and never skip a bad input with only a
   warning. Users don't notice warnings, so a silent fallback gives a wrong result that looks right. Output may be empty
