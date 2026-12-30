@@ -350,7 +350,7 @@ A path follows the names in the code, from the outside in:
 | A top-level name   | `consts.go#/MaxPorts`           |
 | A member of a type | `Config.java#/Config/MAX_PORTS` |
 
-The members of C and C++ types aren't symbols yet.
+The members of C and C++ types aren't symbols yet, except the constants of [enums](#c-and-c).
 
 - **With a value**, such as a constant, a symbol points at the value as written: `20 * 1024` stays `20 * 1024`. Two
   things change: a string loses its quotes and escapes, and `(32)` becomes `32`. To compare part of a value, use
@@ -485,7 +485,9 @@ require (
 
 static const int Retries = 3;
 
-typedef enum throttle_mode { THROTTLE_A, THROTTLE_B = 2 } throttle_mode_t;
+enum color { RED, GREEN = 2 };
+
+typedef enum throttle_mode { THROTTLE_A } throttle_mode_t;
 
 int helper(void) { return 0; }
 ```
@@ -496,19 +498,27 @@ int helper(void) { return 0; }
 | `#/FLAGS`           | `1u << 4`                                        |
 | `#/NAME`            | `abcd`                                           |
 | `#/Retries`         | `3`                                              |
+| `#/color`           | the whole enum                                   |
+| `#/color/RED`       | `RED`, as does `#/RED`. It has no value          |
+| `#/color/GREEN`     | `2`, as does `#/GREEN`                           |
 | `#/throttle_mode_t` | the whole `typedef`, as does `#/throttle_mode`   |
-| `#/THROTTLE_B`      | `2`                                              |
 | `#/helper`          | the whole function                               |
 
 - **Macros:** symbols everywhere (even inside `#if` or functions). Multi-line bodies keep backslashes; `#define FOO_H`
   -> `""`; function-like macros have no value. Macros defined in multiple `#if` branches fail as duplicates. Inline
   `/* */` comments inside a macro (`#define X 1 /* c */ + 2`) stop that macro (trailing comments work).
-- **Enums & declarations:** plain `enum` enumerators are top-level (`enum class` aren't). In `int a = 1, b = 2;`, each
-  name covers its own declarator. `template <...>` and `extern "C"` are included; `extern "C" { ... }` items are
-  top-level.
+- **Enums:** a constant of a plain `enum` has two paths, `#/color/RED` and `#/RED`. A constant of an `enum class` has
+  only `#/Mode/Dev`, and one of an enum without a name only `#/RED`. So
+  [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on `#/color` compares the constants. When
+  their names repeat the type, `same-as-pattern = '^/(?:COLOR_)?(?P<value>\w+)$'` matches `COLOR_RED` with `RED`.
+- **Enums in a `typedef`:** the constants sit under each name of the type (`#/throttle_mode_t/THROTTLE_A`), but not
+  under a pointer to it (`*throttle_mode_ptr`).
+- **`#if` in an enum:** the constants of every branch count. One defined in two branches fails as a duplicate.
+- **Declarations:** in `int a = 1, b = 2;`, each name covers its own declarator. `template <...>` and `extern "C"` are
+  included; `extern "C" { ... }` items are top-level.
 - **Strings:** decode C escapes and join adjacent literals; `R"(...)"` normalizes `\r\n` to `\n`; `L`/`u`/`U` strings
   and char literals stay raw.
-- **Not symbols:** prototypes, `extern` declarations, namespaces, class members, `Foo::bar`.
+- **Not symbols:** prototypes, `extern` declarations, namespaces, the members of a struct, union or class, `Foo::bar`.
 
 ## Python and Starlark
 

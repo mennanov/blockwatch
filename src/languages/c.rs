@@ -15,8 +15,9 @@ pub(super) fn parser() -> impl LanguageParser {
         .with_symbols(CSymbolsParser::new(&tree_sitter_c::LANGUAGE.into()))
 }
 
-/// Finds the top-level names of a C or C++ file: macros, variables, functions, types, and the
-/// enumerators of a plain `enum`.
+/// Finds the names of a C or C++ file: its macros, its top-level variables, functions and types,
+/// and the enumerators of each enum. An enumerator is a member of its type, and an enumerator of a
+/// plain `enum` is a top-level name too.
 pub(super) struct CSymbolsParser {
     parser: tree_sitter::Parser,
 }
@@ -117,11 +118,8 @@ fn definitions<'tree>(
             // The preprocessor keeps a macro until the end of the file, wherever it is defined.
             // So the walk enters every node, but only these keep the top level.
             (_, None) => Level::Nested,
-            (
-                "translation_unit" | "declaration_list" | "preproc_if" | "preproc_ifdef"
-                | "preproc_else" | "preproc_elif" | "preproc_elifdef",
-                Some(_),
-            ) => Level::Top,
+            ("translation_unit" | "declaration_list", Some(_)) => Level::Top,
+            (kind, Some(_)) if is_conditional(kind) => Level::Top,
             ("template_declaration" | "linkage_specification", Some(start)) => {
                 Level::Wrapped(start)
             }
@@ -145,6 +143,14 @@ fn definitions<'tree>(
     // A macro inside a type comes after the type's declarators in the walk.
     definitions.sort_by_key(|definition| definition.range.start);
     Ok(definitions)
+}
+
+/// Whether a node of `kind` is a branch of an `#if`, which holds the lines between its directives.
+fn is_conditional(kind: &str) -> bool {
+    matches!(
+        kind,
+        "preproc_if" | "preproc_ifdef" | "preproc_else" | "preproc_elif" | "preproc_elifdef"
+    )
 }
 
 /// The definitions that `node`, a node at the top level, makes. Each one starts at `start`.
@@ -206,30 +212,32 @@ fn declaration_definitions(declaration: Node<'_>, start: usize) -> Vec<Definitio
 }
 
 /// The definitions of `typedef`, which starts at `start`. Its names, such as `foo` and `foo_t`
-/// in `typedef struct foo {...} foo_t;`, make one definition. The enumerators of a plain `enum`
-/// make their own.
+/// in `typedef struct foo {...} foo_t;`, make one definition. The enumerators of an enum make
+/// their own, under each of its names.
 fn typedef_definitions<'tree>(
     typedef: Node<'tree>,
     start: usize,
     source: &str,
 ) -> Vec<Definition<'tree>> {
     let specifier = typedef.child_by_field_name("type");
-    let mut names: Vec<Node> = specifier.and_then(defined_type_name).into_iter().collect();
+    let mut type_names: Vec<Node> = specifier.and_then(defined_type_name).into_iter().collect();
+    let mut names = type_names.clone();
     let mut cursor = typedef.walk();
-    names.extend(
-        typedef
-            .children_by_field_name("declarator", &mut cursor)
-            .filter_map(declared_name)
-            .map(|(name, _)| name),
-    );
-    // `typedef struct foo {...} foo;` writes one name twice, for one type.
-    let mut seen = Vec::new();
-    names.retain(|name| {
-        let text = node_text(name, source);
-        let first = !seen.contains(&text);
-        seen.push(text);
-        first
-    });
+    for declarator in typedef.children_by_field_name("declarator", &mut cursor) {
+        let Some((name, _)) = declared_name(declarator) else {
+            continue;
+        };
+        // `typedef struct foo {...} foo;` writes one name twice, for one type.
+        let text = node_text(&name, source);
+        if names.iter().any(|other| node_text(other, source) == text) {
+            continue;
+        }
+        names.push(name);
+        // In `typedef enum {...} mode, *mode_ptr;`, `mode_ptr` is a pointer, so it has no members.
+        if name == declarator {
+            type_names.push(name);
+        }
+    }
     let mut definitions = Vec::new();
     if !names.is_empty() {
         definitions.push(Definition {
@@ -239,7 +247,9 @@ fn typedef_definitions<'tree>(
             value: None,
         });
     }
-    definitions.extend(specifier.into_iter().flat_map(enumerators));
+    if let Some(specifier) = specifier {
+        definitions.extend(enumerators(specifier, &type_names));
+    }
     definitions
 }
 
@@ -256,13 +266,14 @@ fn function_definition(function: Node<'_>, start: usize) -> Option<Definition<'_
 }
 
 /// The definitions of `specifier`, a struct, union, class or enum type that starts at `start`:
-/// the type's name when it has a body, and the enumerators of a plain `enum`.
+/// the type's name when it has a body, and the enumerators of an enum.
 fn type_definitions(specifier: Node<'_>, start: usize) -> Vec<Definition<'_>> {
-    let mut definitions: Vec<Definition> = defined_type_name(specifier)
+    let name = defined_type_name(specifier);
+    let mut definitions: Vec<Definition> = name
         .map(|name| Definition::new(Vec::new(), name, start..specifier.end_byte(), None))
         .into_iter()
         .collect();
-    definitions.extend(enumerators(specifier));
+    definitions.extend(enumerators(specifier, name.as_slice()));
     definitions
 }
 
@@ -275,29 +286,42 @@ fn defined_type_name(specifier: Node<'_>) -> Option<Node<'_>> {
         .filter(|name| name.kind() == "type_identifier")
 }
 
-/// The definitions of the enumerators of `specifier`, when it is a plain `enum`. C makes them
-/// global, so code refers to them without the type.
-fn enumerators(specifier: Node<'_>) -> Vec<Definition<'_>> {
+/// The definitions of the enumerators of `specifier`, a type, in any order, or none when it is not
+/// an enum with a body. Each enumerator is a member of every type in `type_names`, the names of the enum.
+/// An enumerator of a plain `enum` is a top-level name too.
+fn enumerators<'tree>(
+    specifier: Node<'tree>,
+    type_names: &[Node<'tree>],
+) -> Vec<Definition<'tree>> {
+    let Some(body) = specifier.child_by_field_name("body") else {
+        return Vec::new();
+    };
     let mut cursor = specifier.walk();
     // C++ keeps the enumerators of an `enum class` or `enum struct` inside the type, as `Mode::A`.
     let scoped = specifier
         .children(&mut cursor)
         .any(|child| matches!(child.kind(), "class" | "struct"));
-    let body = match specifier.child_by_field_name("body") {
-        Some(body) if specifier.kind() == "enum_specifier" && !scoped => body,
-        _ => return Vec::new(),
-    };
-    body.named_children(&mut cursor)
-        .filter(|child| child.kind() == "enumerator")
-        .filter_map(|enumerator| {
-            Some(Definition::new(
-                Vec::new(),
-                enumerator.child_by_field_name("name")?,
-                enumerator.byte_range(),
-                enumerator.child_by_field_name("value"),
-            ))
-        })
-        .collect()
+    let mut parents: Vec<Vec<Node>> = type_names.iter().map(|name| vec![*name]).collect();
+    if !scoped {
+        parents.push(Vec::new());
+    }
+    let mut definitions = Vec::new();
+    let mut pending = vec![body];
+    while let Some(node) = pending.pop() {
+        for child in node.named_children(&mut cursor) {
+            if is_conditional(child.kind()) {
+                pending.push(child);
+            } else if child.kind() == "enumerator"
+                && let Some(name) = child.child_by_field_name("name")
+            {
+                let value = child.child_by_field_name("value");
+                definitions.extend(parents.iter().map(|parents| {
+                    Definition::new(parents.clone(), name, child.byte_range(), value)
+                }));
+            }
+        }
+    }
+    definitions
 }
 
 /// The identifier that `declarator` declares, such as `p` in `*p = 0`, and whether it declares a
@@ -580,6 +604,19 @@ typedef struct foo { int x; } foo;
 typedef struct fwd fwd_t;
 typedef int (*cb_t)(int);
 enum { ANON = 5, NEXT };
+typedef enum { M_A } mode, *mode_ptr;
+enum Cond {
+  C_A,
+#if X
+  C_B = 1,
+#elif Y
+  C_B = 2,
+#elifdef Z
+  C_D,
+#else
+  C_C,
+#endif
+};
 struct S { int y; };
 union U { int u; };
 struct S2 { int y; } s2 = {1};
@@ -639,13 +676,37 @@ int cond = 1;
                     "typedef enum throttle_mode { T_A, T_B = 2 } throttle_mode_t;",
                     None
                 ),
+                symbol("/throttle_mode/T_A", "T_A", None),
+                symbol("/throttle_mode_t/T_A", "T_A", None),
                 symbol("/T_A", "T_A", None),
+                symbol("/throttle_mode/T_B", "T_B = 2", Some("2")),
+                symbol("/throttle_mode_t/T_B", "T_B = 2", Some("2")),
                 symbol("/T_B", "T_B = 2", Some("2")),
                 symbol("/foo", "typedef struct foo { int x; } foo;", None),
                 symbol("/fwd_t", "typedef struct fwd fwd_t;", None),
                 symbol("/cb_t", "typedef int (*cb_t)(int);", None),
                 symbol("/ANON", "ANON = 5", Some("5")),
                 symbol("/NEXT", "NEXT", None),
+                symbol("/mode", "typedef enum { M_A } mode, *mode_ptr;", None),
+                // A pointer to the type has none of its constants.
+                symbol("/mode_ptr", "typedef enum { M_A } mode, *mode_ptr;", None),
+                symbol("/mode/M_A", "M_A", None),
+                symbol("/M_A", "M_A", None),
+                symbol(
+                    "/Cond",
+                    "enum Cond {\n  C_A,\n#if X\n  C_B = 1,\n#elif Y\n  C_B = 2,\n#elifdef Z\n  C_D,\n#else\n  C_C,\n#endif\n}",
+                    None
+                ),
+                symbol("/Cond/C_A", "C_A", None),
+                symbol("/C_A", "C_A", None),
+                symbol("/Cond/C_B", "C_B = 1", Some("1")),
+                symbol("/C_B", "C_B = 1", Some("1")),
+                symbol("/Cond/C_B", "C_B = 2", Some("2")),
+                symbol("/C_B", "C_B = 2", Some("2")),
+                symbol("/Cond/C_D", "C_D", None),
+                symbol("/C_D", "C_D", None),
+                symbol("/Cond/C_C", "C_C", None),
+                symbol("/C_C", "C_C", None),
                 symbol("/S", "struct S { int y; }", None),
                 symbol("/U", "union U { int u; }", None),
                 symbol("/S2", "struct S2 { int y; }", None),
@@ -680,6 +741,8 @@ int inner = 1;
 #define NS_MACRO 1
 }
 enum class Mode { A, B };
+enum struct Level : int { LOW = 1 };
+enum class Declared : int;
 enum Color { RED, GREEN = 2 };
 class Widget { int m; };
 struct Point { int x; };
@@ -707,8 +770,14 @@ void stop [[noreturn]] (void);
             vec![
                 symbol("/NS_MACRO", "#define NS_MACRO 1", Some("1")),
                 symbol("/Mode", "enum class Mode { A, B }", None),
+                symbol("/Mode/A", "A", None),
+                symbol("/Mode/B", "B", None),
+                symbol("/Level", "enum struct Level : int { LOW = 1 }", None),
+                symbol("/Level/LOW", "LOW = 1", Some("1")),
                 symbol("/Color", "enum Color { RED, GREEN = 2 }", None),
+                symbol("/Color/RED", "RED", None),
                 symbol("/RED", "RED", None),
+                symbol("/Color/GREEN", "GREEN = 2", Some("2")),
                 symbol("/GREEN", "GREEN = 2", Some("2")),
                 symbol("/Widget", "class Widget { int m; }", None),
                 symbol("/Point", "struct Point { int x; }", None),

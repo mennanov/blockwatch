@@ -25,6 +25,9 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 - The fields of Go structs and the methods of Go interfaces are symbols: `#/Server/Port`, `#/Store/Get`. An embedded
   field has the name of its type: `*sync.Mutex` is `#/Server/Mutex`.
 - The keys of map and struct literals in Go variables are symbols, at any depth: `#/Limits/slug`, `#/Default/TLS/Cert`.
+- The constants of C and C++ enums are symbols under their type: `#/Color/RED` next to `#/RED` for a plain `enum`, and
+  `#/Mode/Dev` for an `enum class`. So `same-as-symbols="paths"` can compare an enum with one in another language, without
+  tags. See [C and C++](docs/symbols.md#c-and-c).
 
 ### Changed
 
@@ -33,7 +36,14 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 - `same-as-symbols="paths"` on a whole Go file now lists the members of types and the keys of literals. It lists
   `/Server/Port` where it listed `/Server`, `/Limits/slug` where it listed `/Limits`, and `/Mode/Red` next to `/Red`
   where it listed `/Mode` and `/Red`.
+- `same-as-symbols="paths"` on a whole C or C++ file now lists the constants of enums under their type: `/Mode/Dev` where
+  it listed `/Mode`, and `/Color/RED` next to `/RED` where it listed `/Color` and `/RED`.
 - A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
+
+### Fixed
+
+- In C and C++, an enum constant inside an `#if` is a symbol. Before, it had no path, and a comparison of the whole file
+  missed it.
 
 ## [0.23.4] - 2026-12-15
 
