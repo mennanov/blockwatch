@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.24.0] - 2026-12-30
+
 ### Added
 
 - Members of Rust types are symbols: enum variants (`#/LogLevel/Error`), the named fields of structs and unions
