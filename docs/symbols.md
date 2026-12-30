@@ -533,9 +533,12 @@ int helper(void) { return 0; }
   `x` has no path. `__attribute__((packed))` works.
 - **Macros next to the name of a type:** `class API Foo { ... }` is `#/Foo`, with its members. The macro is ignored, also
   with arguments (`struct ALIGN(16) Vec`), after the name (`struct Table FINAL`), or next to another one. When both words
-  could be the name, the one in capital letters is the macro. Two limits:
-  - A macro in lowercase isn't found before the name of an `enum` or an empty `struct`, as `enum api Mode { DEV };` looks
+  could be the name, the macro is the one in capital letters, or the one that starts with `__`. Four limits:
+  - When both words are in capitals, the first one is the macro. So `class JSON FINAL { ... }` is `#/FINAL`.
+  - A macro in lowercase isn't found before the name of an `enum` or an empty type, as `enum api Mode { DEV };` looks
     like the variable `Mode` of the type `enum api`.
+  - A variable of a type in capitals can look like a type. `enum MODE m{DEV};` and `struct RECT r{};` are read as a type
+    with the macro `MODE` or `RECT`. Write `MODE m{DEV};` or `struct RECT r = {};` instead.
   - `struct API Foo;` is a variable `Foo`, as in `struct tm now;`. When the file defines `Foo` too, `#/Foo` fails as
     ambiguous. `class API Foo;` works.
 - **Enums:** a constant of a plain `enum` has two paths, `#/color/RED` and `#/RED`. A constant of an `enum class` has

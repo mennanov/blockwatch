@@ -88,26 +88,28 @@ fn type_macros(root: Node<'_>, source: &str) -> Vec<Range<usize>> {
     let mut macros = Vec::new();
     walk_tree(root, |node| {
         macros.extend(type_macro(node, source));
-        // The names in a function have no path.
-        !is_function_with_body(node)
+        true
     });
     macros
 }
 
-/// Whether `node` is a function with a body, and not a type that the grammar takes for one.
-fn is_function_with_body(node: Node<'_>) -> bool {
-    node.kind() == "function_definition"
-        && std::iter::successors(node.child_by_field_name("declarator"), |declarator| {
-            declarator.child_by_field_name("declarator")
-        })
-        .any(|declarator| declarator.kind() == "function_declarator")
+/// Whether `function` is a function, and not a type such as `class API Foo {...}`, which the grammar
+/// takes for a function `Foo` that returns `class API`.
+fn is_real_function(function: Node<'_>) -> bool {
+    function
+        .child_by_field_name("declarator")
+        // In `struct ALIGN(sizeof(int)) Foo {...}`, `sizeof(int)` looks like a function.
+        .filter(|declarator| declarator.kind() != "parenthesized_declarator")
+        .and_then(declared_name)
+        .is_some_and(|(_, is_function)| is_function)
 }
 
 /// Where the macro next to the name of a type is, with its arguments, if `specifier` is the start of
-/// a type that the grammar can't read because of the macro. The grammar takes `class API` for the
-/// type, and `Foo` for a function in `class API Foo {...}` and a variable in `class API Foo;`.
-/// `source` is the text of the file.
+/// a type that the grammar can't read because of the macro. `source` is the text of the file.
 fn type_macro(specifier: Node<'_>, source: &str) -> Option<Range<usize>> {
+    // No real name is longer, macros and arguments included. Without a limit, each type in a broken
+    // file could search the rest of the file.
+    const MAX_LEN: usize = 1024;
     if !matches!(
         specifier.kind(),
         "class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier"
@@ -115,48 +117,120 @@ fn type_macro(specifier: Node<'_>, source: &str) -> Option<Range<usize>> {
         return None;
     }
     // The parser can make up an empty name. There is nothing to remove then.
-    let first = specifier
+    let name = specifier
         .child_by_field_name("name")
-        .filter(|name| !name.is_missing())?
-        .byte_range();
-    let after_first = source.get(first.end..)?;
-    let arguments = arguments_len(after_first)?;
-    let rest = after_first.get(arguments..)?;
-    let second = word(rest);
-    // In `class Foo {...}` and `class Foo final {...}`, no other name comes next to `Foo`.
-    let has_second = !second.is_empty() || rest.trim_start().starts_with("[[");
-    let is_first = arguments > 0 || is_upper_case(source.get(first.clone())?);
-    // The macro can come after the name, as in `struct Table FINAL_CLASS {...}`.
-    let is_second = !is_first && is_upper_case(second);
-    if !has_second || second == "final" || !is_type_with_macro(specifier, rest, is_first, is_second)
-    {
+        .filter(|name| !name.is_missing())?;
+    let end = source.floor_char_boundary(name.end_byte() + MAX_LEN);
+    let after_name = source.get(name.end_byte()..end)?;
+    let (arguments, rest) = after_name.split_at_checked(arguments_len(after_name)?)?;
+    let head = TypeHead {
+        first: node_text(&name, source),
+        has_arguments: !arguments.is_empty(),
+        rest,
+    };
+    if !head.has_second_name() || !is_type_with_macro(specifier, &head) {
         return None;
     }
-    if is_second {
-        let start = first.end + rest.find(second)?;
-        Some(start..start + second.len())
+    if head.is_second_macro() {
+        let start = name.end_byte() + rest.find(head.second())?;
+        Some(start..start + head.second().len())
     } else {
-        Some(first.start..first.end + arguments)
+        Some(name.start_byte()..name.end_byte() + arguments.len())
+    }
+}
+
+/// The names after the keyword of a type, such as `API Foo : public Base {` in
+/// `class API Foo : public Base {...}`. One of them can be a macro.
+struct TypeHead<'source> {
+    /// The first name.
+    first: &'source str,
+    /// Whether `(...)` comes after the first name, which makes it a macro.
+    has_arguments: bool,
+    /// The text after the first name and its arguments.
+    rest: &'source str,
+}
+
+impl TypeHead<'_> {
+    /// The word after the first name. It is empty if something else comes next.
+    fn second(&self) -> &str {
+        let rest = self.rest.trim_start();
+        let len = rest.find(|character| !is_word_character(character));
+        len.and_then(|len| rest.get(..len)).unwrap_or(rest)
+    }
+
+    /// Whether another name comes after the first one. In `class Foo {...}` and
+    /// `class Foo final {...}`, none does.
+    fn has_second_name(&self) -> bool {
+        // In `class API [[nodiscard]] Foo`, the name comes after the attribute.
+        self.second() != "final"
+            && (!self.second().is_empty() || self.rest.trim_start().starts_with("[["))
+    }
+
+    /// Whether the first name looks like a macro.
+    fn is_first_macro(&self) -> bool {
+        self.has_arguments || is_macro_name(self.first)
+    }
+
+    /// Whether the macro comes after the name, as in `struct Table FINAL_CLASS {...}`.
+    fn is_second_macro(&self) -> bool {
+        !self.is_first_macro() && is_macro_name(self.second())
+    }
+
+    /// The text after all the names, such as `: public Base {`.
+    fn after_names(&self) -> &str {
+        self.rest.trim_start_matches(|character: char| {
+            is_word_character(character) || character.is_whitespace()
+        })
     }
 }
 
 /// Whether `specifier` is the start of a type with a macro next to its name, and not of a variable
-/// such as `struct point p;`. `rest` is the text after the first name and its arguments. `is_first`
-/// and `is_second` tell which of the two names looks like a macro, if any.
-fn is_type_with_macro(specifier: Node<'_>, rest: &str, is_first: bool, is_second: bool) -> bool {
+/// such as `struct point p;`. `head` is the text after its keyword.
+fn is_type_with_macro(specifier: Node<'_>, head: &TypeHead) -> bool {
     let Some(parent) = specifier.parent() else {
         return false;
     };
+    match parent.kind() {
+        "function_definition" => return !is_real_function(parent),
+        "declaration" | "field_declaration" | "type_definition" | "ERROR" => {}
+        _ => return false,
+    }
+    let mut cursor = specifier.walk();
     let is_class = specifier.kind() == "class_specifier";
     let is_enum = specifier.kind() == "enum_specifier";
-    // `const struct point p{1, 2};` and `static class Foo foo;` are variables.
+    // `enum class` always starts a type, never a variable.
+    let is_enum_class = is_enum
+        && specifier
+            .children(&mut cursor)
+            .any(|child| matches!(child.kind(), "class" | "struct"));
+    // `const struct point p{};` and `static class Foo foo;` are variables.
     let has_qualifier = parent.start_byte() != specifier.start_byte();
-    match (parent.kind(), name_end(rest)) {
-        ("function_definition", _) | (_, Some(':')) | ("type_definition", Some('{')) => true,
-        // `struct point p{1, 2};` and `enum mode m{DEV};` are variables.
-        (_, Some('{')) => !has_qualifier && (is_class || is_first || (is_enum && is_second)),
-        // So is `struct DATE_TBL table;`, but nobody writes `class` for a variable.
-        (_, Some(';')) => !has_qualifier && is_class,
+    let after_names = head.after_names();
+    match after_names.chars().next() {
+        _ if is_enum_class => true,
+        // `Foo::origin` is a variable that a type declares.
+        Some(':') if after_names.starts_with("::") => false,
+        // In `enum mode m : 3;`, the number is the width of a field.
+        Some(':') if is_enum => after_names
+            .trim_start_matches(|character: char| {
+                is_word_character(character) || character.is_whitespace() || character == ':'
+            })
+            .starts_with('{'),
+        Some(':') => true,
+        Some('{') if parent.kind() == "type_definition" || head.has_arguments => true,
+        Some('{') if has_qualifier => false,
+        Some('{') if is_enum => head.is_first_macro() || head.is_second_macro(),
+        // The grammar takes a type with members for a function. So `struct RECT r{0, 0};` is a
+        // variable.
+        Some('{') => {
+            is_upper_case(head.first)
+                && after_names
+                    .trim_start_matches('{')
+                    .trim_start()
+                    .starts_with('}')
+        }
+        // `struct DATE_TBL table;` and `class Widget widget;` are variables.
+        Some(';') => is_class && !has_qualifier && head.is_first_macro(),
         _ => false,
     }
 }
@@ -171,8 +245,6 @@ fn arguments_len(text: &str) -> Option<usize> {
     for (index, character) in text.char_indices() {
         match character {
             '(' => depth += 1,
-            // Without its `)`, the search would run through the rest of the file.
-            '{' | ';' => return None,
             ')' => {
                 depth -= 1;
                 if depth == 0 {
@@ -185,32 +257,23 @@ fn arguments_len(text: &str) -> Option<usize> {
     None
 }
 
-/// The word at the start of `text`, after any spaces. It is empty if something else comes first.
-fn word(text: &str) -> &str {
-    let text = text.trim_start();
-    text.split(|character: char| !character.is_alphanumeric() && character != '_')
-        .next()
-        .unwrap_or_default()
+/// Whether `character` can be part of a name.
+fn is_word_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
 }
 
-/// The character after the words at the start of `text`, such as the `:` before the base types of a
-/// type, the `{` before a body, or the `;` of a type that is defined elsewhere. Returns `None` at the
-/// end of the file, and for the `:` before the width of a field.
-fn name_end(text: &str) -> Option<char> {
-    let is_in_word = |character: char| {
-        character.is_alphanumeric() || character.is_whitespace() || character == '_'
-    };
-    let rest = text.trim_start_matches(is_in_word);
-    // In `enum mode m : 3;`, the number is the width of a field.
-    let is_width = rest
-        .strip_prefix(':')
-        .is_some_and(|base| base.trim_start_matches(is_in_word).starts_with(';'));
-    rest.chars().next().filter(|_| !is_width)
+/// Whether `name` looks like a macro: it is in capital letters, or starts with `__`, as in
+/// `__packed`.
+fn is_macro_name(name: &str) -> bool {
+    name.starts_with("__") || is_upper_case(name)
 }
 
-/// Whether `word` is written like the name of a macro, such as `API_2`. A single letter isn't.
-fn is_upper_case(word: &str) -> bool {
-    word.len() > 1 && !word.contains(char::is_lowercase)
+/// Whether `name` is in capital letters, such as `API_2`. A single letter isn't enough, as it is
+/// often the name of a type.
+fn is_upper_case(name: &str) -> bool {
+    name.chars().nth(1).is_some()
+        && name.contains(char::is_uppercase)
+        && !name.contains(char::is_lowercase)
 }
 
 /// `source` with the end of each line of a preprocessor directive changed, where the grammar
@@ -1495,17 +1558,19 @@ namespace app { namespace { enum Mode { DEV }; } }
 
     #[test]
     fn type_with_an_export_macro_parse_symbols_returns_it_and_its_members() -> anyhow::Result<()> {
-        // A library marks the types it exports with a macro. `class API Later;` declares a type
-        // that is defined elsewhere.
+        // A library marks the types it exports with a macro. `class API Later;` and `enum class API
+        // Soon;` declare types that are defined elsewhere.
         let source = r"class API Widget { int a; void run(); };
-struct API Point : public Base { int x; };
+struct API Point : public A, public B { int x; };
 union API CELL { int i; };
 enum class API Mode : int { DEV };
-enum API Level { LOW };
+enum API Level : std::int8_t { LOW };
 template <class T> class API Box { T v; };
 struct API Empty {};
-class api Hidden {};
+enum class api Hidden { ON };
 class API Later;
+enum class API Mode : int;
+enum class API Soon;
 namespace app { class API Server { int port; }; }
 struct Outer { struct API Inner { int i; }; enum API Kind { ONE }; int last; };
 typedef struct API tag { int t; } tag_t;
@@ -1516,19 +1581,24 @@ typedef struct API tag { int t; } tag_t;
             vec![
                 symbol("/Widget", "class API Widget { int a; void run(); }", None),
                 symbol("/Widget/a", "int a;", None),
-                symbol("/Point", "struct API Point : public Base { int x; }", None),
+                symbol(
+                    "/Point",
+                    "struct API Point : public A, public B { int x; }",
+                    None
+                ),
                 symbol("/Point/x", "int x;", None),
                 symbol("/CELL", "union API CELL { int i; }", None),
                 symbol("/CELL/i", "int i;", None),
                 symbol("/Mode", "enum class API Mode : int { DEV }", None),
                 symbol("/Mode/DEV", "DEV", None),
-                symbol("/Level", "enum API Level { LOW }", None),
+                symbol("/Level", "enum API Level : std::int8_t { LOW }", None),
                 symbol("/Level/LOW", "LOW", None),
                 symbol("/LOW", "LOW", None),
                 symbol("/Box", "template <class T> class API Box { T v; }", None),
                 symbol("/Box/v", "T v;", None),
                 symbol("/Empty", "struct API Empty {}", None),
-                symbol("/Hidden", "class api Hidden {}", None),
+                symbol("/Hidden", "enum class api Hidden { ON }", None),
+                symbol("/Hidden/ON", "ON", None),
                 symbol("/app/Server", "class API Server { int port; }", None),
                 symbol("/app/Server/port", "int port;", None),
                 symbol(
@@ -1554,15 +1624,19 @@ typedef struct API tag { int t; } tag_t;
     fn type_with_other_macros_next_to_its_name_parse_symbols_returns_it_and_its_members()
     -> anyhow::Result<()> {
         // Several macros, macros with arguments, and a macro after the name. A word in capital
-        // letters is the macro.
-        let source = r"class API UNUSED Twice final : public Base { int t; };
+        // letters, or one that starts with `__`, is the macro.
+        let source = r#"class API UNUSED Twice final : public Base { int t; };
 struct ALIGN(16) Vec { float f; };
 class ÉTÉ Season { int s; };
-struct __aligned(sizeof(int)) PAIR { int p; };
+struct aligned(sizeof(int)) PAIR { int p; };
+struct aligned(8) Nothing {};
 class API [[nodiscard]] Marked { int m; };
+struct __packed GUID { int g; };
+struct Plain __packed { int l; };
 struct Table FINAL_CLASS : private Base { int id; };
 enum Offset UNDERLYING_TYPE { START = 4 };
-";
+class CAPABILITY("mutex") Mutex { int x; };
+"#;
 
         assert_eq!(
             symbols(&cpp(source)?, source),
@@ -1577,14 +1651,15 @@ enum Offset UNDERLYING_TYPE { START = 4 };
                 symbol("/Vec/f", "float f;", None),
                 symbol("/Season", "class ÉTÉ Season { int s; }", None),
                 symbol("/Season/s", "int s;", None),
-                symbol(
-                    "/PAIR",
-                    "struct __aligned(sizeof(int)) PAIR { int p; }",
-                    None
-                ),
+                symbol("/PAIR", "struct aligned(sizeof(int)) PAIR { int p; }", None),
                 symbol("/PAIR/p", "int p;", None),
+                symbol("/Nothing", "struct aligned(8) Nothing {}", None),
                 symbol("/Marked", "class API [[nodiscard]] Marked { int m; }", None),
                 symbol("/Marked/m", "int m;", None),
+                symbol("/GUID", "struct __packed GUID { int g; }", None),
+                symbol("/GUID/g", "int g;", None),
+                symbol("/Plain", "struct Plain __packed { int l; }", None),
+                symbol("/Plain/l", "int l;", None),
                 symbol(
                     "/Table",
                     "struct Table FINAL_CLASS : private Base { int id; }",
@@ -1594,6 +1669,12 @@ enum Offset UNDERLYING_TYPE { START = 4 };
                 symbol("/Offset", "enum Offset UNDERLYING_TYPE { START = 4 }", None),
                 symbol("/Offset/START", "START = 4", Some("4")),
                 symbol("/START", "START = 4", Some("4")),
+                symbol(
+                    "/Mutex",
+                    r#"class CAPABILITY("mutex") Mutex { int x; }"#,
+                    None
+                ),
+                symbol("/Mutex/x", "int x;", None),
             ]
         );
         Ok(())
@@ -1607,13 +1688,18 @@ enum mode m{DEV};
 struct DATE_TBL table;
 struct API *next = 0;
 struct API make() { return x; }
-const struct DATE_TBL date{1};
-static class Widget widget;
-struct S { enum MODE mode : 3; };
+const struct DATE_TBL date{};
+static class WIDGET widget;
+struct S { enum MODE mode : 3, other : WIDTH(2); };
+struct RECT rect{0, 0};
+class Point corner;
+class Point center{};
+struct __timespec now{};
+struct 点数 dot{};
+struct É letter{};
 struct T single{1};
 struct point ORIGIN{0, 0};
 struct DATE_TBL first = {1};
-int run() { struct DATE_TBL local{1}; return 0; }
 ";
 
         assert_eq!(
@@ -1624,20 +1710,70 @@ int run() { struct DATE_TBL local{1}; return 0; }
                 symbol("/table", "struct DATE_TBL table;", None),
                 symbol("/next", "struct API *next = 0;", Some("0")),
                 symbol("/make", "struct API make() { return x; }", None),
-                symbol("/date", "const struct DATE_TBL date{1};", Some("{1}")),
-                symbol("/widget", "static class Widget widget;", None),
-                symbol("/S", "struct S { enum MODE mode : 3; }", None),
-                symbol("/S/mode", "enum MODE mode : 3;", None),
+                symbol("/date", "const struct DATE_TBL date{};", Some("{}")),
+                symbol("/widget", "static class WIDGET widget;", None),
+                symbol(
+                    "/S",
+                    "struct S { enum MODE mode : 3, other : WIDTH(2); }",
+                    None
+                ),
+                symbol("/S/mode", "mode : 3", None),
+                symbol("/S/other", "other : WIDTH(2)", None),
+                symbol("/rect", "struct RECT rect{0, 0};", Some("{0, 0}")),
+                symbol("/corner", "class Point corner;", None),
+                symbol("/center", "class Point center{};", Some("{}")),
+                symbol("/now", "struct __timespec now{};", Some("{}")),
+                symbol("/dot", "struct 点数 dot{};", Some("{}")),
+                symbol("/letter", "struct É letter{};", Some("{}")),
                 symbol("/single", "struct T single{1};", Some("{1}")),
                 symbol("/ORIGIN", "struct point ORIGIN{0, 0};", Some("{0, 0}")),
                 symbol("/first", "struct DATE_TBL first = {1};", Some("{1}")),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn variable_with_the_keyword_of_its_type_in_a_function_parse_symbols_keeps_the_function()
+    -> anyhow::Result<()> {
+        let source = r"int run() { struct STAT s{}; return 0; }
+int &get() { struct STAT s{}; return x; }
+struct S { operator int() const { struct STAT s{}; return 0; } };
+auto fn = [] { struct STAT s{}; };
+int each() { for (struct foo f : items) {} return 0; }
+";
+
+        assert_eq!(
+            symbols(&cpp(source)?, source),
+            vec![
+                symbol("/run", "int run() { struct STAT s{}; return 0; }", None),
+                symbol("/get", "int &get() { struct STAT s{}; return x; }", None),
                 symbol(
-                    "/run",
-                    "int run() { struct DATE_TBL local{1}; return 0; }",
+                    "/S",
+                    "struct S { operator int() const { struct STAT s{}; return 0; } }",
+                    None
+                ),
+                symbol(
+                    "/fn",
+                    "auto fn = [] { struct STAT s{}; };",
+                    Some("[] { struct STAT s{}; }")
+                ),
+                symbol(
+                    "/each",
+                    "int each() { for (struct foo f : items) {} return 0; }",
                     None
                 ),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn variable_that_a_type_declares_leaf_paths_returns_no_error() -> anyhow::Result<()> {
+        // `Clock::epoch` has no path, but it is not a syntax error either.
+        let source = "struct tm Clock::epoch = {0};";
+
+        assert!(cpp(source)?.leaf_paths(SymbolRoot::File).is_ok());
         Ok(())
     }
 
