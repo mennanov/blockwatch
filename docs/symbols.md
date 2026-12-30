@@ -514,6 +514,9 @@ int helper(void) { return 0; }
 - **Enums in a `typedef`:** the constants sit under each name of the type (`#/throttle_mode_t/THROTTLE_A`), but not
   under a pointer to it (`*throttle_mode_ptr`).
 - **`#if` in an enum:** the constants of every branch count. One defined in two branches fails as a duplicate.
+- **`#define` inside an enum:** the parser (`tree-sitter-c`, `tree-sitter-cpp`) can't read it. The macro has no path. A
+  path to the enum, or to the constant after the macro, can fail with a syntax error. To avoid both, move the macro out
+  of the enum.
 - **Declarations:** in `int a = 1, b = 2;`, each name covers its own declarator. `template <...>` and `extern "C"` are
   included; `extern "C" { ... }` items are top-level.
 - **Strings:** decode C escapes and join adjacent literals; `R"(...)"` normalizes `\r\n` to `\n`; `L`/`u`/`U` strings

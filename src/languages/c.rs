@@ -234,7 +234,11 @@ fn typedef_definitions<'tree>(
         }
         names.push(name);
         // In `typedef enum {...} mode, *mode_ptr;`, `mode_ptr` is a pointer, so it has no members.
-        if name == declarator {
+        // An attribute, as in `mode [[deprecated]]`, leaves `mode` a name of the type.
+        if matches!(
+            declarator.kind(),
+            "type_identifier" | "attributed_declarator"
+        ) {
             type_names.push(name);
         }
     }
@@ -308,7 +312,16 @@ fn enumerators<'tree>(
     let mut definitions = Vec::new();
     let mut pending = vec![body];
     while let Some(node) = pending.pop() {
-        for child in node.named_children(&mut cursor) {
+        let mut previous = None;
+        for child in node.children(&mut cursor) {
+            // The grammar has no `#define` in an enum. In an `#if`, it can skip the `#define` of
+            // `#define N 3` and read `N` as an enumerator. So an error right before an enumerator
+            // is part of it.
+            let start = previous
+                .replace(child)
+                .filter(Node::is_error)
+                .unwrap_or(child)
+                .start_byte();
             if is_conditional(child.kind()) {
                 pending.push(child);
             } else if child.kind() == "enumerator"
@@ -316,7 +329,7 @@ fn enumerators<'tree>(
             {
                 let value = child.child_by_field_name("value");
                 definitions.extend(parents.iter().map(|parents| {
-                    Definition::new(parents.clone(), name, child.byte_range(), value)
+                    Definition::new(parents.clone(), name, start..child.end_byte(), value)
                 }));
             }
         }
@@ -743,6 +756,7 @@ int inner = 1;
 enum class Mode { A, B };
 enum struct Level : int { LOW = 1 };
 enum class Declared : int;
+typedef enum { OLD_A } Old [[deprecated]], *OldPtr [[deprecated]];
 enum Color { RED, GREEN = 2 };
 class Widget { int m; };
 struct Point { int x; };
@@ -774,6 +788,18 @@ void stop [[noreturn]] (void);
                 symbol("/Mode/B", "B", None),
                 symbol("/Level", "enum struct Level : int { LOW = 1 }", None),
                 symbol("/Level/LOW", "LOW = 1", Some("1")),
+                symbol(
+                    "/Old",
+                    "typedef enum { OLD_A } Old [[deprecated]], *OldPtr [[deprecated]];",
+                    None
+                ),
+                symbol(
+                    "/OldPtr",
+                    "typedef enum { OLD_A } Old [[deprecated]], *OldPtr [[deprecated]];",
+                    None
+                ),
+                symbol("/Old/OLD_A", "OLD_A", None),
+                symbol("/OLD_A", "OLD_A", None),
                 symbol("/Color", "enum Color { RED, GREEN = 2 }", None),
                 symbol("/Color/RED", "RED", None),
                 symbol("/RED", "RED", None),
@@ -1039,6 +1065,30 @@ const char *Fine = "ok";
             unresolved(&c(source)?, source, "/INSIDE")?,
             syntax_error(1, 1, "INSIDE")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn macro_inside_an_enum_parse_symbols_makes_its_name_unreadable() -> anyhow::Result<()> {
+        // The grammar has no `#define` in an enum. It skips the word `#define`, and reads `N` as an
+        // enumerator without a value.
+        let source = r"enum color {
+  RED,
+#ifndef N
+#define N 3
+#endif
+};
+";
+
+        let symbols = c(source)?;
+
+        assert!(symbols.resolve(&SymbolPath::parse("/color/RED")?).is_ok());
+        for path in ["/N", "/color/N"] {
+            assert_eq!(
+                unresolved(&c(source)?, source, path)?,
+                syntax_error(4, 1, "N")
+            );
+        }
         Ok(())
     }
 
