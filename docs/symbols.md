@@ -544,7 +544,7 @@ int helper(void) { return 0; }
 - **Strings:** decode C escapes and join adjacent literals; `R"(...)"` normalizes `\r\n` to `\n`; `L`/`u`/`U` strings
   and char literals stay raw.
 - **Not symbols:** prototypes, `extern` declarations, namespaces, methods, constructors, operators, `friend`
-  declarations, `Foo::bar`.
+  declarations, `Foo::bar`, and a macro call with a body, such as `TEST(Suite, Case) { ... }`.
 
 ## Python and Starlark
 

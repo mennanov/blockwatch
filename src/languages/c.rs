@@ -133,6 +133,7 @@ fn push_members<'tree>(
             "function_definition" => push_function(member, start, parents, walk),
             "struct_specifier" | "union_specifier" | "class_specifier" | "enum_specifier" => {
                 push_type(member, start, parents, walk);
+                push_unnamed_type(member, parents, walk);
             }
             "alias_declaration" => push_alias(member, start, parents, source, walk),
             _ => {}
@@ -188,7 +189,35 @@ fn push_namespace<'tree>(
             true
         });
     }
+    push_namespace_error(namespace, &parents, walk);
     walk.add_body(body, parents);
+}
+
+/// Adds to `walk` an unreadable name inside `parents`, the parents of the names in `namespace`, when
+/// the name or the `}` of `namespace` is not complete.
+fn push_namespace_error<'tree>(
+    namespace: Node<'tree>,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    // Without its `}`, the namespace takes in the names after it. With an error in its name, the
+    // names in it get a wrong path. A namespace has no definition that could hold the error, so an
+    // unreadable name stands for it. It is the keyword, as nothing in the file can have that name.
+    let mut cursor = namespace.walk();
+    let keyword = namespace
+        .children(&mut cursor)
+        .find(|child| child.kind() == "namespace");
+    let bad_name = namespace
+        .child_by_field_name("name")
+        .filter(Node::has_error);
+    let error = bad_name.or_else(|| {
+        let body = namespace.child_by_field_name("body")?;
+        let mut cursor = body.walk();
+        body.children(&mut cursor).find(Node::is_missing)
+    });
+    if let (Some(error), Some(keyword)) = (error, keyword) {
+        walk.add_definition(parents, keyword, error.byte_range(), None);
+    }
 }
 
 /// Adds to `walk` the definition of `enumerator`, such as `GREEN = 2`, inside `parents`.
@@ -248,14 +277,10 @@ fn push_fields<'tree>(
     walk: &mut NestedWalk<'tree>,
 ) {
     let fields = fields(declaration);
-    // Code reads the `a` in `struct S { union { int a; }; }` as `s.a`.
     if fields.is_empty()
         && let Some(specifier) = declaration.child_by_field_name("type")
-        && specifier.kind() != "enum_specifier"
-        && specifier.child_by_field_name("name").is_none()
-        && let Some(body) = specifier.child_by_field_name("body")
     {
-        walk.add_body(body, parents.to_vec());
+        push_unnamed_type(specifier, parents, walk);
     }
     let variables = fields
         .into_iter()
@@ -453,7 +478,8 @@ fn push_type_names<'tree>(
 }
 
 /// Adds to `walk` the definition of `function`, which starts at `start` inside `parents`, unless
-/// it is a method, or its name is not an identifier, such as `Foo::bar` or `operator==`.
+/// it is a method, or its name is not an identifier, such as `Foo::bar` or `operator==`. The grammar
+/// also reads `TEST(Suite, Case) {...}`, a call of a macro, as a function without a return type.
 fn push_function<'tree>(
     function: Node<'tree>,
     start: usize,
@@ -461,6 +487,7 @@ fn push_function<'tree>(
     walk: &mut NestedWalk<'tree>,
 ) {
     if !is_type(parents)
+        && function.child_by_field_name("type").is_some()
         && let Some((name, _)) = function
             .child_by_field_name("declarator")
             .and_then(declared_name)
@@ -482,6 +509,22 @@ fn push_type<'tree>(
         walk.add_definition(parents, name, start..specifier.end_byte(), None);
     }
     push_type_body(specifier, name.as_slice(), parents, walk);
+}
+
+/// Adds to `walk` the body of `specifier` inside `parents`, when it is a struct, union or class
+/// without a name. No variable has this type, so code reads the `a` in
+/// `struct S { union { int a; }; }` as `s.a`.
+fn push_unnamed_type<'tree>(
+    specifier: Node<'tree>,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    if specifier.kind() != "enum_specifier"
+        && specifier.child_by_field_name("name").is_none()
+        && let Some(body) = specifier.child_by_field_name("body")
+    {
+        walk.add_body(body, parents.to_vec());
+    }
 }
 
 /// Whether the innermost of `parents` is a type.
@@ -765,8 +808,8 @@ mod symbols_tests {
     use crate::languages::code_symbols::test_utils::{
         decode_error, symbol, symbols, syntax_error, unresolved, value, values,
     };
-    use crate::symbols::ResolveError;
-    use crate::symbols::SymbolPath;
+    use crate::position::LineIndex;
+    use crate::symbols::{ResolveError, SymbolPath, SymbolRoot};
 
     /// The symbols of `source`, a C file.
     fn c(source: &str) -> anyhow::Result<Symbols> {
@@ -983,6 +1026,7 @@ bool operator==(Point a, Point b) { return true; }
 [[nodiscard]] int attr(void) { return 0; }
 int unused [[maybe_unused]] = 1;
 void stop [[noreturn]] (void);
+TEST(Suite, Case) { run(); }
 "#;
 
         assert_eq!(
@@ -1247,7 +1291,7 @@ namespace fs = std::filesystem;
     fn unnamed_namespace_parse_symbols_adds_its_names_to_the_level_around_it() -> anyhow::Result<()>
     {
         // Code in the file uses these names without a prefix.
-        let source = r"namespace { int hidden = 1; }
+        let source = r"namespace { int hidden = 1; union { int low; }; }
 namespace app { namespace { enum Mode { DEV }; } }
 ";
 
@@ -1255,11 +1299,35 @@ namespace app { namespace { enum Mode { DEV }; } }
             symbols(&cpp(source)?, source),
             vec![
                 symbol("/hidden", "int hidden = 1;", Some("1")),
+                symbol("/low", "int low;", None),
                 symbol("/app/Mode", "enum Mode { DEV }", None),
                 symbol("/app/Mode/DEV", "DEV", None),
                 symbol("/app/DEV", "DEV", None),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_namespace_parse_symbols_stops_a_comparison_of_the_file() -> anyhow::Result<()> {
+        // Without its `}`, a namespace takes in the names after it. With an error in its name, its
+        // names get a wrong path.
+        for (source, line, column) in [
+            ("namespace app {\nnamespace net { int x; }\n", 2, 25),
+            ("namespace {\nnamespace net { int x; }\n", 2, 25),
+            ("namespace app:: { int x = 1; }\n", 1, 16),
+        ] {
+            let symbols = cpp(source)?;
+            let lines = LineIndex::new(source);
+            let paths = symbols
+                .leaf_paths(SymbolRoot::File)
+                .map_err(|error| error.reason(&lines));
+            assert_eq!(
+                paths,
+                Err(syntax_error(line, column, "namespace")),
+                "{source}"
+            );
+        }
         Ok(())
     }
 

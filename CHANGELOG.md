@@ -44,6 +44,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 - `same-as-symbols="paths"` on a whole C or C++ file now lists the members of types. It lists `/Point/x` where it listed
   `/Point`, `/Mode/Dev` where it listed `/Mode`, and `/Color/RED` next to `/RED` where it listed `/Color` and `/RED`.
   It also lists the names in namespaces, such as `/app/net/kMax`.
+- In C and C++, a macro call with a body, such as `TEST(Suite, Case) { ... }`, is no longer a function `#/TEST`. Nor is
+  a C function without a return type, such as `main() { ... }`.
 - In C++, a top-level name that a namespace without a name also defines in the same file is now ambiguous.
 - A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
 
