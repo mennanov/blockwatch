@@ -28,6 +28,9 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 - The constants of C and C++ enums are symbols under their type: `#/Color/RED` next to `#/RED` for a plain `enum`, and
   `#/Mode/Dev` for an `enum class`. So `same-as-symbols="paths"` can compare an enum with one in another language, without
   tags. See [C and C++](docs/symbols.md#c-and-c).
+- The fields, nested types and aliases of C and C++ structs, unions and classes are symbols: `#/Point/x`,
+  `#/Widget/Mode/Dev`. Methods are not. So `same-as-symbols="paths"` can compare a struct with a type in another
+  language.
 
 ### Changed
 
@@ -36,8 +39,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 - `same-as-symbols="paths"` on a whole Go file now lists the members of types and the keys of literals. It lists
   `/Server/Port` where it listed `/Server`, `/Limits/slug` where it listed `/Limits`, and `/Mode/Red` next to `/Red`
   where it listed `/Mode` and `/Red`.
-- `same-as-symbols="paths"` on a whole C or C++ file now lists the constants of enums under their type: `/Mode/Dev` where
-  it listed `/Mode`, and `/Color/RED` next to `/RED` where it listed `/Color` and `/RED`.
+- `same-as-symbols="paths"` on a whole C or C++ file now lists the members of types. It lists `/Point/x` where it listed
+  `/Point`, `/Mode/Dev` where it listed `/Mode`, and `/Color/RED` next to `/RED` where it listed `/Color` and `/RED`.
 - A raw Rust name loses its `r#` in a symbol path: `fn r#match` is now `#/match`. Before, it was `#/r%23match`.
 
 ### Fixed

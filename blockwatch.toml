@@ -149,13 +149,6 @@ same-as = 'src/attributes/mod.rs:attribute-names'
 same-as-format = 'identifier'
 same-as-pattern = '`(?P<value>[a-z-]+)`'
 
-# The skill and docs/symbols.md both say which languages have types without member symbols.
-[[block]]
-target = 'src/skill.md#/blockwatch/Symbols/Path syntax and discovery'
-name = 'skill-languages-without-members'
-same-as = 'docs/symbols.md#/Symbols/Programming languages'
-same-as-pattern = "members of (?P<value>.+) types aren't symbols yet"
-
 [[block]]
 target = 'src/skill.md#/blockwatch/Where blocks add value'
 name = 'where-blocks-add-value'

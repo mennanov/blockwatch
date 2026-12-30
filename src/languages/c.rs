@@ -7,6 +7,7 @@ use crate::position::{Position, character_column_at};
 use crate::symbols::{ScalarValue, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::{Context, anyhow};
 use std::borrow::Cow;
+use std::ops::Range;
 use tree_sitter::{Language, Node};
 
 /// Returns a [`LanguageParser`] for C, with its symbols.
@@ -16,8 +17,8 @@ pub(super) fn parser() -> impl LanguageParser {
 }
 
 /// Finds the names of a C or C++ file: its macros, its top-level variables, functions and types,
-/// and the enumerators of each enum. An enumerator is a member of its type, and an enumerator of a
-/// plain `enum` is a top-level name too.
+/// and the members of each type. The members are fields, nested types and enumerators, but not
+/// methods. An enumerator of a plain `enum` at the top level is a top-level name too.
 pub(super) struct CSymbolsParser {
     parser: tree_sitter::Parser,
 }
@@ -124,6 +125,7 @@ fn push_members<'tree>(
     for (member, start) in members(body) {
         match member.kind() {
             "enumerator" => push_enumerator(member, parents, walk),
+            "field_declaration" => push_fields(member, parents, walk),
             "declaration" => push_declaration(member, start, parents, walk),
             "type_definition" => push_typedef(member, start, parents, source, walk),
             "function_definition" => push_function(member, start, parents, walk),
@@ -195,6 +197,71 @@ fn push_alias<'tree>(
     if let Some(name) = alias.child_by_field_name("name") {
         walk.add_definition(parents, name, start..alias.end_byte(), None);
     }
+}
+
+/// Adds to `walk` the definitions of `declaration`, such as `int x = 0, y;` in the type that
+/// `parents` lead to: the type it defines, if any, and each field. A method gives none.
+fn push_fields<'tree>(
+    declaration: Node<'tree>,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    let fields = fields(declaration);
+    if let Some(specifier) = declaration.child_by_field_name("type") {
+        push_type(specifier, specifier.start_byte(), parents, walk);
+        // Code reads the `a` in `struct S { union { int a; }; }` as `s.a`.
+        if fields.is_empty()
+            && specifier.kind() != "enum_specifier"
+            && specifier.child_by_field_name("name").is_none()
+            && let Some(body) = specifier.child_by_field_name("body")
+        {
+            walk.add_body(body, parents.to_vec());
+        }
+    }
+    for field in fields {
+        if let Some((name, false)) = declared_name(field.declarator) {
+            walk.add_definition(parents, name, field.range, field.value);
+        }
+    }
+}
+
+/// One part of a declaration in a type, such as `y = 1` in `int x, y = 1;`.
+struct Field<'tree> {
+    /// The name with what surrounds it, such as `*next`. It can declare a method too.
+    declarator: Node<'tree>,
+    /// The default value, if any.
+    value: Option<Node<'tree>>,
+    /// Where the definition is. A field that is the only one covers the whole declaration.
+    range: Range<usize>,
+}
+
+/// The fields and methods that `declaration` declares, in document order. A declaration of only a
+/// type, such as `struct S {...};`, gives none.
+fn fields(declaration: Node<'_>) -> Vec<Field<'_>> {
+    let mut fields: Vec<Field> = Vec::new();
+    let mut cursor = declaration.walk();
+    for (index, child) in (0..).zip(declaration.children(&mut cursor)) {
+        let role = declaration.field_name_for_child(index);
+        if role == Some("declarator") {
+            fields.push(Field {
+                declarator: child,
+                value: None,
+                range: child.byte_range(),
+            });
+        } else if let Some(field) = fields.last_mut() {
+            // The value and the bit width of a field are not in its declarator, but right after it.
+            if role == Some("default_value") {
+                field.value = Some(child);
+                field.range.end = child.end_byte();
+            } else if child.kind() == "bitfield_clause" {
+                field.range.end = child.end_byte();
+            }
+        }
+    }
+    if let [only] = fields.as_mut_slice() {
+        only.range = declaration.byte_range();
+    }
+    fields
 }
 
 /// Adds to `walk` the definitions of `declaration`, such as `static const int E = 7;`, which starts
@@ -282,16 +349,17 @@ fn push_typedef<'tree>(
 }
 
 /// Adds to `walk` the definition of `function`, which starts at `start` inside `parents`, unless
-/// its name is not an identifier, such as `Foo::bar` or `operator==`.
+/// it is a method, or its name is not an identifier, such as `Foo::bar` or `operator==`.
 fn push_function<'tree>(
     function: Node<'tree>,
     start: usize,
     parents: &[Node<'tree>],
     walk: &mut NestedWalk<'tree>,
 ) {
-    if let Some((name, _)) = function
-        .child_by_field_name("declarator")
-        .and_then(declared_name)
+    if !is_type(parents)
+        && let Some((name, _)) = function
+            .child_by_field_name("declarator")
+            .and_then(declared_name)
     {
         walk.add_definition(parents, name, start..function.end_byte(), None);
     }
@@ -312,28 +380,36 @@ fn push_type<'tree>(
     push_type_body(specifier, name.as_slice(), parents, walk);
 }
 
-/// Adds to `walk` the body of `specifier`, when it is an enum with one, inside each of
-/// `type_names`, the names of the enum inside `parents`. The body of a plain `enum` is added inside
-/// `parents` too.
+/// Whether the innermost of `parents` is a type.
+fn is_type(parents: &[Node]) -> bool {
+    parents
+        .last()
+        .is_some_and(|name| name.kind() == "type_identifier")
+}
+
+/// Adds to `walk` the body of the type `specifier`, if it has one, inside each of `type_names`, the
+/// names of that type. The type sits inside `parents`. The body of a plain `enum` is added inside
+/// `parents` too, unless the enum has a name and sits in another type.
 fn push_type_body<'tree>(
     specifier: Node<'tree>,
     type_names: &[Node<'tree>],
     parents: &[Node<'tree>],
     walk: &mut NestedWalk<'tree>,
 ) {
-    let body = match specifier.child_by_field_name("body") {
-        Some(body) if specifier.kind() == "enum_specifier" => body,
-        _ => return,
+    let Some(body) = specifier.child_by_field_name("body") else {
+        return;
     };
     for name in type_names {
         walk.add_body(body, [parents, &[*name]].concat());
     }
     // C++ keeps the enumerators of an `enum class` or `enum struct` inside the type, as `Mode::A`.
     let mut cursor = specifier.walk();
-    let is_scoped = specifier
-        .children(&mut cursor)
-        .any(|child| matches!(child.kind(), "class" | "struct"));
-    if !is_scoped {
+    let is_plain_enum = specifier.kind() == "enum_specifier"
+        && !specifier
+            .children(&mut cursor)
+            .any(|child| matches!(child.kind(), "class" | "struct"));
+    // Inside another type, the enumerators of a named enum would mix with the fields of that type.
+    if is_plain_enum && (type_names.is_empty() || !is_type(parents)) {
         walk.add_body(body, parents.to_vec());
     }
 }
@@ -353,7 +429,9 @@ fn declared_name(mut declarator: Node<'_>) -> Option<(Node<'_>, bool)> {
     let mut is_function = false;
     loop {
         match declarator.kind() {
-            "identifier" | "type_identifier" => return Some((declarator, is_function)),
+            "identifier" | "type_identifier" | "field_identifier" => {
+                return Some((declarator, is_function));
+            }
             "function_declarator" => is_function = true,
             // In `(*f)(int)`, the parentheses make `f` a pointer to a function. In
             // `f [[noreturn]] (void)`, the attribute leaves `f` a function.
@@ -624,6 +702,7 @@ int g(void);
 int (g2)(void);
 typedef enum throttle_mode { T_A, T_B = 2 } throttle_mode_t;
 typedef struct foo { int x; } foo;
+typedef struct { int p; } pair, *pair_ptr;
 typedef struct fwd fwd_t;
 typedef int (*cb_t)(int);
 enum { ANON = 5, NEXT };
@@ -642,7 +721,7 @@ enum Cond {
 };
 struct S { int y; };
 union U { int u; };
-struct S2 { int y; } s2 = {1};
+static struct S2 { int y; } s2 = {1};
 struct T {
 #define IN_T 1
   int t;
@@ -706,6 +785,14 @@ int cond = 1;
                 symbol("/throttle_mode_t/T_B", "T_B = 2", Some("2")),
                 symbol("/T_B", "T_B = 2", Some("2")),
                 symbol("/foo", "typedef struct foo { int x; } foo;", None),
+                symbol("/foo/x", "int x;", None),
+                symbol("/pair", "typedef struct { int p; } pair, *pair_ptr;", None),
+                symbol(
+                    "/pair_ptr",
+                    "typedef struct { int p; } pair, *pair_ptr;",
+                    None
+                ),
+                symbol("/pair/p", "int p;", None),
                 symbol("/fwd_t", "typedef struct fwd fwd_t;", None),
                 symbol("/cb_t", "typedef int (*cb_t)(int);", None),
                 symbol("/ANON", "ANON = 5", Some("5")),
@@ -731,11 +818,15 @@ int cond = 1;
                 symbol("/Cond/C_C", "C_C", None),
                 symbol("/C_C", "C_C", None),
                 symbol("/S", "struct S { int y; }", None),
+                symbol("/S/y", "int y;", None),
                 symbol("/U", "union U { int u; }", None),
+                symbol("/U/u", "int u;", None),
+                symbol("/s2", "static struct S2 { int y; } s2 = {1};", Some("{1}")),
                 symbol("/S2", "struct S2 { int y; }", None),
-                symbol("/s2", "struct S2 { int y; } s2 = {1};", Some("{1}")),
+                symbol("/S2/y", "int y;", None),
                 symbol("/T", "struct T {\n#define IN_T 1\n  int t;\n}", None),
                 symbol("/IN_T", "#define IN_T 1", Some("1")),
+                symbol("/T/t", "int t;", None),
                 symbol("/t1", "t1", None),
                 symbol("/t2", "t2", None),
                 symbol("/f", "int f(void) { return 0; }", None),
@@ -774,7 +865,7 @@ using Alias = int;
 template <class T> using Ptr = T *;
 template <class T> constexpr T pi = T(3);
 template <class T> T id(T x) { return x; }
-template <class T> class Box {};
+template <class T> class Box { T v; };
 extern "C" {
 int k = 3;
 }
@@ -817,7 +908,9 @@ void stop [[noreturn]] (void);
                 symbol("/Color/GREEN", "GREEN = 2", Some("2")),
                 symbol("/GREEN", "GREEN = 2", Some("2")),
                 symbol("/Widget", "class Widget { int m; }", None),
+                symbol("/Widget/m", "int m;", None),
                 symbol("/Point", "struct Point { int x; }", None),
+                symbol("/Point/x", "int x;", None),
                 symbol("/Alias", "using Alias = int;", None),
                 symbol("/Ptr", "template <class T> using Ptr = T *;", None),
                 symbol(
@@ -826,7 +919,8 @@ void stop [[noreturn]] (void);
                     Some("T(3)")
                 ),
                 symbol("/id", "template <class T> T id(T x) { return x; }", None),
-                symbol("/Box", "template <class T> class Box {}", None),
+                symbol("/Box", "template <class T> class Box { T v; }", None),
+                symbol("/Box/v", "T v;", None),
                 symbol("/k", "int k = 3;", Some("3")),
                 symbol("/c_fn", r#"extern "C" int c_fn(void) { return 0; }"#, None),
                 symbol("/F", "constexpr auto F = 7;", Some("7")),
@@ -834,6 +928,130 @@ void stop [[noreturn]] (void);
                 symbol("/Str", r#"std::string Str{"s"};"#, Some(r#"{"s"}"#)),
                 symbol("/attr", "[[nodiscard]] int attr(void) { return 0; }", None),
                 symbol("/unused", "int unused [[maybe_unused]] = 1;", Some("1")),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn struct_parse_symbols_returns_its_fields_and_types() -> anyhow::Result<()> {
+        // A struct or union without a name adds its fields to the type around it, as code reads
+        // `node.a`. With a field name, it is one field.
+        let source = r"struct node {
+  int size;
+  struct node *next, *last;
+  unsigned low : 3, high : 4;
+  int (*callback)(int);
+  int items[2];
+  union { int a; struct { float b; }; };
+  struct { int hidden; } pos;
+  const struct part { int p; } first;
+  enum kind { K_A } kind_of;
+  enum { K_B = 1 };
+#ifdef X
+  int cond;
+#else
+  long cond;
+#endif
+};
+";
+
+        assert_eq!(
+            symbols(&c(source)?, source),
+            vec![
+                symbol("/node", source.trim_end().trim_end_matches(';'), None),
+                symbol("/node/size", "int size;", None),
+                symbol("/node/next", "*next", None),
+                symbol("/node/last", "*last", None),
+                symbol("/node/low", "low : 3", None),
+                symbol("/node/high", "high : 4", None),
+                symbol("/node/callback", "int (*callback)(int);", None),
+                symbol("/node/items", "int items[2];", None),
+                symbol("/node/a", "int a;", None),
+                symbol("/node/b", "float b;", None),
+                symbol("/node/pos", "struct { int hidden; } pos;", None),
+                symbol("/node/first", "const struct part { int p; } first;", None),
+                symbol("/node/part", "struct part { int p; }", None),
+                symbol("/node/part/p", "int p;", None),
+                symbol("/node/kind", "enum kind { K_A }", None),
+                symbol("/node/kind_of", "enum kind { K_A } kind_of;", None),
+                symbol("/node/kind/K_A", "K_A", None),
+                symbol("/node/K_B", "K_B = 1", Some("1")),
+                symbol("/node/cond", "int cond;", None),
+                symbol("/node/cond", "long cond;", None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn class_parse_symbols_returns_its_fields_and_types_without_its_methods() -> anyhow::Result<()>
+    {
+        // A comparison of a class checks its data, so adding a method can't break it.
+        let source = r#"class Widget : public Base {
+public:
+  Widget(int port);
+  Widget() {}
+  ~Widget();
+  static constexpr int kMax = 5;
+  enum class Mode { A };
+  enum State { IDLE };
+  using Ptr = Widget *;
+  typedef int Id;
+  struct Part { int size = 1; };
+  template <class T> struct Slot { T value; };
+  template <class T> static constexpr bool kIs = true;
+  int x = 0, y{1} /* the default */;
+  std::string name = "web";
+  int flag [[maybe_unused]] = 2;
+
+  void run();
+  virtual int stop() = 0;
+  int get() const { return x; }
+  int *raw();
+  template <class T> void visit(T t) {}
+  bool operator==(const Widget &other) const;
+  friend class Other;
+  using Base::close;
+
+private:
+  std::function<void(int)> callback;
+};
+"#;
+
+        assert_eq!(
+            symbols(&cpp(source)?, source),
+            vec![
+                symbol("/Widget", source.trim_end().trim_end_matches(';'), None),
+                symbol("/Widget/kMax", "static constexpr int kMax = 5;", Some("5")),
+                symbol("/Widget/Mode", "enum class Mode { A }", None),
+                symbol("/Widget/Mode/A", "A", None),
+                symbol("/Widget/State", "enum State { IDLE }", None),
+                symbol("/Widget/State/IDLE", "IDLE", None),
+                symbol("/Widget/Ptr", "using Ptr = Widget *;", None),
+                symbol("/Widget/Id", "typedef int Id;", None),
+                symbol("/Widget/Part", "struct Part { int size = 1; }", None),
+                symbol("/Widget/Part/size", "int size = 1;", Some("1")),
+                symbol(
+                    "/Widget/Slot",
+                    "template <class T> struct Slot { T value; }",
+                    None
+                ),
+                symbol("/Widget/Slot/value", "T value;", None),
+                symbol(
+                    "/Widget/kIs",
+                    "template <class T> static constexpr bool kIs = true;",
+                    Some("true")
+                ),
+                symbol("/Widget/x", "x = 0", Some("0")),
+                symbol("/Widget/y", "y{1}", Some("{1}")),
+                symbol("/Widget/name", r#"std::string name = "web";"#, Some("web")),
+                symbol("/Widget/flag", "int flag [[maybe_unused]] = 2;", Some("2")),
+                symbol(
+                    "/Widget/callback",
+                    "std::function<void(int)> callback;",
+                    None
+                ),
             ]
         );
         Ok(())

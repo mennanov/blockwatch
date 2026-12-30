@@ -350,8 +350,6 @@ A path follows the names in the code, from the outside in:
 | A top-level name   | `consts.go#/MaxPorts`           |
 | A member of a type | `Config.java#/Config/MAX_PORTS` |
 
-The members of C and C++ types aren't symbols yet, except the constants of [enums](#c-and-c).
-
 - **With a value**, such as a constant, a symbol points at the value as written: `20 * 1024` stays `20 * 1024`. Two
   things change: a string loses its quotes and escapes, and `(32)` becomes `32`. To compare part of a value, use
   `same-as-pattern`.
@@ -489,6 +487,12 @@ enum color { RED, GREEN = 2 };
 
 typedef enum throttle_mode { THROTTLE_A } throttle_mode_t;
 
+struct server {
+  int port;
+  char *host, *path;
+  union { int fd; void *handle; };
+};
+
 int helper(void) { return 0; }
 ```
 
@@ -502,26 +506,39 @@ int helper(void) { return 0; }
 | `#/color/RED`       | `RED`, as does `#/RED`. It has no value          |
 | `#/color/GREEN`     | `2`, as does `#/GREEN`                           |
 | `#/throttle_mode_t` | the whole `typedef`, as does `#/throttle_mode`   |
+| `#/server`          | the whole struct                                 |
+| `#/server/port`     | `int port;`                                      |
+| `#/server/host`     | `*host`                                          |
+| `#/server/fd`       | `int fd;`                                        |
 | `#/helper`          | the whole function                               |
 
 - **Macros:** symbols everywhere (even inside `#if` or functions). Multi-line bodies keep backslashes; `#define FOO_H`
   -> `""`; function-like macros have no value. Macros defined in multiple `#if` branches fail as duplicates. Inline
   `/* */` comments inside a macro (`#define X 1 /* c */ + 2`) stop that macro (trailing comments work).
+- **Members:** the fields, nested types and aliases of a struct, union or class, private ones too: `#/Widget/Part/size`.
+  A field with a default value points at the value: `5` for `static constexpr int kMax = 5;`. Methods aren't symbols, so
+  [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on `#/server` compares only the data.
+- **Types without a name:** the fields of an unnamed `union` or `struct` belong to the type around it (`#/server/fd`).
+  With a field name, as in `struct { int x; } pos;`, only the field is a symbol (`#/server/pos`).
+- **Macros in a type:** the parser (`tree-sitter-c`, `tree-sitter-cpp`) can't expand them. A macro such as `Q_OBJECT`,
+  or `GUARDED_BY(mu)` after a field, can be a syntax error. Then a path to the type or to that field fails. The fields
+  that a macro adds have no path.
 - **Enums:** a constant of a plain `enum` has two paths, `#/color/RED` and `#/RED`. A constant of an `enum class` has
-  only `#/Mode/Dev`, and one of an enum without a name only `#/RED`. So
-  [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) on `#/color` compares the constants. When
-  their names repeat the type, `same-as-pattern = '^/(?:COLOR_)?(?P<value>\w+)$'` matches `COLOR_RED` with `RED`.
-- **Enums in a `typedef`:** the constants sit under each name of the type (`#/throttle_mode_t/THROTTLE_A`), but not
-  under a pointer to it (`*throttle_mode_ptr`).
-- **`#if` in an enum:** the constants of every branch count. One defined in two branches fails as a duplicate.
-- **`#define` inside an enum:** the parser (`tree-sitter-c`, `tree-sitter-cpp`) can't read it. The macro has no path. A
-  path to the enum, or to the constant after the macro, can fail with a syntax error. To avoid both, move the macro out
-  of the enum.
-- **Declarations:** in `int a = 1, b = 2;`, each name covers its own declarator. `template <...>` and `extern "C"` are
-  included; `extern "C" { ... }` items are top-level.
+  only `#/Mode/Dev`, and one of an enum without a name only `#/RED`. In a class, a constant has one path:
+  `#/Widget/Color/RED`, or `#/Widget/RED` when the enum has no name. So `same-as-symbols="paths"` on `#/color` compares
+  the constants. When their names repeat the type, `same-as-pattern = '^/(?:COLOR_)?(?P<value>\w+)$'` matches
+  `COLOR_RED` with `RED`.
+- **Types in a `typedef`:** the members sit under each name of the type (`#/throttle_mode_t/THROTTLE_A`), but not under
+  a pointer to it (`*throttle_mode_ptr`).
+- **`#if` in a type:** the members of every branch count. One defined in two branches fails as a duplicate.
+- **`#define` inside an enum:** the parser can't read it. The macro has no path. A path to the enum, or to the constant
+  after the macro, can fail with a syntax error. To avoid both, move the macro out of the enum.
+- **Declarations:** in `int a = 1, b = 2;`, each name covers its own declarator, in a type too. `template <...>` and
+  `extern "C"` are included; `extern "C" { ... }` items are top-level.
 - **Strings:** decode C escapes and join adjacent literals; `R"(...)"` normalizes `\r\n` to `\n`; `L`/`u`/`U` strings
   and char literals stay raw.
-- **Not symbols:** prototypes, `extern` declarations, namespaces, the members of a struct, union or class, `Foo::bar`.
+- **Not symbols:** prototypes, `extern` declarations, namespaces, methods, constructors, operators, `friend`
+  declarations, `Foo::bar`.
 
 ## Python and Starlark
 

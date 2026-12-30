@@ -166,7 +166,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
   - **Go modules:** `go.mod#/go`, `#/module`, `#/toolchain`, and versions at `#/require/golang.org~1x~1mod`.
   - **Dotenv:** `KEY=VALUE` assignments (`.env#/PORT`); `"..."` decodes escapes, `'...'` and `` `...` `` stay literal.
   - **Programming languages:** top-level names (`consts.go#/MaxPorts`), members (`#/Config/MAX_PORTS`), enum constants
-    (`#/Mode/Red`), Go/Python/JS/TS keys. Other members of C and C++ types aren't symbols yet. Only strings are decoded.
+    (`#/Mode/Red`), Go/Python/JS/TS keys. C and C++ methods aren't symbols. Only strings are decoded.
   - **HCL / Dockerfile:** block keys (`main.tf#/variable/region/default`) and stages (`#/0`, `#/builder`).
 - **Check paths with the CLI:** a missing key is a violation (exit `1`) that prints `"did you mean: ..."` suggestions,
   and `blockwatch explain FILE:NAME` prints the exact extracted text.
