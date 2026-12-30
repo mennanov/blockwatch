@@ -113,7 +113,8 @@ impl<'source> TypeHead<'source> {
             rest = skip_spaces_comments_and_attributes(rest);
             let after_word = rest.trim_start_matches(is_word_character);
             let text = rest.strip_suffix(after_word).unwrap_or_default();
-            if text.is_empty() {
+            // `const` can't stand before the name of a type. `struct point const p{};` is a variable.
+            if text.is_empty() || matches!(text, "const" | "volatile") {
                 return Self { words, rest };
             }
             let after_arguments = skip_arguments(after_word);
@@ -183,8 +184,9 @@ fn is_type_with_macro(specifier: Node<'_>, head: &TypeHead) -> bool {
             })
             .starts_with('{'),
         Some(':') => true,
-        Some('{') if parent.kind() == "type_definition" || has_members(head.rest) => true,
-        Some('{') if head.words.iter().any(|word| word.has_arguments) => true,
+        // The members of a type are a syntax error in the value of a variable. A variable whose value
+        // holds a `;`, such as `struct Url u{"a;b"};`, has no error.
+        Some('{') if parent.has_error() => true,
         Some('{') if has_qualifier => false,
         Some('{') if is_enum => head.words.iter().any(HeadWord::is_macro),
         // `struct RECT r{0, 0};` is a variable.
@@ -199,22 +201,6 @@ fn is_type_with_macro(specifier: Node<'_>, head: &TypeHead) -> bool {
 fn is_empty_body(text: &str) -> bool {
     text.strip_prefix('{')
         .is_some_and(|body| body.trim_start().starts_with('}'))
-}
-
-/// Whether the `{...}` at the start of `text` holds a declaration, such as `{ int x; }`, and not
-/// values, such as `{0, 0}`.
-fn has_members(text: &str) -> bool {
-    let mut depth = 0_usize;
-    for character in text.chars() {
-        match character {
-            '{' => depth += 1,
-            '}' if depth <= 1 => return false,
-            '}' => depth -= 1,
-            ';' => return true,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// `text` without the spaces, comments and `[[...]]` attributes at its start.
@@ -238,8 +224,13 @@ fn skip_arguments(text: &str) -> &str {
     }
     let mut depth = 0_usize;
     let mut in_string = false;
-    for (index, character) in arguments.char_indices() {
+    let mut characters = arguments.char_indices();
+    while let Some((index, character)) = characters.next() {
         match character {
+            // In `"\""`, the second `"` doesn't end the string.
+            '\\' => {
+                characters.next();
+            }
             '"' => in_string = !in_string,
             _ if in_string => {}
             '(' => depth += 1,
@@ -392,6 +383,7 @@ class API /* exported */ Noted { int n; };
 class API // exported
     Lined { int e; };
 class DEPRECATED("see :)") Old { int o; };
+class DEPRECATED("a \" (") Older { int r; };
 struct __packed GUID { int g; };
 struct Plain __packed { int l; };
 struct Table FINAL_CLASS : private Base { int id; };
@@ -433,6 +425,12 @@ class CAPABILITY("mutex") Mutex { int x; };
                 symbol("/Lined/e", "int e;", None),
                 symbol("/Old", r#"class DEPRECATED("see :)") Old { int o; }"#, None),
                 symbol("/Old/o", "int o;", None),
+                symbol(
+                    "/Older",
+                    r#"class DEPRECATED("a \" (") Older { int r; }"#,
+                    None
+                ),
+                symbol("/Older/r", "int r;", None),
                 symbol("/GUID", "struct __packed GUID { int g; }", None),
                 symbol("/GUID/g", "int g;", None),
                 symbol("/Plain", "struct Plain __packed { int l; }", None),
@@ -466,6 +464,7 @@ class CAPABILITY("mutex") Mutex { int x; };
     struct API Inner { enum { ON } state; int i; };
     union API Cell { int c; } cell;
     enum API Kind { ONE };
+    const struct API Fixed { int f; } fixed;
     int last;
 };
 ";
@@ -487,6 +486,13 @@ class CAPABILITY("mutex") Mutex { int x; };
                 symbol("/Outer/Cell/c", "int c;", None),
                 symbol("/Outer/Kind", "enum API Kind { ONE }", None),
                 symbol("/Outer/Kind/ONE", "ONE", None),
+                symbol(
+                    "/Outer/fixed",
+                    "const struct API Fixed { int f; } fixed;",
+                    None
+                ),
+                symbol("/Outer/Fixed", "struct API Fixed { int f; }", None),
+                symbol("/Outer/Fixed/f", "int f;", None),
                 symbol("/Outer/last", "int last;", None),
             ]
         );
@@ -496,7 +502,7 @@ class CAPABILITY("mutex") Mutex { int x; };
     #[test]
     fn variable_of_a_struct_or_enum_type_parse_symbols_stays_a_variable() -> anyhow::Result<()> {
         // These look like a type with a macro before its name.
-        let source = r"struct point p{1, 2};
+        let source = r#"struct point p{1, 2};
 enum mode m{DEV};
 struct DATE_TBL table;
 struct API *next = 0;
@@ -514,7 +520,15 @@ struct T single{1};
 struct point ORIGIN{0, 0};
 class RECT corner_of(1);
 struct DATE_TBL first = {1};
-";
+struct Url link{"a;b"};
+const struct Url fixed_link{"a;b"};
+struct Mark mark{';'};
+struct Handler handler{[] { return; }};
+struct Config config{1 /* ; */};
+class WIDGET const frozen;
+struct RECT const empty{};
+struct RECT volatile shared{};
+"#;
 
         assert_eq!(
             symbols(&cpp(source)?, source),
@@ -543,6 +557,26 @@ struct DATE_TBL first = {1};
                 symbol("/ORIGIN", "struct point ORIGIN{0, 0};", Some("{0, 0}")),
                 symbol("/corner_of", "class RECT corner_of(1);", Some("(1)")),
                 symbol("/first", "struct DATE_TBL first = {1};", Some("{1}")),
+                symbol("/link", r#"struct Url link{"a;b"};"#, Some(r#"{"a;b"}"#)),
+                symbol(
+                    "/fixed_link",
+                    r#"const struct Url fixed_link{"a;b"};"#,
+                    Some(r#"{"a;b"}"#)
+                ),
+                symbol("/mark", "struct Mark mark{';'};", Some("{';'}")),
+                symbol(
+                    "/handler",
+                    "struct Handler handler{[] { return; }};",
+                    Some("{[] { return; }}")
+                ),
+                symbol(
+                    "/config",
+                    "struct Config config{1 /* ; */};",
+                    Some("{1 /* ; */}")
+                ),
+                symbol("/frozen", "class WIDGET const frozen;", None),
+                symbol("/empty", "struct RECT const empty{};", Some("{}")),
+                symbol("/shared", "struct RECT volatile shared{};", Some("{}")),
             ]
         );
         Ok(())
