@@ -1281,15 +1281,17 @@ end
 - **Control flow:** the branches of `if`, `unless`, `case` and `begin` count (the same name in two branches fails). Loops
   don't.
 - **Spans:** cover the whole statement, such as `private def ...`, `X = 1 unless defined?(X)` and `X = y or abort`. A
-  `sig { ... }` on the line above is left out.
+  `sig { ... }` on the line above is left out. A statement with a heredoc goes on up to the end of its text.
 - **Strings:** decode Ruby escapes in `'...'`, `"..."`, `%q()`, `%Q()` and `%()`, and join `"a" "b"`. Strings with
   `#{x}` stay as written. `"\cA"`, `"\C-a"`, `"\M-a"` and bytes that aren't UTF-8 text (`"\xFF"`) stop their path.
-- **Heredocs:** stop the path of a statement that ends on the line where the heredoc starts, such as `SQL = <<~EOS`. They
-  also stop `b` in `{ a: <<~EOS, b: [`, when `b` goes on after the text.
+- **Heredocs:** `SQL = <<~EOS` is the text up to `EOS`, without the indent that `<<~` leaves out. `<<~'EOS'` keeps its
+  escapes. With `#{x}`, or inside a call or an array, the value stays as written, with the text of the heredoc after it.
+- **Text of another heredoc:** in `{ a: <<~EOS, b: [`, `b` stops its path when it goes on after the text of `a`.
 - **Not symbols:** what a method call defines (`attr_reader`, `define_method`, Rails' `enum`), code in a block, code in
   a method, `alias`, and anything after `__END__`.
-- **Parser limit:** the parser reads some symbols of special variables, such as `:$:` and `:$'`, as a
-  [syntax error](#programming-languages).
+- **Parser limits:** the parser reads some symbols of special variables, such as `:$:` and `:$'`, as a
+  [syntax error](#programming-languages). After a heredoc inside the `#{...}` of another one, it reads the rest of the
+  file as text, so nothing after it is a symbol.
 
 ## Shell
 

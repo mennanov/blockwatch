@@ -5,9 +5,11 @@ use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, TreeSitterCommentsParser,
     blank_line_marker, comment_visitor, node_text, walk_tree,
 };
+use crate::symbols::ScalarValue;
 use anyhow::{anyhow, bail};
 use std::borrow::Cow;
 use std::iter::{self, Peekable};
+use std::ops::Range;
 use std::str::Chars;
 use tree_sitter::Node;
 
@@ -26,11 +28,16 @@ struct Ruby;
 impl CodeLanguage for Ruby {
     /// The definitions under `root`, the root of a Ruby file's syntax tree, with the members of its
     /// modules and classes and the keys of its hashes, in document order. A module, class or hash
-    /// comes before what it holds.
+    /// comes before what it holds. A definition goes on up to the end of the heredocs in it.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
-        code_symbols::nested_definitions(root, |body, parents, walk| {
+        let mut definitions = code_symbols::nested_definitions(root, |body, parents, walk| {
             push_members(body, parents, source, walk);
-        })
+        });
+        let heredocs = heredocs(root);
+        for definition in &mut definitions {
+            add_heredocs(definition, &heredocs, source);
+        }
+        definitions
     }
 
     /// Decodes a Ruby string, or several written one after the other, which Ruby joins. A symbol
@@ -101,7 +108,7 @@ fn push_members<'tree>(
         match member.kind() {
             "assignment" | "operator_assignment" => {
                 let (names, value) = assigned(member, source);
-                push_definition(statement, parents, names, value, source, walk);
+                push_definition(statement, parents, names, value, walk);
             }
             "pair" => push_pair(member, parents, source, walk),
             "method" | "singleton_method" => {
@@ -126,14 +133,13 @@ fn push_definition<'tree>(
     parents: &[Node<'tree>],
     names: Vec<Node<'tree>>,
     value: Option<Node<'tree>>,
-    source: &str,
     walk: &mut NestedWalk<'tree>,
 ) {
     let definition = Definition {
         parents: parents.to_vec(),
         names,
         range: statement.byte_range(),
-        value: heredoc_problem(statement, source).or_else(|| value.map(Value::Initializer)),
+        value: value.map(Value::Initializer),
     };
     walk.add(definition, value.filter(|value| value.kind() == "hash"));
 }
@@ -149,7 +155,7 @@ fn push_pair<'tree>(
         let value = pair
             .child_by_field_name("value")
             .map(|value| without_freeze(value, source));
-        push_definition(pair, parents, vec![key], value, source, walk);
+        push_definition(pair, parents, vec![key], value, walk);
     }
 }
 
@@ -167,7 +173,7 @@ fn push_method<'tree>(
         // The grammar reads such a name, but Ruby rejects it.
         && !matches!(name.kind(), "simple_symbol" | "delimited_symbol")
     {
-        push_definition(statement, parents, vec![name], None, source, walk);
+        walk.add_definition(parents, name, statement.byte_range(), None);
     }
 }
 
@@ -182,10 +188,8 @@ fn push_class<'tree>(
 ) {
     let path = class_path(class, parents, source);
     if let Some((name, parents)) = path.split_last() {
-        push_definition(statement, parents, vec![*name], None, source, walk);
-        if let Some(body) = class.child_by_field_name("body") {
-            walk.add_body(body, path);
-        }
+        let body = class.child_by_field_name("body");
+        walk.add_definition_with_body(parents, *name, statement.byte_range(), None, body);
     }
 }
 
@@ -339,46 +343,186 @@ fn is_class_method(name: &Node) -> bool {
     }
 }
 
-/// The problem with reading `statement` when it holds only the start or only the text of a heredoc.
-/// The text starts on the line after the start. So it comes after a statement that ends on the
-/// first line, and inside the next statement on that line, if that one goes on.
-fn heredoc_problem<'tree>(statement: Node<'tree>, source: &str) -> Option<Value<'tree>> {
-    let mut starts = Vec::new();
-    let mut other_text = None;
-    walk_tree(statement, |node| {
+/// A heredoc. Its text starts on the line after its start, such as `<<~SQL`. The rest of the
+/// statement comes in between.
+struct Heredoc<'tree> {
+    start: Node<'tree>,
+    /// From the end of the line that `start` is on to the end marker.
+    text: Node<'tree>,
+}
+
+/// The heredocs under `root`, in document order. Their texts are in the same order.
+fn heredocs(root: Node<'_>) -> Vec<Heredoc<'_>> {
+    let (mut starts, mut texts) = (Vec::new(), Vec::new());
+    walk_tree(root, |node| {
         match node.kind() {
             "heredoc_beginning" => starts.push(node),
-            "heredoc_body" if starts.pop().is_none() => {
-                other_text = other_text.or(Some(node));
-            }
+            "heredoc_body" => texts.push(node),
             _ => {}
         }
         true
     });
-    other_text
-        .or_else(|| starts.first().copied())
-        .map(|heredoc| {
-            Value::Undecodable(
-                code_symbols::position(&heredoc, source),
-                anyhow!("heredocs are not supported"),
-            )
+    starts
+        .into_iter()
+        .zip(texts)
+        .map(|(start, text)| Heredoc { start, text })
+        .collect()
+}
+
+/// The part of `heredocs`, the heredocs of a file, that start in `range`.
+fn starting_in<'a, 'tree>(
+    heredocs: &'a [Heredoc<'tree>],
+    range: &Range<usize>,
+) -> &'a [Heredoc<'tree>] {
+    let count_before =
+        |offset| heredocs.partition_point(|heredoc| heredoc.start.start_byte() < offset);
+    &heredocs[count_before(range.start)..count_before(range.end)]
+}
+
+/// Adds the text of the heredocs that start in `definition` to its range and its value. `heredocs`
+/// are the heredocs of the file. The definition becomes unreadable when it goes on after the text
+/// of a heredoc that starts in front of it, as `b` does in `{ a: <<~SQL, b: [`.
+fn add_heredocs<'tree>(
+    definition: &mut Definition<'tree>,
+    heredocs: &[Heredoc<'tree>],
+    source: &str,
+) {
+    let range = definition.range.clone();
+    let texts_before = heredocs.partition_point(|heredoc| heredoc.text.start_byte() < range.start);
+    if let Some(other) = heredocs.get(texts_before)
+        && other.start.start_byte() < range.start
+        && other.text.start_byte() < range.end
+    {
+        definition.value = Some(Value::Undecodable(
+            code_symbols::position(&other.text, source),
+            anyhow!("it has the text of a heredoc that starts in front of it"),
+        ));
+        return;
+    }
+    if let Some(last) = starting_in(heredocs, &range).last() {
+        definition.range.end = range.end.max(last.text.end_byte());
+    }
+    if let Some(Value::Initializer(value)) = definition.value
+        && let Some(read) =
+            value_with_heredocs(value, starting_in(heredocs, &value.byte_range()), source)
+    {
+        definition.value = Some(read);
+    }
+}
+
+/// The value of `value`, an initializer in which `heredocs` start: the text of a heredoc, or else
+/// `value` as written, with the texts that come after it. `None` when no text comes after it.
+fn value_with_heredocs<'tree>(
+    value: Node<'tree>,
+    heredocs: &[Heredoc<'tree>],
+    source: &str,
+) -> Option<Value<'tree>> {
+    let texts: Vec<_> = heredocs
+        .iter()
+        .map(|heredoc| heredoc.text)
+        .filter(|text| text.start_byte() >= value.end_byte())
+        .collect();
+    let last = texts.last()?;
+    let decoded = match value.kind() {
+        "heredoc_beginning" => decode_heredoc(&value, last, source),
+        _ => Ok(None),
+    };
+    Some(match decoded {
+        Ok(text) => Value::Read(ScalarValue {
+            text: text.unwrap_or_else(|| {
+                iter::once(&value)
+                    .chain(&texts)
+                    .map(|part| node_text(part, source))
+                    .collect()
+            }),
+            byte_range: value.start_byte()..last.end_byte(),
+        }),
+        Err(error) => Value::Undecodable(code_symbols::position(&value, source), error),
+    })
+}
+
+/// Decodes the heredoc that starts at `start` and has the text `text`. Returns `None` when it has
+/// an interpolation, or runs a command, as `` <<~`SH` `` does.
+///
+/// # Errors
+/// Returns an error if the heredoc has no end marker, or if [`decode_escapes`] can't decode the
+/// text.
+fn decode_heredoc(start: &Node, text: &Node, source: &str) -> anyhow::Result<Option<String>> {
+    let start = node_text(start, source);
+    if start.ends_with('`') || code_symbols::child(*text, "interpolation").is_some() {
+        return Ok(None);
+    }
+    let no_end = || anyhow!("the heredoc has no end marker");
+    let end = code_symbols::child(*text, "heredoc_end")
+        .filter(|end| !end.byte_range().is_empty())
+        .ok_or_else(no_end)?;
+    #[expect(
+        clippy::string_slice,
+        reason = "tree-sitter nodes start on whole characters"
+    )]
+    let written = &source[text.start_byte()..end.start_byte()];
+    // Ruby reads a CRLF line end in a file as a line feed.
+    let written = written.replace("\r\n", "\n");
+    // The last line is the indent of the marker. For the parser, a line can also end with a CR
+    // alone. For Ruby, the marker is not on its own line then, so it ends nothing.
+    let written = written.trim_end_matches([' ', '\t']);
+    if !written.ends_with('\n') {
+        return Err(no_end());
+    }
+    // The first line end belongs to the line of the start.
+    let lines: Vec<_> = written.split_inclusive('\n').skip(1).collect();
+    let content = if start.starts_with("<<~") {
+        without_indent(&lines)
+    } else {
+        lines.concat()
+    };
+    if start.ends_with('\'') {
+        Ok(Some(content))
+    } else {
+        decode_escapes(&content).map(Some)
+    }
+}
+
+/// The text of `lines`, the lines of a `<<~` heredoc, each without as much white space in front as
+/// the least indented line has. A line of only white space doesn't count.
+fn without_indent(lines: &[&str]) -> String {
+    let indent = lines
+        .iter()
+        .filter(|line| !line.trim_matches([' ', '\t', '\n']).is_empty())
+        .map(|line| indent_columns(line).last().unwrap_or(0))
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .flat_map(|line| {
+            let removed = indent_columns(line).take_while(|&column| column <= indent);
+            line.chars().skip(removed.count())
         })
+        .collect()
+}
+
+/// The column that each space and tab in front of `line` reaches. A tab reaches the next multiple
+/// of 8, as in Ruby.
+fn indent_columns(line: &str) -> impl Iterator<Item = usize> {
+    line.chars().scan(0, |column, character| {
+        *column = match character {
+            ' ' => *column + 1,
+            '\t' => (*column / 8 + 1) * 8,
+            _ => return None,
+        };
+        Some(*column)
+    })
 }
 
 /// Decodes `literal`, a quoted string or symbol. Returns `None` when it has an interpolation.
 ///
 /// # Errors
-/// Returns an error if [`push_escape`] can't decode an escape, or if the bytes of the string are
-/// not UTF-8 text.
+/// Returns an error if [`decode_escapes`] can't decode the text.
 ///
 /// # Panics
 /// Panics if `literal` has no quotes, which only a syntax error can leave out.
 fn decode_quoted(literal: &Node, source: &str) -> anyhow::Result<Option<String>> {
-    let mut cursor = literal.walk();
-    if literal
-        .named_children(&mut cursor)
-        .any(|part| part.kind() == "interpolation")
-    {
+    if code_symbols::child(*literal, "interpolation").is_some() {
         return Ok(None);
     }
     let quote = |index| literal.child(index).expect("a string has two quotes");
@@ -394,27 +538,41 @@ fn decode_quoted(literal: &Node, source: &str) -> anyhow::Result<Option<String>>
     let is_raw = ["'", ":'", "%q", "%s"]
         .iter()
         .any(|start| opening.starts_with(start));
+    if !is_raw {
+        return decode_escapes(&content).map(Some);
+    }
     // In a raw string, a backslash escapes only itself and the quotes. The opening quote is the
     // last character of `%q(`.
     let quotes = [
         opening.chars().next_back(),
         node_text(&closing, source).chars().next(),
     ];
+    let mut text = String::with_capacity(content.len());
+    let mut characters = content.chars().peekable();
+    while let Some(character) = characters.next() {
+        let escaped = characters
+            .next_if(|&next| character == '\\' && (next == '\\' || quotes.contains(&Some(next))));
+        text.push(escaped.unwrap_or(character));
+    }
+    Ok(Some(text))
+}
+
+/// `content`, the text of a string that is not raw, with its escapes decoded.
+///
+/// # Errors
+/// Returns an error if [`push_escape`] can't decode an escape, or if the decoded bytes are not
+/// UTF-8 text.
+fn decode_escapes(content: &str) -> anyhow::Result<String> {
     let mut bytes = Vec::with_capacity(content.len());
     let mut characters = content.chars().peekable();
     while let Some(character) = characters.next() {
-        if character == '\\' && !is_raw {
+        if character == '\\' {
             push_escape(&mut characters, &mut bytes)?;
-        } else if character == '\\'
-            && let Some(escaped) =
-                characters.next_if(|&next| next == '\\' || quotes.contains(&Some(next)))
-        {
-            push_character(escaped, &mut bytes);
         } else {
             push_character(character, &mut bytes);
         }
     }
-    code_symbols::string_from_utf8(bytes).map(Some)
+    code_symbols::string_from_utf8(bytes)
 }
 
 /// Adds the bytes that an escape stands for to `bytes`. `characters` start right after its
@@ -437,10 +595,10 @@ fn push_escape(characters: &mut Peekable<Chars>, bytes: &mut Vec<u8>) -> anyhow:
         // A backslash at the end of a line joins the next line to it.
         '\n' => {}
         first @ '0'..='7' => {
-            let digits = format!("{first}{}", take_digits(characters, 8, 2));
+            let digits = format!("{first}{}", code_symbols::take_digits(characters, 8, 2));
             bytes.push(low_byte(&digits, 8)?);
         }
-        'x' => bytes.push(low_byte(&take_digits(characters, 16, 2), 16)?),
+        'x' => bytes.push(low_byte(&code_symbols::take_digits(characters, 16, 2), 16)?),
         'u' if characters.next_if_eq(&'{').is_some() => {
             let codes: String = characters.take_while(|&next| next != '}').collect();
             let escape = format!("\\u{{{codes}}}");
@@ -449,7 +607,7 @@ fn push_escape(characters: &mut Peekable<Chars>, bytes: &mut Vec<u8>) -> anyhow:
             }
         }
         'u' => {
-            let digits = take_digits(characters, 16, 4);
+            let digits = code_symbols::take_digits(characters, 16, 4);
             let escape = format!("\\u{digits}");
             push_character(code_symbols::char_from_digits(&escape, &digits, 16)?, bytes);
         }
@@ -457,13 +615,6 @@ fn push_escape(characters: &mut Peekable<Chars>, bytes: &mut Vec<u8>) -> anyhow:
         escaped => push_character(escaped, bytes),
     }
     Ok(())
-}
-
-/// Takes up to `max` digits in `radix` from the start of `characters`.
-fn take_digits(characters: &mut Peekable<Chars>, radix: u32, max: usize) -> String {
-    iter::from_fn(|| characters.next_if(|next| next.is_digit(radix)))
-        .take(max)
-        .collect()
 }
 
 /// The last 8 bits of the number that `digits` write in `radix`, which is what Ruby keeps of
@@ -625,6 +776,7 @@ mod symbols_tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::{
         decode_error, symbol, symbols, syntax_error, text_of, unresolved, value, values,
+        values_as_written,
     };
     use crate::symbols::{Symbols, SymbolsParser};
 
@@ -1355,6 +1507,7 @@ end
             (r#""\cA""#, r"`\c` escapes are not supported"),
             (r#""\C-a""#, r"`\C` escapes are not supported"),
             (r#""\M-a""#, r"`\M` escapes are not supported"),
+            ("<<~S\n  \\xff\nS", "its bytes are not UTF-8 text"),
         ] {
             let source = format!("X = {written}\nKEEP = 1\n");
             let symbols = ruby(&source)?;
@@ -1369,45 +1522,118 @@ end
         Ok(())
     }
 
-    // A heredoc's text starts on the next line, after the end of the statement. So a definition
-    // that ends on the line of a heredoc's start is unreadable. So is one that goes on after the
-    // text of a heredoc in front of it.
+    // A heredoc's value is its text, as Ruby reads it, with the line end after the last line.
     #[test]
-    fn heredocs_parse_symbols_makes_the_statements_they_follow_unreadable() -> anyhow::Result<()> {
+    fn heredocs_parse_symbols_returns_their_text() -> anyhow::Result<()> {
+        for (written, expected) in [
+            // `<<~` leaves out the indent of the least indented line. The others keep it.
+            ("<<~S\n    a\n      b\n\n  c\n  S", "  a\n    b\n\nc\n"),
+            ("<<-S\n    a\n  S", "    a\n"),
+            ("<<S\n  a\nS", "  a\n"),
+            ("<<~S\nS", ""),
+            // A line of only white space doesn't count for the indent.
+            ("<<~S\n    a\n  \n      \nS", "a\n\n  \n"),
+            ("<<~S\n  \n\nS", "  \n\n"),
+            // A tab counts up to the next multiple of 8, and is never cut in two.
+            ("<<~S\n \ta\n        b\nS", "a\nb\n"),
+            ("<<~S\n  a\n \t b\n\tS", "a\n\t b\n"),
+            // The text has escapes, unless the name is in single quotes.
+            ("<<~\"A B\"\n  a \\x41 \\#{b}\nA B", "a A #{b}\n"),
+            (
+                "<<~'S'\n  a\\n \\\\ #{b} \\\n  c\nS",
+                "a\\n \\\\ #{b} \\\nc\n",
+            ),
+            // The indent is what the file has, not what an escape gives.
+            ("<<~S\n    a\n  \\tb\\n    c\nS", "  a\n\tb\n    c\n"),
+            ("<<~S\n  a \\\n    b\nS", "a   b\n"),
+            ("<<~S\r\n  a\r\n\r\n    b\r\n  S", "a\n\n  b\n"),
+            ("<<~S.freeze\n  a\nS", "a\n"),
+            ("(<<~S)\n  a\nS", "a\n"),
+        ] {
+            assert_eq!(value_of(written)?, expected, "{written}");
+        }
+        Ok(())
+    }
+
+    // Ruby rejects a heredoc without an end marker. The parser takes the rest of the file as its text.
+    #[test]
+    fn heredocs_without_an_end_parse_symbols_makes_their_paths_unreadable() -> anyhow::Result<()> {
+        for source in [
+            "X = <<~S\n  a\nKEEP = 1\n",
+            "X = <<~S\r",
+            "X = <<~S\rS\n",
+            "X = <<~S\n  a\rS\n",
+        ] {
+            assert_eq!(
+                unresolved(&ruby(source)?, source, "/X")?,
+                decode_error(1, 5, "the heredoc has no end marker"),
+                "{source:?}"
+            );
+        }
+        Ok(())
+    }
+
+    // Any other value with a heredoc in it is kept as written, with the heredoc's text after it.
+    #[test]
+    fn values_with_a_heredoc_parse_symbols_are_kept_as_written() -> anyhow::Result<()> {
+        for written in [
+            "<<~S\n  a #{b}\n  S",
+            "<<~`S`\n  ls\nS",
+            "<<~S.squish\n  a\nS",
+            "T.let(<<~S, String)\n  a\nS",
+            "[<<~S, <<~T]\n  a\nS\n  b\nT",
+            "[\n  <<~S,\n    a\n  S\n]",
+        ] {
+            assert_eq!(value_of(written)?, written);
+        }
+        assert_eq!(
+            value_of("<<~S.squish unless DEBUG\n  a\nS")?,
+            "<<~S.squish\n  a\nS"
+        );
+        Ok(())
+    }
+
+    // The place of a heredoc's value goes from its start to its end marker.
+    #[test]
+    fn heredocs_parse_symbols_are_written_from_their_start_to_their_end() -> anyhow::Result<()> {
+        let source = "X = <<~S.freeze\n  a\nS\n";
+
+        assert_eq!(
+            values_as_written(&ruby(source)?, source),
+            [("/X".to_string(), Some("<<~S.freeze\n  a\nS"))]
+        );
+        Ok(())
+    }
+
+    // A statement goes on up to the end of the heredocs that start in it. Only a definition with
+    // the text of a heredoc that starts in front of it is unreadable.
+    #[test]
+    fn heredocs_parse_symbols_belong_to_the_statement_they_start_in() -> anyhow::Result<()> {
         let source = r"
 class Report
-  QUERY = <<~SQL
+  QUERY = <<~SQL; LIMIT = 1
     SELECT 1
   SQL
-  FROZEN = <<~SQL.freeze unless DEBUG
-    SELECT 2
-  SQL
-  TYPED = T.let(<<~SQL, String)
-    SELECT 3
-  SQL
   def query = <<~SQL
-    SELECT 4
+    SELECT 2
   SQL
   def run
     db.run(<<~SQL)
-      SELECT 5
+      SELECT 3
     SQL
   end
-  QUERIES = [<<~SQL, <<~SQL]
-    SELECT 6
-  SQL
-    SELECT 7
-  SQL
   NESTED = {
-    a: <<~SQL,
-      SELECT 8
+    a: <<~SQL, b: <<~COUNT,
+      SELECT 4
     SQL
+      SELECT 7
+    COUNT
   }
-  LINES = { a: [<<~SQL, <<~SQL], b: [
-    SELECT 9
-  SQL
-    SELECT 10
-  SQL
+  LINES = { c: [<<~ONE, <<~TWO], d: [
+    SELECT 5
+  ONE
+    SELECT 6
+  TWO
     1
   ] }
 end
@@ -1418,6 +1644,17 @@ end
             symbols(&report, source),
             [
                 symbol("/Report", text_of(source, "class", "\nend")?, None),
+                symbol(
+                    "/Report/QUERY",
+                    text_of(source, "QUERY", "\n  SQL")?,
+                    Some("SELECT 1\n")
+                ),
+                symbol("/Report/LIMIT", "LIMIT = 1", Some("1")),
+                symbol(
+                    "/Report/query",
+                    text_of(source, "def query", "\n  SQL")?,
+                    None
+                ),
                 symbol("/Report/run", text_of(source, "def run", "\n  end")?, None),
                 symbol(
                     "/Report/NESTED",
@@ -1425,28 +1662,35 @@ end
                     Some(text_of(source, "{\n    a:", "\n  }")?)
                 ),
                 symbol(
+                    "/Report/NESTED/a",
+                    text_of(source, "a: <<~SQL", "\n    SQL")?,
+                    Some("SELECT 4\n")
+                ),
+                symbol(
+                    "/Report/NESTED/b",
+                    text_of(source, "b: <<~COUNT", "\n    COUNT")?,
+                    Some("SELECT 7\n")
+                ),
+                symbol(
                     "/Report/LINES",
                     text_of(source, "LINES", "] }")?,
-                    Some(text_of(source, "{ a:", "] }")?)
+                    Some(text_of(source, "{ c:", "] }")?)
+                ),
+                symbol(
+                    "/Report/LINES/c",
+                    text_of(source, "c: [", "\n  TWO")?,
+                    Some("[<<~ONE, <<~TWO]\n    SELECT 5\n  ONE\n    SELECT 6\n  TWO")
                 ),
             ]
         );
-        for (name, line, column) in [
-            ("QUERY", 3, 11),
-            ("FROZEN", 6, 12),
-            ("TYPED", 9, 17),
-            ("query", 12, 15),
-            ("QUERIES", 20, 14),
-            ("NESTED/a", 26, 8),
-            ("LINES/a", 30, 17),
-            ("LINES/b", 30, 38),
-        ] {
-            assert_eq!(
-                unresolved(&report, source, &format!("/Report/{name}"))?,
-                decode_error(line, column, "heredocs are not supported"),
-                "{name}"
-            );
-        }
+        assert_eq!(
+            unresolved(&report, source, "/Report/LINES/d")?,
+            decode_error(
+                21,
+                38,
+                "it has the text of a heredoc that starts in front of it"
+            )
+        );
         Ok(())
     }
 
