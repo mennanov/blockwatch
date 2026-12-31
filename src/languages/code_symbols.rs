@@ -78,10 +78,16 @@ pub(crate) trait CodeLanguage: Send + Sync {
     /// shows the escape.
     fn decode_string(&self, node: &Node, source: &str) -> anyhow::Result<Option<String>>;
 
-    /// The path segment of `name`, a name node from [`Self::definitions`]. By default, its text
-    /// in `source` without any of [`Self::NAME_QUOTES`] around it.
+    /// The path segment of `name`, a name node from [`Self::definitions`]. By default, what
+    /// [`default_segment`] gives.
     fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
-        Cow::Borrowed(segment(node_text(name, source), Self::NAME_QUOTES))
+        default_segment(self, name, source)
+    }
+
+    /// Whether `key`, the key of an entry in a map literal, is a string that is text. Only such a
+    /// string can be a name in [`Self::definitions`].
+    fn is_text_key(&self, key: &Node, source: &str) -> bool {
+        matches!(self.decode_string(key, source), Ok(Some(_)))
     }
 
     /// The characters that the language can put around a name, such as the backticks of Kotlin's
@@ -97,6 +103,25 @@ pub(crate) trait CodeLanguage: Send + Sync {
     /// word itself. Each pair is the text before and after the word: in Ruby, `("self.", "?")`
     /// makes `self.valid?` from `valid`.
     const NAME_FORMS: &'static [(&'static str, &'static str)] = &[];
+}
+
+/// The path segment of `name`, a name node from [`CodeLanguage::definitions`] of `language`: the
+/// decoded text of a string, or else its text in `source` without any of
+/// [`CodeLanguage::NAME_QUOTES`] around it.
+///
+/// # Panics
+/// Panics if `name` is a string that [`CodeLanguage::decode_string`] cannot decode.
+pub(crate) fn default_segment<'s, L: CodeLanguage + ?Sized>(
+    language: &L,
+    name: &Node,
+    source: &'s str,
+) -> Cow<'s, str> {
+    match language.decode_string(name, source) {
+        Ok(Some(text)) => Cow::Owned(text),
+        Ok(None) => Cow::Borrowed(segment(node_text(name, source), L::NAME_QUOTES)),
+        // `is_text_key` leaves out such a key.
+        Err(error) => unreachable!("undecodable string key is a name: {error:#}"),
+    }
 }
 
 /// Finds the symbols of a file in `language`.
@@ -501,10 +526,17 @@ impl<'tree> NestedWalk<'tree> {
         value: Option<Node<'tree>>,
         body: Option<Node<'tree>>,
     ) {
-        self.add_definition(parents, name, range, value);
+        self.add(Definition::new(parents.to_vec(), name, range, value), body);
+    }
+
+    /// Adds `definition`, and reads `body`, if any, later, as a body inside each of its names.
+    pub(crate) fn add(&mut self, definition: Definition<'tree>, body: Option<Node<'tree>>) {
         if let Some(body) = body {
-            self.add_body(body, [parents, &[name]].concat());
+            for name in &definition.names {
+                self.add_body(body, [&definition.parents[..], &[*name]].concat());
+            }
         }
+        self.definitions.push(definition);
     }
 
     /// Reads `body` later, as a body inside the definitions whose names are `parents`.
@@ -533,6 +565,19 @@ pub(crate) fn nested_definitions<'tree>(
     walk.definitions
         .sort_by_key(|definition| definition.range.start);
     walk.definitions
+}
+
+/// The nodes that `assignment` assigns to, and the value it gives them. `A = B = 5` assigns to two.
+/// There is no value in `X: int`, which only declares a name.
+pub(crate) fn chained_assignment(mut assignment: Node<'_>) -> (Vec<Node<'_>>, Option<Node<'_>>) {
+    let mut targets = Vec::new();
+    loop {
+        targets.extend(assignment.child_by_field_name("left"));
+        match assignment.child_by_field_name("right") {
+            Some(right) if right.kind() == "assignment" => assignment = right,
+            value => return (targets, value),
+        }
+    }
 }
 
 /// The first named child of `node` of the `kind`, for the nodes the grammar gives no field name.

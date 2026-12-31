@@ -5,7 +5,6 @@ use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, node_text, python_style_comments_parser,
 };
 use anyhow::{anyhow, bail};
-use std::borrow::Cow;
 use tree_sitter::Node;
 
 /// Returns a [`LanguageParser`] for Python, with its symbols.
@@ -66,19 +65,6 @@ impl CodeLanguage for Python {
         }
     }
 
-    /// Decodes a string dict key into its path segment, and keeps identifiers as written.
-    ///
-    /// # Panics
-    /// Panics if `name` is a string that [`Self::decode_string`] cannot decode.
-    fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
-        match self.decode_string(name, source) {
-            Ok(Some(text)) => Cow::Owned(text),
-            Ok(None) => Cow::Borrowed(node_text(name, source)),
-            // `push_members` keeps only keys that `decode_string` decoded.
-            Err(error) => unreachable!("undecodable string key reached name_segment: {error:#}"),
-        }
-    }
-
     // Dict keys can be single- or double-quoted, so skipped syntax errors check both.
     const NAME_QUOTES: &'static [char] = &['"', '\''];
 }
@@ -108,7 +94,7 @@ impl Python {
                 };
                 // Only decoded string keys become symbols. Bytes, f-strings with fields,
                 // undecodable escapes and non-string keys are skipped with everything under them.
-                if !matches!(self.decode_string(&key, source), Ok(Some(_))) {
+                if !self.is_text_key(&key, source) {
                     continue;
                 }
                 let value = member.child_by_field_name("value");
@@ -167,37 +153,20 @@ impl Python {
 /// literal, adds the dict to `walk` under each assigned name.
 fn push_assignment<'tree>(
     statement: Node<'tree>,
-    mut assignment: Node<'tree>,
+    assignment: Node<'tree>,
     parents: &[Node<'tree>],
     source: &str,
     walk: &mut NestedWalk<'tree>,
 ) {
-    let mut names = Vec::new();
-    let value = loop {
-        names.extend(assignment.child_by_field_name("left"));
-        match assignment.child_by_field_name("right") {
-            Some(right) if right.kind() == "assignment" => assignment = right,
-            // `X: int` declares a name without a value.
-            value => break value,
-        }
-    };
+    let (mut names, value) = code_symbols::chained_assignment(assignment);
     names.retain(|name| is_name(name, source));
-    if names.is_empty() {
-        return;
-    }
-    let dict = dict_body(value);
-    walk.definitions.push(Definition {
+    let definition = Definition {
         parents: parents.to_vec(),
-        names: names.clone(),
+        names,
         range: statement.byte_range(),
         value: value.map(Value::Initializer),
-    });
-    if let Some(dict) = dict {
-        // `NestedWalk` reads the last body first, so reversing keeps the names' order.
-        for name in names.into_iter().rev() {
-            walk.add_body(dict, [parents, &[name]].concat());
-        }
-    }
+    };
+    walk.add(definition, dict_body(value));
 }
 
 /// Adds the definition of `target`, a function or a class, which `node` holds with its decorators,

@@ -4,7 +4,6 @@ use crate::languages::code_symbols::{
 };
 use crate::languages::{CommentsParser, LanguageParser, LanguageParserImpl, node_text};
 use anyhow::{anyhow, bail};
-use std::borrow::Cow;
 use tree_sitter::Node;
 
 /// Returns a [`LanguageParser`] for TypeScript, with its symbols.
@@ -63,20 +62,6 @@ impl CodeLanguage for EcmaScript {
             }
         }
         code_symbols::string_from_utf16(units).map(Some)
-    }
-
-    /// Decodes a string property key into its path segment, and keeps identifiers and numbers as
-    /// written.
-    ///
-    /// # Panics
-    /// Panics if `name` is a string that [`Self::decode_string`] cannot decode.
-    fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
-        match self.decode_string(name, source) {
-            Ok(Some(text)) => Cow::Owned(text),
-            Ok(None) => Cow::Borrowed(node_text(name, source)),
-            // `property_key` keeps only string keys that `decode_string` decoded.
-            Err(error) => unreachable!("undecodable string key reached name_segment: {error:#}"),
-        }
     }
 
     // Property keys can be single- or double-quoted, so skipped syntax errors check both.
@@ -287,7 +272,7 @@ impl EcmaScript {
         match key.kind() {
             "property_identifier" | "private_property_identifier" => Some(key),
             "number" => is_decimal_integer_key(node_text(&key, source)).then_some(key),
-            "string" => matches!(self.decode_string(&key, source), Ok(Some(_))).then_some(key),
+            "string" => self.is_text_key(&key, source).then_some(key),
             _ => None,
         }
     }

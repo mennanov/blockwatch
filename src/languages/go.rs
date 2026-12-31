@@ -4,7 +4,6 @@ use crate::languages::code_symbols::{
 };
 use crate::languages::{CommentsParser, LanguageParser, LanguageParserImpl, node_text};
 use anyhow::{anyhow, bail};
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::str::Chars;
@@ -54,19 +53,6 @@ impl CodeLanguage for Go {
         }
     }
 
-    /// The text of `name` in `source`, or the decoded text if it is a string key of a map.
-    ///
-    /// # Panics
-    /// Panics if `name` is a string that [`Self::decode_string`] cannot decode.
-    fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
-        match self.decode_string(name, source) {
-            Ok(Some(text)) => Cow::Owned(text),
-            Ok(None) => Cow::Borrowed(node_text(name, source)),
-            // `push_keys` keeps only keys that `decode_string` decoded.
-            Err(error) => unreachable!("undecodable string key reached name_segment: {error:#}"),
-        }
-    }
-
     // A map key can be a string in either kind of quotes.
     const NAME_QUOTES: &'static [char] = &['"', '`'];
 }
@@ -98,7 +84,7 @@ impl Go {
                 // The name of a struct field or of a constant. The syntax doesn't tell which.
                 "identifier" => true,
                 "int_literal" => is_plain_decimal(node_text(&key, source)),
-                _ => matches!(self.decode_string(&key, source), Ok(Some(_))),
+                _ => self.is_text_key(&key, source),
             };
             if has_path {
                 walk.add_definition_with_body(
