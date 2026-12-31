@@ -154,7 +154,7 @@ fn push_pair<'tree>(
 }
 
 /// Adds the definition of `method`, which `statement` holds, to `walk`, unless it belongs to an
-/// object other than the class it sits in.
+/// object other than the class it sits in, or its name is a symbol, as in `def :name`.
 fn push_method<'tree>(
     statement: Node<'tree>,
     method: Node<'tree>,
@@ -164,6 +164,8 @@ fn push_method<'tree>(
 ) {
     if is_method_of_class(method, parents, source)
         && let Some(name) = method.child_by_field_name("name")
+        // The grammar reads such a name, but Ruby rejects it.
+        && !matches!(name.kind(), "simple_symbol" | "delimited_symbol")
     {
         push_definition(statement, parents, vec![name], None, source, walk);
     }
@@ -337,23 +339,30 @@ fn is_class_method(name: &Node) -> bool {
     }
 }
 
-/// The problem with reading `statement` when a heredoc starts on its last line. The text of a
-/// heredoc starts on the next line, so it is not part of the statement.
+/// The problem with reading `statement` when it holds only the start or only the text of a heredoc.
+/// The text starts on the line after the start. So it comes after a statement that ends on the
+/// first line, and inside the next statement on that line, if that one goes on.
 fn heredoc_problem<'tree>(statement: Node<'tree>, source: &str) -> Option<Value<'tree>> {
-    let last_row = statement.end_position().row;
-    let mut heredoc = None;
+    let mut starts = Vec::new();
+    let mut other_text = None;
     walk_tree(statement, |node| {
-        if node.kind() == "heredoc_beginning" {
-            heredoc = heredoc.or(Some(node));
+        match node.kind() {
+            "heredoc_beginning" => starts.push(node),
+            "heredoc_body" if starts.pop().is_none() => {
+                other_text = other_text.or(Some(node));
+            }
+            _ => {}
         }
-        node.end_position().row == last_row
+        true
     });
-    heredoc.map(|heredoc| {
-        Value::Undecodable(
-            code_symbols::position(&heredoc, source),
-            anyhow!("heredocs are not supported"),
-        )
-    })
+    other_text
+        .or_else(|| starts.first().copied())
+        .map(|heredoc| {
+            Value::Undecodable(
+                code_symbols::position(&heredoc, source),
+                anyhow!("heredocs are not supported"),
+            )
+        })
 }
 
 /// Decodes `literal`, a quoted string or symbol. Returns `None` when it has an interpolation.
@@ -843,10 +852,11 @@ end
         Ok(())
     }
 
-    // A method's path has its whole name, with `?`, `!` or `=`. An operator is a name too.
+    // A method's path has its whole name, with `?`, `!` or `=`. An operator is a name too. Ruby
+    // rejects a symbol as the name, so it defines nothing.
     #[test]
     fn method_names_parse_symbols_are_kept_whole() -> anyhow::Result<()> {
-        let source = r"
+        let source = r#"
 class Vector
   def empty?; end
   def clear!; end
@@ -856,8 +866,10 @@ class Vector
   def [](index); end
   def Integer(value); end
   def self.zero?; end
+  def :lost; end
+  def :"\xff"; end
 end
-";
+"#;
 
         assert_eq!(
             paths(source)?,
@@ -1358,7 +1370,8 @@ end
     }
 
     // A heredoc's text starts on the next line, after the end of the statement. So a definition
-    // that ends on the line of a heredoc's start is unreadable.
+    // that ends on the line of a heredoc's start is unreadable. So is one that goes on after the
+    // text of a heredoc in front of it.
     #[test]
     fn heredocs_parse_symbols_makes_the_statements_they_follow_unreadable() -> anyhow::Result<()> {
         let source = r"
@@ -1390,6 +1403,13 @@ class Report
       SELECT 8
     SQL
   }
+  LINES = { a: [<<~SQL, <<~SQL], b: [
+    SELECT 9
+  SQL
+    SELECT 10
+  SQL
+    1
+  ] }
 end
 ";
         let report = ruby(source)?;
@@ -1404,6 +1424,11 @@ end
                     text_of(source, "NESTED", "\n  }")?,
                     Some(text_of(source, "{\n    a:", "\n  }")?)
                 ),
+                symbol(
+                    "/Report/LINES",
+                    text_of(source, "LINES", "] }")?,
+                    Some(text_of(source, "{ a:", "] }")?)
+                ),
             ]
         );
         for (name, line, column) in [
@@ -1413,6 +1438,8 @@ end
             ("query", 12, 15),
             ("QUERIES", 20, 14),
             ("NESTED/a", 26, 8),
+            ("LINES/a", 30, 17),
+            ("LINES/b", 30, 38),
         ] {
             assert_eq!(
                 unresolved(&report, source, &format!("/Report/{name}"))?,

@@ -1284,7 +1284,8 @@ end
   `sig { ... }` on the line above is left out.
 - **Strings:** decode Ruby escapes in `'...'`, `"..."`, `%q()`, `%Q()` and `%()`, and join `"a" "b"`. Strings with
   `#{x}` stay as written. `"\cA"`, `"\C-a"`, `"\M-a"` and bytes that aren't UTF-8 text (`"\xFF"`) stop their path.
-- **Heredocs:** stop the path of a statement that ends on the line where the heredoc starts, such as `SQL = <<~EOS`.
+- **Heredocs:** stop the path of a statement that ends on the line where the heredoc starts, such as `SQL = <<~EOS`. They
+  also stop `b` in `{ a: <<~EOS, b: [`, when `b` goes on after the text.
 - **Not symbols:** what a method call defines (`attr_reader`, `define_method`, Rails' `enum`), code in a block, code in
   a method, `alias`, and anything after `__END__`.
 - **Parser limit:** the parser reads some symbols of special variables, such as `:$:` and `:$'`, as a
