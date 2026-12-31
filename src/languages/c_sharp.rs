@@ -5,7 +5,7 @@ use crate::languages::code_symbols::{
 use crate::languages::{CommentsParser, LanguageParser, LanguageParserImpl, node_text};
 use anyhow::bail;
 use std::borrow::Cow;
-use std::iter::{self, Peekable};
+use std::iter::Peekable;
 use std::str::Chars;
 use tree_sitter::Node;
 
@@ -143,11 +143,14 @@ fn push_escape(characters: &mut Peekable<Chars>, units: &mut Vec<u16>) -> anyhow
         'v' => '\u{b}',
         // `\x` takes 1 to 4 hex digits. The grammar makes `\u` take 4.
         'x' | 'u' => {
-            units.push(u16::from_str_radix(&hex_digits(characters, 4), 16)?);
+            units.push(u16::from_str_radix(
+                &code_symbols::take_digits(characters, 16, 4),
+                16,
+            )?);
             return Ok(());
         }
         'U' => {
-            let digits = hex_digits(characters, 8);
+            let digits = code_symbols::take_digits(characters, 16, 8);
             code_symbols::char_from_digits(&format!("\\U{digits}"), &digits, 16)?
         }
         // Such as `\?`, which the grammar takes as an escape.
@@ -155,13 +158,6 @@ fn push_escape(characters: &mut Peekable<Chars>, units: &mut Vec<u16>) -> anyhow
     };
     code_symbols::push_utf16(character, units);
     Ok(())
-}
-
-/// Takes up to `count` hex digits from the start of `characters`.
-fn hex_digits(characters: &mut Peekable<Chars>, count: usize) -> String {
-    iter::from_fn(|| characters.next_if(char::is_ascii_hexdigit))
-        .take(count)
-        .collect()
 }
 
 /// Adds the definitions in `body` to `walk`. `body` is the root of a file, the body of a namespace

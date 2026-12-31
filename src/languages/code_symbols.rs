@@ -280,6 +280,10 @@ fn skipped_names(
     let mut skipped = HashMap::new();
     for error in errors.iter().filter(|error| error.is_error()) {
         for name in names_in(node_text(error, source), name_quotes, name_punctuation) {
+            // Most words in a span are repeats, such as `end`. Their other forms are in here too.
+            if skipped.contains_key(name) {
+                continue;
+            }
             let other_forms = name_forms
                 .iter()
                 .map(|(before, after)| format!("{before}{name}{after}"));
@@ -746,6 +750,13 @@ pub(crate) fn push_utf16(character: char, units: &mut Vec<u16>) {
 /// `text` with each line end, CR LF or a CR alone, turned into a line feed.
 pub(crate) fn with_line_feeds(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Takes up to `max` digits in `radix` from the start of `characters`.
+pub(crate) fn take_digits(characters: &mut Peekable<Chars>, radix: u32, max: usize) -> String {
+    iter::from_fn(|| characters.next_if(|next| next.is_digit(radix)))
+        .take(max)
+        .collect()
 }
 
 /// The character whose code is `digits`, a number in `radix`, which `escape` writes. For

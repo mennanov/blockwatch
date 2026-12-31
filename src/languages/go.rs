@@ -348,11 +348,7 @@ pub(super) fn decode_interpreted_string(raw: &str) -> anyhow::Result<String> {
             _ => bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes()),
         }
     }
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the cause gives an index into the decoded bytes, which doesn't point into the source"
-    )]
-    String::from_utf8(bytes).map_err(|_| anyhow!("its bytes are not UTF-8 text"))
+    code_symbols::string_from_utf8(bytes)
 }
 
 /// Decodes `raw`, a backtick-quoted Go raw string literal, dropping carriage returns as Go does.
