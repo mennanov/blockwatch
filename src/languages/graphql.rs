@@ -152,15 +152,15 @@ impl<'tree> DefinitionWalk<'_, 'tree> {
     /// Adds the definition at `node`, and its members if it is a type. Without a name, it adds
     /// nothing.
     fn push_definition(&mut self, node: Node<'tree>) {
-        let Some(name) = child(node, "name").or_else(|| child(node, "fragment_name")) else {
-            return;
+        let name = match node.kind() {
+            // The name of a directive needs its `@`, which is a sibling of the name node. Finding
+            // that from the name node would search the file from its root.
+            "directive_definition" => child(node, "name").map(|_| node),
+            "fragment_definition" => child(node, "fragment_name"),
+            _ => child(node, "name"),
         };
-        // The name of a directive needs its `@`, which is a sibling of the name node. Finding that
-        // from the name node would search the file from its root.
-        let name = if node.kind() == "directive_definition" {
-            node
-        } else {
-            name
+        let Some(name) = name else {
+            return;
         };
         let range = self.definition_range(node);
         self.definitions
@@ -180,7 +180,7 @@ impl<'tree> DefinitionWalk<'_, 'tree> {
         if let Some(error) = self
             .errors
             .iter()
-            .find(|error| range.contains(&error.start_byte()))
+            .find(|error| code_symbols::error_in(&range, &error.byte_range()))
         {
             self.definitions
                 .push(Definition::new(vec![name], name, error.byte_range(), None));
@@ -217,14 +217,13 @@ impl<'tree> DefinitionWalk<'_, 'tree> {
     /// at its end.
     fn definition_range(&self, node: Node<'tree>) -> Range<usize> {
         let range = range(node);
-        // A body ends with a `}`, so no part of the definition can come after it.
-        if body(node).is_some() {
+        // The `}` ends the definition, so no part of it can come after.
+        if body(node).is_some() || child(node, "selection_set").is_some() {
             return range;
         }
-        // Text that starts with a description belongs to the next definition.
         let end = self
             .skipped_after(node)
-            .filter(|skipped| !node_text(skipped, self.source).starts_with('"'))
+            .filter(|skipped| !starts_definition(node_text(skipped, self.source)))
             .map_or(range.end, |skipped| skipped.end_byte());
         range.start..end
     }
@@ -253,21 +252,22 @@ impl<'tree> DefinitionWalk<'_, 'tree> {
             .errors
             .partition_point(|error| error.start_byte() < end);
         self.errors.get(next).copied().filter(|error| {
-            self.source
-                .get(end..error.start_byte())
-                .is_some_and(is_ignored)
+            // The other errors are tokens that the parser missed, and hold no text.
+            error.is_error()
+                && self
+                    .source
+                    .get(end..error.start_byte())
+                    .is_some_and(is_ignored)
         })
     }
 }
 
-/// The node with the `{ ... }` of `node`, a definition or an `extend`: the members of a type, or the
-/// selected fields of an operation or a fragment. Returns `None` when it has none, as in
-/// `type Marker`.
+/// The node with the members of `node`, a type or an `extend`. Returns `None` when it has none, as
+/// in `type Marker`, and for any other definition.
 fn body(node: Node<'_>) -> Option<Node<'_>> {
     child(node, "fields_definition")
         .or_else(|| child(node, "input_fields_definition"))
         .or_else(|| child(node, "enum_values_definition"))
-        .or_else(|| child(node, "selection_set"))
 }
 
 /// The default of `member`. Returns `None` when it has none. Only an input field can have one.
@@ -289,9 +289,34 @@ fn range(definition: Node<'_>) -> Range<usize> {
     start..definition.end_byte()
 }
 
+/// Whether `text` starts a definition or an `extend`, with a description or a keyword.
+fn starts_definition(text: &str) -> bool {
+    let keywords = [
+        "directive",
+        "enum",
+        "extend",
+        "fragment",
+        "input",
+        "interface",
+        "mutation",
+        "query",
+        "scalar",
+        "schema",
+        "subscription",
+        "type",
+        "union",
+    ];
+    text.starts_with('"')
+        || text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .is_some_and(|word| keywords.contains(&word))
+}
+
 /// Whether GraphQL ignores all of `text`: white space, commas, byte order marks and comments.
 fn is_ignored(text: &str) -> bool {
-    text.lines().all(|line| {
+    // GraphQL ends a line at a lone `\r` too, which `lines` doesn't.
+    text.split(['\n', '\r']).all(|line| {
         let content = line.trim_start_matches([' ', '\t', ',', '\u{feff}']);
         content.is_empty() || content.starts_with('#')
     })
@@ -319,13 +344,16 @@ mod symbols_tests {
     fn file_with_every_definition_parse_symbols_returns_definitions_and_members_in_order()
     -> anyhow::Result<()> {
         // Each type is a symbol, with its fields or enum values under it. So is each directive, with
-        // its `@`, and each operation and fragment that has a name. Arguments, the members of a
-        // union, the operation types of a schema, variables and selected fields are not.
+        // its `@`, as a type can have the same name. So is each operation and fragment that has a
+        // name. Arguments, the members of a union, the operation types of a schema, variables and
+        // selected fields are not.
         let source = r#"schema {
   query: Query
 }
 
 directive @key(fields: String = "id") repeatable on OBJECT | INTERFACE
+
+directive @User on OBJECT
 
 type User implements Node & Named @key(fields: "id") {
   id: ID!
@@ -390,6 +418,7 @@ query {
                     r#"directive @key(fields: String = "id") repeatable on OBJECT | INTERFACE"#,
                     None
                 ),
+                symbol("/@User", "directive @User on OBJECT", None),
                 symbol("/User", text_of(source, "type User", "\n}")?, None),
                 symbol("/User/id", "id: ID!", None),
                 symbol(
@@ -755,6 +784,17 @@ type After {
                 "/Date",
                 syntax_error(2, 3, "Date"),
             ),
+            // Each kind of line end can come before the skipped text.
+            (
+                "scalar Date @on\r(url: \"a\\tb\")\n",
+                "/Date",
+                syntax_error(1, 17, "Date"),
+            ),
+            (
+                "enum Role {\r\n  ADMIN @label\r\n(text: \"a\\nb\")\r\n}\r\n",
+                "/Role/ADMIN",
+                syntax_error(3, 1, "ADMIN"),
+            ),
             // The parser doesn't know this location.
             (
                 "directive @key on OBJECT | TYPE\n",
@@ -778,21 +818,37 @@ type After {
         let cases = [
             // The `}` ends the type, so the skipped text is not a part of it.
             (
-                "type User {\n  id: ID!\n}\nextend schema @link(url: \"a\")\n",
+                "type User {\n  id: ID!\n}\n}\n",
                 "/User",
                 "type User {\n  id: ID!\n}",
             ),
-            // The same after an operation. The parser skips the description of the next one.
             (
-                "query GetUser { id }\n\"Finds users.\" query Search { id }\n",
+                "query GetUser { id }\n}\n",
                 "/GetUser",
                 "query GetUser { id }",
             ),
-            // A description starts the next definition, so it can't continue one without a `}` either.
+            // A description starts the next definition, so it can't continue this one.
             (
                 "directive @key on OBJECT\n\"Finds users.\" query Search { id }\n",
                 "/@key",
                 "directive @key on OBJECT",
+            ),
+            // So does a keyword.
+            (
+                "directive @key on OBJECT\ndirective @bad OBJECT\n",
+                "/@key",
+                "directive @key on OBJECT",
+            ),
+            (
+                "scalar Date\nextend schema @link(url: \"a\")\n",
+                "/Date",
+                "scalar Date",
+            ),
+            // The parser skips nothing here. It only misses the `}` after the comment.
+            (
+                "type User {\n  id: ID!\n  # The end.\n",
+                "/User/id",
+                "id: ID!",
             ),
             // The skipped text starts the next field, with its name or its description.
             ("type User { id: ID! _old Int }\n", "/User/id", "id: ID!"),
@@ -827,6 +883,10 @@ type After {
             "extend type User { phone String }",
             "extend type User { split(by: String = \"\\n\"): Int }",
             "extend type User { \"By \\n.\" split: Int }",
+            // The file ends too early.
+            "extend type User @key(fields: \"id\"",
+            "extend type User implements Node &",
+            "extend type User { age: Int # The end.",
         ];
 
         for extension in extensions {
@@ -843,14 +903,19 @@ type After {
             // The type's own text is complete.
             assert!(symbols.resolve(&user).is_ok(), "{extension}");
         }
-        // An error in another type hides no member of this one.
-        let source =
-            "type User { id: ID! }\nextend type User { age: Int }\ntype Post { phone String }\n";
-        assert!(
-            graphql(source)?
-                .leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse("/User")?))
-                .is_ok()
-        );
+        // An error in another definition hides no member of this one.
+        for other in [
+            "extend type User { age: Int }\ntype Post { phone String }",
+            "extend type User @key(fields: \"id\")\nextend schema @link(url: \"a\")",
+        ] {
+            let symbols = graphql(&format!("type User {{ id: ID! }}\n{other}\n"))?;
+            assert!(
+                symbols
+                    .leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse("/User")?))
+                    .is_ok(),
+                "{other}"
+            );
+        }
         Ok(())
     }
 }

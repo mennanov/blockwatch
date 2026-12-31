@@ -384,7 +384,7 @@ pub(crate) fn syntax_errors(root: Node<'_>) -> Vec<Node<'_>> {
 
 /// Whether a syntax error at `error` belongs to the definition at `definition`. Both are byte
 /// ranges.
-fn error_in(definition: &Range<usize>, error: &Range<usize>) -> bool {
+pub(crate) fn error_in(definition: &Range<usize>, error: &Range<usize>) -> bool {
     if error.is_empty() {
         // A missing token takes no space. It can sit right at the end of the definition it
         // belongs to, as a `}` missing at the end of a file does.

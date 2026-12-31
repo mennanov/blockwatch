@@ -1081,8 +1081,8 @@ fragment UserFields on User { id email }
 - **Comparing types:** [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) can compare an enum or a
   type with one in another language.
 - **Extensions:** the members of an `extend` sit under the type it extends, even when another file defines the type.
-  Then the type itself has no path: `#/Query` is not found above. `#/User` covers only the definition, so `affects` on it
-  doesn't fire when only an `extend type User` changes.
+  Then the type itself has no path: `#/Query` is not found above. `#/User` covers only the definition. When only an
+  `extend type User` changes, `affects` on `#/User` doesn't fire, and `--only-changed` skips a block with that target.
 - **Values:** an input field's default. A string loses its quotes, and a `"""` string also loses the indentation its
   lines share. Other fields and enum values have no value.
 - **Spans:** include directives (`@deprecated`), exclude the description before the definition.
@@ -1092,6 +1092,7 @@ fragment UserFields on User { id email }
   run. Use a [named block](validators/README.md#name) there instead.
   - `extend schema @link(...)` without `{ ... }`: most paths in the file stop. Apollo Federation 2 schemas start with
     this line.
+  - `extend schema { ... }` with two operation types: can stop a type it lists, such as `#/Query`.
   - A string with an escape (`"\n"`): stops the type, directive, operation or fragment that holds it. Most other paths in
     the file work. In rare cases, a definition after the string is not found, or a query inside a `"""` string that
     holds `\"""` is read as a real one.
