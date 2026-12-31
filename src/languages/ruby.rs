@@ -114,12 +114,11 @@ fn push_members<'tree>(
                 }
             }
             "module" | "class" => {
-                // `class Billing::Invoice` opens `Invoice` inside `Billing`.
-                if let Some((name, scopes)) = constant_path(member).split_last() {
-                    let parents = [parents, scopes].concat();
-                    push(&parents, vec![*name], None);
+                let path = class_path(member, parents, source);
+                if let Some((name, parents)) = path.split_last() {
+                    push(parents, vec![*name], None);
                     if let Some(body) = member.child_by_field_name("body") {
-                        walk.add_body(body, [parents, vec![*name]].concat());
+                        walk.add_body(body, path);
                     }
                 }
             }
@@ -142,12 +141,14 @@ fn push_members<'tree>(
     }
 }
 
-/// The statement inside `statement`: without a condition after it, as in `X = 1 unless DEBUG`, and
-/// without the method calls that take a `def`, as in `private def name`.
+/// The statement inside `statement`: without a condition after it, as in `X = 1 unless DEBUG`,
+/// without what runs when it gives nothing, as in `X = find or abort`, and without the method calls
+/// that take a `def`, as in `private def name`.
 fn inner_statement(mut statement: Node<'_>) -> Node<'_> {
     loop {
         let inner = match statement.kind() {
             "if_modifier" | "unless_modifier" => statement.child_by_field_name("body"),
+            "binary" => statement.child_by_field_name("left"),
             "call" => statement
                 .child_by_field_name("arguments")
                 .and_then(|arguments| {
@@ -209,27 +210,42 @@ fn without_freeze<'tree>(mut value: Node<'tree>, source: &str) -> Node<'tree> {
     }
 }
 
-/// The constants in the name of `definition`, a module or a class, outermost first: `Billing` and
-/// `Invoice` for `class Billing::Invoice`. Empty when the name starts with a value that is not a
-/// constant, as in `class self::Invoice`.
-fn constant_path(definition: Node<'_>) -> Vec<Node<'_>> {
-    let mut constants = Vec::new();
+/// The names of the modules and classes around `definition`, a module or a class, and then its own,
+/// outermost first: `Billing` and `Invoice` for `class Billing::Invoice`. `parents` are the names
+/// of the ones that `definition` is written in. Empty when the name starts with a value that is not
+/// a constant, as in `class self::Invoice`.
+fn class_path<'tree>(
+    definition: Node<'tree>,
+    parents: &[Node<'tree>],
+    source: &str,
+) -> Vec<Node<'tree>> {
+    let mut names = Vec::new();
     let mut scope = definition.child_by_field_name("name");
     while let Some(name) = scope {
         match name.kind() {
             "constant" => {
-                constants.push(name);
+                // Ruby looks up `Billing` in `class Billing::Invoice` from the inside out, so
+                // inside `module Billing` it finds that module. The name in `class Billing` is
+                // always a new one.
+                let outer = parents
+                    .iter()
+                    .rposition(|parent| node_text(parent, source) == node_text(&name, source))
+                    .filter(|_| !names.is_empty())
+                    .unwrap_or(parents.len());
+                names.push(name);
+                names.extend(parents.iter().take(outer).rev());
                 break;
             }
+            // `::Invoice` has no scope, and starts at the top.
             "scope_resolution" => {
-                constants.extend(name.child_by_field_name("name"));
+                names.extend(name.child_by_field_name("name"));
                 scope = name.child_by_field_name("scope");
             }
             _ => return Vec::new(),
         }
     }
-    constants.reverse();
-    constants
+    names.reverse();
+    names
 }
 
 /// Whether `method` belongs to the class whose name is the last of `parents`, or to the file when
@@ -306,15 +322,20 @@ fn decode_quoted(literal: &Node, source: &str) -> anyhow::Result<Option<String>>
     let is_raw = ["'", ":'", "%q", "%s"]
         .iter()
         .any(|start| opening.starts_with(start));
-    // In a raw string, a backslash escapes only itself and the quotes.
-    let quotes = [opening, node_text(&closing, source)].concat();
+    // In a raw string, a backslash escapes only itself and the quotes. The opening quote is the
+    // last character of `%q(`.
+    let quotes = [
+        opening.chars().next_back(),
+        node_text(&closing, source).chars().next(),
+    ];
     let mut bytes = Vec::with_capacity(content.len());
     let mut characters = content.chars().peekable();
     while let Some(character) = characters.next() {
         if character == '\\' && !is_raw {
             push_escape(&mut characters, &mut bytes)?;
         } else if character == '\\'
-            && let Some(escaped) = characters.next_if(|&next| next == '\\' || quotes.contains(next))
+            && let Some(escaped) =
+                characters.next_if(|&next| next == '\\' || quotes.contains(&Some(next)))
         {
             push_character(escaped, &mut bytes);
         } else {
@@ -680,10 +701,6 @@ end
 class Billing::Invoice
   def Invoice.find; end
 end
-
-class self::Lost
-  def lost; end
-end
 ";
 
         assert_eq!(
@@ -703,6 +720,54 @@ end
                 "/User/Helpers/format",
                 "/Billing/Invoice",
                 "/Billing/Invoice/self.find",
+            ]
+        );
+        Ok(())
+    }
+
+    // A class whose name has `::` gets the path where Ruby puts the class, which can be outside the
+    // module around it.
+    #[test]
+    fn class_names_with_colons_parse_symbols_have_the_path_that_ruby_gives_them()
+    -> anyhow::Result<()> {
+        let source = r"
+module Billing
+  class Tax::Rate; end
+  class ::Hash
+    A = 1
+  end
+  class ::Store::Item; end
+
+  module Report
+    class Billing::Invoice
+      B = 2
+      class Line; end
+    end
+    class Billing
+      class Billing::Fee; end
+    end
+  end
+
+  class self::Lost
+    C = 3
+  end
+end
+";
+
+        assert_eq!(
+            paths(source)?,
+            [
+                "/Billing",
+                "/Billing/Tax/Rate",
+                "/Hash",
+                "/Hash/A",
+                "/Store/Item",
+                "/Billing/Report",
+                "/Billing/Invoice",
+                "/Billing/Invoice/B",
+                "/Billing/Invoice/Line",
+                "/Billing/Report/Billing",
+                "/Billing/Report/Billing/Fee",
             ]
         );
         Ok(())
@@ -816,6 +881,7 @@ class User
   private memoize def name = 1
 
   LIMIT = 5 unless defined?(LIMIT)
+  TOKEN = ENV['TOKEN'] or abort 'No token'
 
   def to_s; end if DEBUG
 end
@@ -837,6 +903,11 @@ end unless defined?(Late)
                 ),
                 symbol("/User/name", "private memoize def name = 1", None),
                 symbol("/User/LIMIT", "LIMIT = 5 unless defined?(LIMIT)", Some("5")),
+                symbol(
+                    "/User/TOKEN",
+                    "TOKEN = ENV['TOKEN'] or abort 'No token'",
+                    Some("ENV['TOKEN']")
+                ),
                 symbol("/User/to_s", "def to_s; end if DEBUG", None),
                 symbol(
                     "/Late",
@@ -988,6 +1059,7 @@ end
             // Only the backslash itself and the quotes can be escaped here.
             (r#"'it\'s \\ a\d \n \"'"#, r#"it's \ a\d \n \""#),
             (r"%q(x\)y (z) \n \()", r"x)y (z) \n ("),
+            (r"%q(100\% \q)", r"100\% \q"),
             (r"%q<a\>\)>", r"a>\)"),
             (r"%q|a\|b|", "a|b"),
             ("''", ""),
@@ -1028,8 +1100,8 @@ end
             (":valid?", "valid?"),
             (":[]=", "[]="),
             (r#":"past\x2ddue""#, "past-due"),
-            (r":'a\n'", r"a\n"),
-            (r"%s(a b\n)", r"a b\n"),
+            (r":'a\n\:'", r"a\n\:"),
+            (r"%s(a b\n\s)", r"a b\n\s"),
         ] {
             assert_eq!(value_of(written)?, expected, "{written}");
         }
