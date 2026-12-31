@@ -1083,20 +1083,15 @@ fragment UserFields on User { id email }
 - **Extensions:** the members of an `extend` sit under the type it extends, even when another file defines the type.
   Then the type itself has no path: `#/Query` is not found above. `#/User` covers only the definition. When only an
   `extend type User` changes, `affects` on `#/User` doesn't fire, and `--only-changed` skips a block with that target.
-- **Values:** an input field's default. A string loses its quotes, and a `"""` string also loses the indentation its
-  lines share. Other fields and enum values have no value.
+- **Values:** an input field's default. A string loses its quotes, and its escapes (`\n`, `\u00e9`, `\u{1F600}`) are
+  decoded. An invalid escape (`"\q"`) stops its path. A `"""` string also loses the indentation its lines share, and its
+  only escape is `\"""`. Other fields and enum values have no value.
 - **Spans:** include directives (`@deprecated`), exclude the description before the definition.
 - **Not symbols:** arguments, variables, the members of a union, `schema`, the selected fields of an operation or a
   fragment, and operations without a name.
-- **Parser limits:** the parser can't read some valid files completely, and paths near the text it can't read stop the
-  run. Use a [named block](validators/README.md#name) there instead.
-  - `extend schema @link(...)` without `{ ... }`: most paths in the file stop. Apollo Federation 2 schemas start with
-    this line.
-  - `extend schema { ... }` with two operation types: can stop a type it lists, such as `#/Query`.
-  - A string with an escape (`"\n"`): stops the type, directive, operation or fragment that holds it. Most other paths in
-    the file work. In rare cases, a definition after the string is not found, or a query inside a `"""` string that
-    holds `\"""` is read as a real one.
-  - Two directives on one selected field: stop the operation or fragment that holds them.
+- **Parser limits:** the parser can't read two directives on one selected field (`name @a @b`), or a description before
+  an operation or a fragment. Two directives stop the path of the operation or fragment that holds them. Both stop a
+  comparison of the whole file. Use a [named block](validators/README.md#name) there instead.
 
 ## HCL
 

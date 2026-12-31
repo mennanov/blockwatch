@@ -5,9 +5,11 @@ use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, node_text, python_style_comments_parser,
     walk_tree,
 };
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use std::borrow::Cow;
+use std::iter::Peekable;
 use std::ops::Range;
+use std::str::Chars;
 use tree_sitter::Node;
 
 /// Returns a [`LanguageParser`] for GraphQL, with its symbols.
@@ -68,7 +70,8 @@ impl CodeLanguage for GraphQl {
     /// such as a number or a list.
     ///
     /// # Errors
-    /// Returns an error if a block string holds `\"""`, or if the string has no closing quotes.
+    /// Returns an error if the string has no closing quotes, uses an escape that GraphQL rejects, or
+    /// holds half of a character.
     fn decode_string(&self, node: &Node, source: &str) -> anyhow::Result<Option<String>> {
         if node.kind() != "string_value" {
             return Ok(None);
@@ -76,14 +79,10 @@ impl CodeLanguage for GraphQl {
         let literal = node_text(node, source);
         let text = if literal.starts_with(BLOCK_QUOTES) {
             let content = code_symbols::between_quotes(literal, BLOCK_QUOTES)?;
-            // In GraphQL, `\"""` doesn't end the string, but the grammar ends it there.
-            if content.ends_with('\\') {
-                bail!("blockwatch can't read `\\\"\"\"` in a block string");
-            }
-            block_text(content)
+            // A block string has no other escape.
+            block_text(&content.replace(r#"\""""#, BLOCK_QUOTES))
         } else {
-            // The grammar reads no string with a backslash, so there is no escape to decode.
-            code_symbols::between_quotes(literal, "\"")?.to_string()
+            code_symbols::decode_utf16(code_symbols::between_quotes(literal, "\"")?, push_escape)?
         };
         Ok(Some(text))
     }
@@ -102,6 +101,57 @@ impl CodeLanguage for GraphQl {
 
 /// The quotes that open and close a block string, which can hold line breaks.
 const BLOCK_QUOTES: &str = "\"\"\"";
+
+/// Reads one escape from `characters`, which start right after its backslash, and adds the UTF-16
+/// code units it stands for to `units`.
+///
+/// # Errors
+/// Returns an error if the escape is not one of GraphQL's.
+fn push_escape(characters: &mut Peekable<Chars>, units: &mut Vec<u16>) -> anyhow::Result<()> {
+    let escaped = code_symbols::escaped_character(characters)?;
+    let character = match escaped {
+        '"' | '\\' | '/' => escaped,
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'u' if characters.next_if_eq(&'{').is_some() => braced_escape(characters)?,
+        'u' => {
+            let digits: String = characters.by_ref().take(4).collect();
+            let unit = code_symbols::utf16_unit(&digits)
+                .ok_or_else(|| anyhow!("`\\u{digits}` is not an escape in a GraphQL string"))?;
+            units.push(unit);
+            return Ok(());
+        }
+        _ => bail!("`\\{escaped}` is not an escape in a GraphQL string"),
+    };
+    code_symbols::push_utf16(character, units);
+    Ok(())
+}
+
+/// The character of a `\u{...}` escape, read from `characters`, which start right after its `{`.
+///
+/// # Errors
+/// Returns an error if the braces don't hold only hex digits, if there is no `}`, or if the digits
+/// stand for no character.
+fn braced_escape(characters: &mut Peekable<Chars>) -> anyhow::Result<char> {
+    let mut escape = String::from("\\u{");
+    while let Some(character) = characters.next_if(|&character| character != '}') {
+        escape.push(character);
+    }
+    // The `}`, or nothing if the string ends before it.
+    escape.extend(characters.next());
+
+    let digits = escape
+        .strip_prefix("\\u{")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .filter(|digits| {
+            !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+        })
+        .ok_or_else(|| anyhow!("`{escape}` is not an escape in a GraphQL string"))?;
+    code_symbols::char_from_digits(&escape, digits, 16)
+}
 
 /// The text of a block string. `content` is what the string holds between its quotes. Each line
 /// after the first loses the indentation that those lines share, and the blank lines at the start
@@ -244,7 +294,7 @@ impl<'tree> DefinitionWalk<'_, 'tree> {
     }
 
     /// The text that the parser skipped right after `definition`, if any. The parser can end a
-    /// definition before a string it can't read, and skip the rest, so the text can belong to the
+    /// definition before text it can't read, and skip the rest, so the text can belong to the
     /// definition.
     fn skipped_after(&self, definition: Node<'tree>) -> Option<Node<'tree>> {
         let end = definition.end_byte();
@@ -467,8 +517,15 @@ query {
     #[test]
     fn extensions_parse_symbols_returns_their_members_under_the_type() -> anyhow::Result<()> {
         // An `extend` adds its members to the type, defined in the file or not. It is not a symbol
-        // itself, so one without members gives nothing.
-        let source = r#"type User {
+        // itself, so one without members gives nothing. Neither does an `extend schema`.
+        let source = r#"extend schema {
+  query: Query
+  mutation: Mutation
+}
+
+extend schema @link(url: "https://example.com", import: ["@key"])
+
+type User {
   id: ID!
 }
 
@@ -613,7 +670,7 @@ directive @key on OBJECT
     fn block_string_defaults_parse_symbols_removes_the_indentation_their_lines_share()
     -> anyhow::Result<()> {
         // The lines after the first one lose the indentation they share, and blank lines at the
-        // start and the end are dropped.
+        // start and the end are dropped. The only escape is the one for three quotes.
         let source = concat!(
             r#"input Texts {
   one_line: String = """say "hi" """
@@ -629,6 +686,7 @@ directive @key on OBJECT
       b
         c"""
   backslash: String = """a\nb"""
+  quotes: String = """\""" and \\""""""
   blank: String = """
 
   """
@@ -642,6 +700,7 @@ directive @key on OBJECT
             value("/Texts/indented", "a\n  b\n\nc"),
             value("/Texts/text_on_first_line", "  a\nb\n  c"),
             value("/Texts/backslash", r"a\nb"),
+            value("/Texts/quotes", r#"""" and \""""#),
             value("/Texts/blank", ""),
             value("/Texts/tabs", "a\n\tb"),
         ];
@@ -653,18 +712,96 @@ directive @key on OBJECT
     }
 
     #[test]
-    fn block_string_default_with_escaped_quotes_parse_symbols_is_unreadable() -> anyhow::Result<()>
-    {
-        // The grammar ends the string at the escaped quotes, so the value would be cut short.
+    fn string_defaults_with_escapes_parse_symbols_decodes_them() -> anyhow::Result<()> {
+        // The value of a string is the text its escapes stand for.
         let source = r#"input Texts {
-  quotes: String = """a \""" b"""
-  size: Int = 5
+  characters: String = "a\"b\\c\/d\be\ff\ng\rh\ti"
+  escaped_backslash: String = "\\n"
+  four_digits: String = "caf\u00e9"
+  braces: String = "caf\u{e9} \u{0000e9} \u{1F600} \u{10FFFF}"
+  two_halves: String = "\uD83D\uDE00"
 }
 "#;
 
         assert_eq!(
-            unresolved(&graphql(source)?, source, "/Texts/quotes")?,
-            decode_error(2, 20, r#"blockwatch can't read `\"""` in a block string"#)
+            values(&graphql(source)?, source)[1..],
+            [
+                value("/Texts/characters", "a\"b\\c/d\u{8}e\u{c}f\ng\rh\ti"),
+                value("/Texts/escaped_backslash", r"\n"),
+                value("/Texts/four_digits", "café"),
+                value("/Texts/braces", "café é 😀 \u{10FFFF}"),
+                value("/Texts/two_halves", "😀"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn string_default_with_invalid_escape_parse_symbols_is_unreadable() -> anyhow::Result<()> {
+        // GraphQL rejects these strings, so they have no value to compare.
+        let cases = [
+            (r"\q", r"`\q` is not an escape in a GraphQL string"),
+            (r"\x41", r"`\x` is not an escape in a GraphQL string"),
+            (r"\u12", r"`\u12` is not an escape in a GraphQL string"),
+            (r"\u{}", r"`\u{}` is not an escape in a GraphQL string"),
+            (
+                r"\u{+41}",
+                r"`\u{+41}` is not an escape in a GraphQL string",
+            ),
+            (r"\u{41", r"`\u{41` is not an escape in a GraphQL string"),
+            (r"\u{110000}", r"`\u{110000}` stands for no character"),
+            // Only escapes without braces can be the two halves of one character.
+            (r"\u{D83D}\u{DE00}", r"`\u{D83D}` stands for no character"),
+            (
+                r"\uD83D",
+                "the string holds U+D83D, which is only half of a character",
+            ),
+        ];
+
+        for (content, problem) in cases {
+            let source = format!("input Page {{ label: String = \"{content}\" }}\n");
+            assert_eq!(
+                unresolved(&graphql(&source)?, &source, "/Page/label")?,
+                decode_error(1, 30, problem),
+                "{source}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn strings_with_escapes_parse_symbols_hides_no_definition() -> anyhow::Result<()> {
+        // A quote after a backslash doesn't end the string. What comes after the string is read as
+        // usual, and a definition inside the string is only text.
+        let source = r#"query Search {
+  users(match: "a\nb")
+}
+
+query Docs {
+  page(text: """a \""" query Fake { id } """)
+}
+
+"Say \"hi\"."
+type User {
+  old: Int @deprecated(reason: "Use \"id\"")
+}
+
+scalar Date @specifiedBy(url: "a\\")
+"#;
+
+        assert_eq!(
+            symbols(&graphql(source)?, source),
+            vec![
+                symbol("/Search", text_of(source, "query Search", "\n}")?, None),
+                symbol("/Docs", text_of(source, "query Docs", "\n}")?, None),
+                symbol("/User", text_of(source, "type User", "\n}")?, None),
+                symbol(
+                    "/User/old",
+                    r#"old: Int @deprecated(reason: "Use \"id\"")"#,
+                    None
+                ),
+                symbol("/Date", r#"scalar Date @specifiedBy(url: "a\\")"#, None),
+            ]
         );
         Ok(())
     }
@@ -704,15 +841,15 @@ fragment type on User { id }
     #[test]
     fn syntax_error_parse_symbols_makes_the_definitions_that_hold_it_unreadable()
     -> anyhow::Result<()> {
-        // The grammar reads no string with an escape, so the second type has an error too.
+        // Each type holds one error: a field without a colon, and an argument without one.
         let source = r#"type Broken {
   id: ID!
   name String
 }
 
-type Escaped {
+type Outdated {
   id: ID!
-  old: Int @deprecated(reason: "Use \"id\"")
+  old: Int @deprecated(reason "Use id")
 }
 
 type After {
@@ -726,18 +863,18 @@ type After {
             syntax_error(3, 3, "Broken")
         );
         assert_eq!(
-            unresolved(&parsed, source, "/Escaped")?,
-            syntax_error(8, 32, "Escaped")
+            unresolved(&parsed, source, "/Outdated")?,
+            syntax_error(8, 23, "Outdated")
         );
         assert_eq!(
-            unresolved(&parsed, source, "/Escaped/old")?,
-            syntax_error(8, 32, "old")
+            unresolved(&parsed, source, "/Outdated/old")?,
+            syntax_error(8, 23, "old")
         );
         assert_eq!(
             symbols(&parsed, source),
             vec![
                 symbol("/Broken/id", "id: ID!", None),
-                symbol("/Escaped/id", "id: ID!", None),
+                symbol("/Outdated/id", "id: ID!", None),
                 symbol("/After", "type After {\n  id: ID!\n}", None),
                 symbol("/After/id", "id: ID!", None),
             ]
@@ -760,38 +897,39 @@ type After {
 
     #[test]
     fn text_skipped_after_a_definition_parse_symbols_makes_it_unreadable() -> anyhow::Result<()> {
-        // The grammar reads no string with an escape. It can end the definition before the string
-        // and skip the rest, so the definition would look complete without its end.
+        // The parser can end a definition before text that is not valid, such as an unclosed string or
+        // an argument without a colon, and skip the rest. The definition would look complete without
+        // its end.
         let cases = [
             (
-                "type User {\n  id: ID!\n  split(by: String = \"\\n\"): Int\n}\n",
+                "type User {\n  id: ID!\n  split(by: String = \"a): Int\n}\n",
                 "/User",
                 syntax_error(1, 11, "User"),
             ),
             (
-                "scalar Date @specifiedBy(url: \"a\\tb\")\n",
+                "scalar Date @specifiedBy(url \"a\")\n",
                 "/Date",
                 syntax_error(1, 25, "Date"),
             ),
             (
-                "enum Role {\n  ADMIN @label(text: \"a\\nb\")\n}\n",
+                "enum Role {\n  ADMIN @label(text \"a\")\n}\n",
                 "/Role/ADMIN",
                 syntax_error(2, 15, "ADMIN"),
             ),
             // A comma, a comment, a tab and a byte order mark can come before the skipped text.
             (
-                "scalar Date @on, # A comment.\n\t\u{feff}(url: \"a\\tb\")\n",
+                "scalar Date @on, # A comment.\n\t\u{feff}(url \"a\")\n",
                 "/Date",
                 syntax_error(2, 3, "Date"),
             ),
             // Each kind of line end can come before the skipped text.
             (
-                "scalar Date @on\r(url: \"a\\tb\")\n",
+                "scalar Date @on\r(url \"a\")\n",
                 "/Date",
                 syntax_error(1, 17, "Date"),
             ),
             (
-                "enum Role {\r\n  ADMIN @label\r\n(text: \"a\\nb\")\r\n}\r\n",
+                "enum Role {\r\n  ADMIN @label\r\n(text \"a\")\r\n}\r\n",
                 "/Role/ADMIN",
                 syntax_error(3, 1, "ADMIN"),
             ),
@@ -840,7 +978,7 @@ type After {
                 "directive @key on OBJECT",
             ),
             (
-                "scalar Date\nextend schema @link(url: \"a\")\n",
+                "scalar Date\nextend Post { id: ID! }\n",
                 "/Date",
                 "scalar Date",
             ),
@@ -859,7 +997,7 @@ type After {
             ),
             // Another definition comes before the skipped text.
             (
-                "type Marker\nscalar Date @specifiedBy(url: \"a\\tb\")\n",
+                "type Marker\nscalar Date @specifiedBy(url \"a\")\n",
                 "/Marker",
                 "type Marker",
             ),
@@ -881,8 +1019,7 @@ type After {
         let extensions = [
             // In the body, and after an `extend` that lost its body.
             "extend type User { phone String }",
-            "extend type User { split(by: String = \"\\n\"): Int }",
-            "extend type User { \"By \\n.\" split: Int }",
+            "extend type User { split(by String): Int }",
             // The file ends too early.
             "extend type User @key(fields: \"id\"",
             "extend type User implements Node &",
@@ -906,7 +1043,7 @@ type After {
         // An error in another definition hides no member of this one.
         for other in [
             "extend type User { age: Int }\ntype Post { phone String }",
-            "extend type User @key(fields: \"id\")\nextend schema @link(url: \"a\")",
+            "extend type User @key(fields: \"id\")\nextend Post { id: ID! }",
         ] {
             let symbols = graphql(&format!("type User {{ id: ID! }}\n{other}\n"))?;
             assert!(
@@ -978,6 +1115,8 @@ type Query {
 """
 type Other {
   field(message: "# in a string"): String
+  quotes(message: "\"# after an escape"): String
+  block(message: """\"""# after an escape"""): String
 }
 "##;
         assert_eq!(comment_sources(&mut parser(), contents)?, ["# real"]);

@@ -2615,9 +2615,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-graphql"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e3628190860fa4d04703babffb9d70f4da8ee934b8f79423c86ce8f3c6214b6"
+checksum = "d2a840845c86b4dee32222bb6f7bd8e41b45aebcc22d2debfd4c16b83bd675c7"
 dependencies = [
  "cc",
  "tree-sitter-language",

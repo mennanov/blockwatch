@@ -12,6 +12,14 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Fixed
+
+- Symbols now work in GraphQL files with an `extend schema @link(...)` line, such as Apollo Federation 2 schemas, or with
+  an escape in a string (`"\n"`). Before, many of their paths stopped with a syntax error. The default of an input field
+  has its escapes decoded: `"caf\u00e9"` is `café`.
+- A `#` in a GraphQL `"""` string is no longer read as a comment when `\"""` comes before it. So a `<block>` tag there is
+  no longer read as a rule, and doesn't fail the run when it isn't closed.
+
 ## [0.24.1] - 2026-12-31
 
 ### Added
