@@ -1090,8 +1090,10 @@ fragment UserFields on User { id email }
 - **Not symbols:** arguments, variables, the members of a union, `schema`, the selected fields of an operation or a
   fragment, and operations without a name.
 - **Parser limits:** the parser can't read two directives on one selected field (`name @a @b`), or a description before
-  an operation or a fragment. Two directives stop the path of the operation or fragment that holds them. Both stop a
-  comparison of the whole file. Use a [named block](validators/README.md#name) there instead.
+  an operation or a fragment. Both count as a [syntax error](#programming-languages). Two directives stop the operation
+  or fragment that holds them, and a description of several lines can stop the one after it. Both also stop any path
+  with a name from the text that the parser skipped, and a comparison of the whole file. For example, the description
+  `"Returns a User."` stops `#/User`. Use a [named block](validators/README.md#name) there instead.
 
 ## HCL
 

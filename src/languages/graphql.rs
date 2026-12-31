@@ -281,14 +281,17 @@ impl<'tree> DefinitionWalk<'_, 'tree> {
     /// The byte range of `member`, a field or an enum value, with the text that the parser skipped
     /// at its end.
     fn member_range(&self, member: Node<'tree>) -> Range<usize> {
-        // Text that starts with a name or a description belongs to the next member.
+        // Text that starts with a name or a description belongs to the next member, unless it touches
+        // this one. Then it can be the rest of an unclosed `"""` string, read as `""` and `"...`.
         let starts_member = |text: &str| {
             text.starts_with(|first: char| first.is_alphabetic() || matches!(first, '_' | '"'))
         };
         let range = range(member);
         let end = self
             .skipped_after(member)
-            .filter(|skipped| !starts_member(node_text(skipped, self.source)))
+            .filter(|skipped| {
+                skipped.start_byte() == range.end || !starts_member(node_text(skipped, self.source))
+            })
             .map_or(range.end, |skipped| skipped.end_byte());
         range.start..end
     }
@@ -915,6 +918,13 @@ type After {
                 "enum Role {\n  ADMIN @label(text \"a\")\n}\n",
                 "/Role/ADMIN",
                 syntax_error(2, 15, "ADMIN"),
+            ),
+            // The last quotes are escaped, so the string has no end. Its first two quotes look like an
+            // empty string.
+            (
+                "input Page {\n  label: String = \"\"\"C:\\temp\\\"\"\"\n  size: Int = 5\n}\n",
+                "/Page/label",
+                syntax_error(2, 21, "label"),
             ),
             // A comma, a comment, a tab and a byte order mark can come before the skipped text.
             (
