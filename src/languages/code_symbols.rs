@@ -117,7 +117,7 @@ impl<L: CodeLanguage> SymbolsParser for CodeSymbolsParser<L> {
             .parse(source, None)
             .context("failed to parse syntax tree")?;
         let definitions = self.language.definitions(tree.root_node(), source);
-        let errors = syntax_errors(&tree);
+        let errors = syntax_errors(tree.root_node());
         let mut builder = SymbolsBuilder::new();
         add_definitions(
             &mut builder,
@@ -168,7 +168,7 @@ pub(crate) fn symbols(
     name_punctuation: &[char],
 ) -> Symbols {
     let quotes = name_quote.as_slice();
-    let errors = syntax_errors(tree);
+    let errors = syntax_errors(tree.root_node());
     add_definitions(
         &mut builder,
         source,
@@ -353,16 +353,15 @@ pub(crate) fn node_value<'tree>(
     })
 }
 
-/// The syntax errors of `tree`, in document order: each span the parser skipped, and each token
-/// it assumed was missing. An error inside a skipped span is part of that span. A missing token
-/// that the grammar hides from the tree gives the node that lacks it, unless the node ends the
-/// file.
-fn syntax_errors(tree: &Tree) -> Vec<Node<'_>> {
-    let root = tree.root_node();
+/// The syntax errors under `root`, the root of a syntax tree, in document order: each span the
+/// parser skipped, and each token it assumed was missing. An error inside a skipped span is part of
+/// that span. A missing token that the grammar hides from the tree gives the node that lacks it,
+/// unless the node ends the file.
+pub(crate) fn syntax_errors(root: Node<'_>) -> Vec<Node<'_>> {
     // A token that the parser skipped is an error node that doesn't hold an error.
     let holds_error = |node: &Node| node.is_error() || node.has_error();
     let mut errors = Vec::new();
-    let mut cursor = tree.walk();
+    let mut cursor = root.walk();
     // The walk enters only the nodes that hold an error.
     walk_tree(root, |node| {
         if node.is_error() || node.is_missing() {

@@ -5,6 +5,8 @@ use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, node_text, python_style_comments_parser,
     walk_tree,
 };
+use anyhow::bail;
+use std::ops::Range;
 use tree_sitter::Node;
 
 /// Returns a [`LanguageParser`] for GraphQL, with its symbols.
@@ -22,10 +24,14 @@ impl CodeLanguage for GraphQl {
     /// The types under `root`, the root of a GraphQL file's syntax tree, and their members, in
     /// document order. A type comes before its members. The members of an `extend` are members of
     /// the type it extends, and the `extend` itself is not a definition.
-    fn definitions<'tree>(&self, root: Node<'tree>, _source: &str) -> Vec<Definition<'tree>> {
-        let mut definitions = Vec::new();
+    fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
+        let mut walk = TypeWalk {
+            source,
+            errors: code_symbols::syntax_errors(root),
+            definitions: Vec::new(),
+        };
         walk_tree(root, |node| {
-            let is_extension = match node.kind() {
+            match node.kind() {
                 "source_file"
                 | "document"
                 | "definition"
@@ -38,37 +44,36 @@ impl CodeLanguage for GraphQl {
                 | "interface_type_definition"
                 | "union_type_definition"
                 | "enum_type_definition"
-                | "input_object_type_definition" => false,
+                | "input_object_type_definition" => walk.push_type(node),
                 // An `extend` of a scalar or a union has no members.
                 "object_type_extension"
                 | "interface_type_extension"
                 | "enum_type_extension"
-                | "input_object_type_extension" => true,
-                _ => return false,
-            };
-            if let Some(name) = child(node, "name") {
-                if !is_extension {
-                    definitions.push(definition(node, Vec::new(), name));
-                }
-                push_members(node, name, &mut definitions);
+                | "input_object_type_extension" => walk.push_extension(node),
+                _ => {}
             }
             false
         });
-        definitions
+        walk.definitions
     }
 
     /// Returns the text of a string, in `"` or `"""` quotes. Returns `None` for any other node,
     /// such as a number or a list.
     ///
     /// # Errors
-    /// Returns an error if the string has no closing quotes.
+    /// Returns an error if a block string holds `\"""`, or if the string has no closing quotes.
     fn decode_string(&self, node: &Node, source: &str) -> anyhow::Result<Option<String>> {
         if node.kind() != "string_value" {
             return Ok(None);
         }
         let literal = node_text(node, source);
         let text = if literal.starts_with(BLOCK_QUOTES) {
-            block_text(code_symbols::between_quotes(literal, BLOCK_QUOTES)?)
+            let content = code_symbols::between_quotes(literal, BLOCK_QUOTES)?;
+            // In GraphQL, `\"""` doesn't end the string, but the grammar ends it there.
+            if content.ends_with('\\') {
+                bail!("blockwatch can't read `\\\"\"\"` in a block string");
+            }
+            block_text(content)
         } else {
             // The grammar reads no string with a backslash, so there is no escape to decode.
             code_symbols::between_quotes(literal, "\"")?.to_string()
@@ -115,51 +120,150 @@ fn indent_width(line: &str) -> usize {
     line.len() - line.trim_start_matches([' ', '\t']).len()
 }
 
-/// Adds the fields or enum values of `node`, a type or an `extend`, to `definitions`, as members of
-/// the type called `type_name`.
-fn push_members<'tree>(
-    node: Node<'tree>,
-    type_name: Node<'tree>,
-    definitions: &mut Vec<Definition<'tree>>,
-) {
-    let body = child(node, "fields_definition")
-        .or_else(|| child(node, "input_fields_definition"))
-        .or_else(|| child(node, "enum_values_definition"));
-    let Some(body) = body else {
-        return;
-    };
-    let mut cursor = body.walk();
-    for member in body.named_children(&mut cursor) {
-        let name = match member.kind() {
-            "field_definition" | "input_value_definition" => child(member, "name"),
-            "enum_value_definition" => child(member, "enum_value"),
-            _ => None,
+/// Collects the types of a GraphQL file and their members.
+struct TypeWalk<'a, 'tree> {
+    /// The text of the file.
+    source: &'a str,
+    /// The syntax errors of the file, in document order.
+    errors: Vec<Node<'tree>>,
+    /// The definitions found so far.
+    definitions: Vec<Definition<'tree>>,
+}
+
+impl<'tree> TypeWalk<'_, 'tree> {
+    /// Adds the type defined at `node`, and its members.
+    fn push_type(&mut self, node: Node<'tree>) {
+        let Some(name) = child(node, "name") else {
+            return;
         };
-        if let Some(name) = name {
-            definitions.push(definition(member, vec![type_name], name));
+        let range = self.type_range(node);
+        self.definitions
+            .push(Definition::new(Vec::new(), name, range, None));
+        self.push_members(node, name);
+    }
+
+    /// Adds the members in the `extend` at `node`, as members of the type it extends.
+    fn push_extension(&mut self, node: Node<'tree>) {
+        let Some(name) = child(node, "name") else {
+            return;
+        };
+        let range = self.type_range(node);
+        // The parser may have skipped a member of the type. The error is outside the type's own
+        // text, so an unreadable member stands for the skipped one. Without it, a comparison of the
+        // type would pass. The type's name is only there for the message.
+        if let Some(error) = self
+            .errors
+            .iter()
+            .find(|error| range.contains(&error.start_byte()))
+        {
+            self.definitions
+                .push(Definition::new(vec![name], name, error.byte_range(), None));
         }
+        self.push_members(node, name);
+    }
+
+    /// Adds the fields or enum values of `node`, a type or an `extend`, as members of the type
+    /// called `type_name`.
+    fn push_members(&mut self, node: Node<'tree>, type_name: Node<'tree>) {
+        let Some(body) = body(node) else {
+            return;
+        };
+        let mut cursor = body.walk();
+        for member in body.named_children(&mut cursor) {
+            let name = match member.kind() {
+                "field_definition" | "input_value_definition" => child(member, "name"),
+                "enum_value_definition" => child(member, "enum_value"),
+                _ => None,
+            };
+            if let Some(name) = name {
+                let range = self.member_range(member);
+                self.definitions.push(Definition::new(
+                    vec![type_name],
+                    name,
+                    range,
+                    default_value(member),
+                ));
+            }
+        }
+    }
+
+    /// The byte range of `node`, a type or an `extend`, with the text that the parser skipped at
+    /// its end.
+    fn type_range(&self, node: Node<'tree>) -> Range<usize> {
+        let range = range(node);
+        // A body ends with a `}`, so no part of the type can come after it.
+        if body(node).is_some() {
+            return range;
+        }
+        let end = self
+            .skipped_after(node)
+            .map_or(range.end, |skipped| skipped.end_byte());
+        range.start..end
+    }
+
+    /// The byte range of `member`, a field or an enum value, with the text that the parser skipped
+    /// at its end.
+    fn member_range(&self, member: Node<'tree>) -> Range<usize> {
+        // Text that starts with a name or a description belongs to the next member.
+        let starts_member = |text: &str| {
+            text.starts_with(|first: char| first.is_alphabetic() || matches!(first, '_' | '"'))
+        };
+        let range = range(member);
+        let end = self
+            .skipped_after(member)
+            .filter(|skipped| !starts_member(node_text(skipped, self.source)))
+            .map_or(range.end, |skipped| skipped.end_byte());
+        range.start..end
+    }
+
+    /// The text that the parser skipped right after `definition`, if any. The parser can end a
+    /// definition before a string it can't read, and skip the rest, so the text can belong to the
+    /// definition.
+    fn skipped_after(&self, definition: Node<'tree>) -> Option<Node<'tree>> {
+        let end = definition.end_byte();
+        let next = self
+            .errors
+            .partition_point(|error| error.start_byte() < end);
+        self.errors.get(next).copied().filter(|error| {
+            self.source
+                .get(end..error.start_byte())
+                .is_some_and(is_ignored)
+        })
     }
 }
 
-/// The definition of `name` at `node`, a type or a member of the type whose name is in `parents`.
-/// It leaves out the description. Its value is the default, which only an input field can have.
-fn definition<'tree>(
-    node: Node<'tree>,
-    parents: Vec<Node<'tree>>,
-    name: Node<'tree>,
-) -> Definition<'tree> {
-    let mut cursor = node.walk();
+/// The node with the members of `node`, a type or an `extend`. Returns `None` when it has none, as
+/// in `type Marker`.
+fn body(node: Node<'_>) -> Option<Node<'_>> {
+    child(node, "fields_definition")
+        .or_else(|| child(node, "input_fields_definition"))
+        .or_else(|| child(node, "enum_values_definition"))
+}
+
+/// The default of `member`. Returns `None` when it has none. Only an input field can have one.
+fn default_value(member: Node<'_>) -> Option<Node<'_>> {
+    // The grammar puts every value in a `value` node.
+    value_after(child(member, "default_value")?, "=")?.named_child(0)
+}
+
+/// The byte range of `definition`, a type, an `extend` or a member, without its description.
+fn range(definition: Node<'_>) -> Range<usize> {
+    let mut cursor = definition.walk();
     // A comment can follow the description.
-    let start = node
+    let start = definition
         .children(&mut cursor)
         .find(|part| part.kind() != "description" && !part.is_extra())
         .expect("a definition holds at least its name")
         .start_byte();
-    // The grammar puts every value in a `value` node.
-    let default = child(node, "default_value")
-        .and_then(|default| value_after(default, "="))
-        .and_then(|value| value.named_child(0));
-    Definition::new(parents, name, start..node.end_byte(), default)
+    start..definition.end_byte()
+}
+
+/// Whether GraphQL ignores all of `text`: white space, commas, byte order marks and comments.
+fn is_ignored(text: &str) -> bool {
+    text.lines().all(|line| {
+        let content = line.trim_start_matches([' ', '\t', ',', '\u{feff}']);
+        content.is_empty() || content.starts_with('#')
+    })
 }
 
 fn comments_parser() -> impl CommentsParser {
@@ -171,9 +275,9 @@ fn comments_parser() -> impl CommentsParser {
 mod symbols_tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::{
-        symbol, symbols, syntax_error, text_of, unresolved, value, values,
+        decode_error, symbol, symbols, syntax_error, text_of, unresolved, value, values,
     };
-    use crate::symbols::{Symbols, SymbolsParser};
+    use crate::symbols::{LeafPathsError, SymbolPath, SymbolRoot, Symbols, SymbolsParser};
 
     /// The symbols of `source`, a GraphQL file.
     fn graphql(source: &str) -> anyhow::Result<Symbols> {
@@ -441,6 +545,23 @@ scalar DateTime
     }
 
     #[test]
+    fn block_string_default_with_escaped_quotes_parse_symbols_is_unreadable() -> anyhow::Result<()>
+    {
+        // The grammar ends the string at the escaped quotes, so the value would be cut short.
+        let source = r#"input Texts {
+  quotes: String = """a \""" b"""
+  size: Int = 5
+}
+"#;
+
+        assert_eq!(
+            unresolved(&graphql(source)?, source, "/Texts/quotes")?,
+            decode_error(2, 20, r#"blockwatch can't read `\"""` in a block string"#)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn names_that_are_keywords_parse_symbols_returns_them() -> anyhow::Result<()> {
         // GraphQL has no reserved names, except a few for enum values.
         let source = r"type query { type: Int on: Int input(enum: Int): Int }
@@ -506,6 +627,112 @@ type After {
                 symbol("/After", "type After {\n  id: ID!\n}", None),
                 symbol("/After/id", "id: ID!", None),
             ]
+        );
+        Ok(())
+    }
+    #[test]
+    fn text_skipped_after_a_definition_parse_symbols_makes_it_unreadable() -> anyhow::Result<()> {
+        // The grammar reads no string with an escape. It can end the definition before the string
+        // and skip the rest, so the definition would look complete without its end.
+        let cases = [
+            (
+                "type User {\n  id: ID!\n  split(by: String = \"\\n\"): Int\n}\n",
+                "/User",
+                syntax_error(1, 11, "User"),
+            ),
+            (
+                "scalar Date @specifiedBy(url: \"a\\tb\")\n",
+                "/Date",
+                syntax_error(1, 25, "Date"),
+            ),
+            (
+                "enum Role {\n  ADMIN @label(text: \"a\\nb\")\n}\n",
+                "/Role/ADMIN",
+                syntax_error(2, 15, "ADMIN"),
+            ),
+            // A comma, a comment, a tab and a byte order mark can come before the skipped text.
+            (
+                "scalar Date @on, # A comment.\n\t\u{feff}(url: \"a\\tb\")\n",
+                "/Date",
+                syntax_error(2, 3, "Date"),
+            ),
+        ];
+
+        for (source, path, expected) in cases {
+            assert_eq!(
+                unresolved(&graphql(source)?, source, path)?,
+                expected,
+                "{source}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_skipped_elsewhere_parse_symbols_keeps_the_definition() -> anyhow::Result<()> {
+        let cases = [
+            // The `}` ends the type, so the skipped text is not a part of it.
+            (
+                "type User {\n  id: ID!\n}\nextend schema @link(url: \"a\")\n",
+                "/User",
+                "type User {\n  id: ID!\n}",
+            ),
+            // The skipped text starts the next field, with its name or its description.
+            ("type User { id: ID! _old Int }\n", "/User/id", "id: ID!"),
+            (
+                "type User { id: ID! \"By name.\" }\n",
+                "/User/id",
+                "id: ID!",
+            ),
+            // Another definition comes before the skipped text.
+            (
+                "type Marker\nscalar Date @specifiedBy(url: \"a\\tb\")\n",
+                "/Marker",
+                "type Marker",
+            ),
+        ];
+
+        for (source, path, expected) in cases {
+            let kept = symbols(&graphql(source)?, source);
+            assert!(
+                kept.contains(&symbol(path, expected, None)),
+                "{source}: {kept:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn syntax_error_in_an_extend_leaf_paths_stops_a_comparison_of_the_type() -> anyhow::Result<()> {
+        // The parser may have skipped a member of the type, so a comparison could miss it.
+        let extensions = [
+            // In the body, and after an `extend` that lost its body.
+            "extend type User { phone String }",
+            "extend type User { split(by: String = \"\\n\"): Int }",
+            "extend type User { \"By \\n.\" split: Int }",
+        ];
+
+        for extension in extensions {
+            let source = format!("type User {{ id: ID! }}\n{extension}\n");
+            let symbols = graphql(&source)?;
+            let user = SymbolPath::parse("/User")?;
+            assert!(
+                matches!(
+                    symbols.leaf_paths(SymbolRoot::Symbol(&user)),
+                    Err(LeafPathsError::Unreadable(_))
+                ),
+                "{extension}"
+            );
+            // The type's own text is complete.
+            assert!(symbols.resolve(&user).is_ok(), "{extension}");
+        }
+        // An error in another type hides no member of this one.
+        let source =
+            "type User { id: ID! }\nextend type User { age: Int }\ntype Post { phone String }\n";
+        assert!(
+            graphql(source)?
+                .leaf_paths(SymbolRoot::Symbol(&SymbolPath::parse("/User")?))
+                .is_ok()
         );
         Ok(())
     }
