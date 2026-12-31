@@ -140,7 +140,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
 
 `JSON`, `TOML`, `YAML`, `Markdown`, `MDX`, `XML`, `CSS`, `Go`, `C`, `C++`, `Python`, `Starlark`, `Rust`,
 `TypeScript`, `JavaScript`, `Java`, `C#`, `Kotlin`, `Swift`, `Protocol Buffers`, `GraphQL`, `HCL`, `PHP`,
-`Bash`, `Makefile`, `Dart`, `Dockerfile`, `Prisma`, `Dotenv`, `Go modules`.
+`Ruby`, `Bash`, `Makefile`, `Dart`, `Dockerfile`, `Prisma`, `Dotenv`, `Go modules`.
 
 ### Variants and copies
 
@@ -166,7 +166,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
   - **Go modules:** `go.mod#/go`, `#/module`, `#/toolchain`, and versions at `#/require/golang.org~1x~1mod`.
   - **Dotenv:** `KEY=VALUE` assignments (`.env#/PORT`); `"..."` decodes escapes, `'...'` and `` `...` `` stay literal.
   - **Programming languages:** top-level names (`consts.go#/MaxPorts`), members (`#/Config/MAX_PORTS`), enum constants
-    (`#/Mode/Red`), Go/Python/JS/TS keys. C and C++ methods aren't symbols. Only strings are decoded.
+    (`#/Mode/Red`), Ruby class methods (`#/User/self.find`), Go/Python/JS/TS keys. No C or C++ methods. Strings decode.
   - **HCL / Dockerfile:** block keys (`main.tf#/variable/region/default`) and stages (`#/0`, `#/builder`).
 - **Check paths with the CLI:** a missing key is a violation (exit `1`) that prints `"did you mean: ..."` suggestions,
   and `blockwatch explain FILE:NAME` prints the exact extracted text.

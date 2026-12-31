@@ -12,6 +12,12 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- Ruby modules, classes, methods, constants and variables are symbols: `#/Billing/Invoice/MAX_ITEMS`. A class method has
+  `self.` in its path: `#/User/self.find`. So `same-as` can compare a Ruby constant with a value in another file, without
+  tags. See [Ruby](docs/symbols.md#ruby).
+
 ### Fixed
 
 - Symbols now work in GraphQL files with an `extend schema @link(...)` line, such as Apollo Federation 2 schemas, or with

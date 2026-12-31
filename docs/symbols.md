@@ -45,6 +45,7 @@ Used by:
 | GraphQL          | `*.graphql`, `*.graphqls`, `*.gql`                                     | [GraphQL](#graphql)                                     |
 | HCL              | `*.tf` (Terraform), `*.tofu`, `*.tfvars`, `*.hcl`, `*.nomad`           | [HCL](#hcl)                                             |
 | PHP              | `*.php`, `*.phtml`                                                     | [PHP](#php)                                             |
+| Ruby             | `*.rb`, `*.rake`, `*.gemspec`, `Rakefile`, `Gemfile`                   | [Ruby](#ruby)                                           |
 | Bash             | `*.sh`, `*.bash`, `*.bashrc`, `*.envrc`                                | [Shell](#shell)                                         |
 | Makefile         | `Makefile`, `GNUmakefile`, `*.makefile`, `*.mk`, `*.mak`               | [Makefile](#makefile)                                   |
 | Dart             | `*.dart`                                                               | [Dart](#dart)                                           |
@@ -1213,6 +1214,73 @@ enum Status: string
   functions, anonymous classes, dynamic/named-arg `define`, array keys.
 - **Errors & parser limits:** syntax errors stop only the affected definition and enclosing types. Visibility-less
   `__construct(readonly int $id)` fails to parse.
+
+## Ruby
+
+```ruby
+retries = 3
+
+module Billing
+  VERSION = '2.4.1'.freeze
+
+  class Invoice < Base
+    MAX_ITEMS = 20 * 1024
+    STATE = :open
+    @@limit = 10
+
+    attr_reader :total
+
+    def self.find(id) = store[id]
+
+    def find(line)
+      lines[line]
+    end
+
+    private def total=(value)
+      @total = value
+    end
+  end
+end
+
+class Billing::Invoice::Line
+end
+```
+
+| Path                          | Points at                                       |
+|-------------------------------|-------------------------------------------------|
+| `#/retries`                   | `3`                                             |
+| `#/Billing`                   | the whole module                                |
+| `#/Billing/VERSION`           | `2.4.1`                                         |
+| `#/Billing/Invoice`           | the whole class                                 |
+| `#/Billing/Invoice/MAX_ITEMS` | `20 * 1024`                                     |
+| `#/Billing/Invoice/STATE`     | `open`                                          |
+| `#/Billing/Invoice/@@limit`   | `10`                                            |
+| `#/Billing/Invoice/self.find` | the whole class method                          |
+| `#/Billing/Invoice/find`      | the whole instance method                       |
+| `#/Billing/Invoice/total=`    | the whole method, from `private`                |
+| `#/Billing/Invoice/total`     | nothing, as `attr_reader` is a method call      |
+| `#/Billing/Invoice/Line`      | the whole class                                 |
+
+- **Symbols:** modules, classes, methods, constants, and variables outside methods. `$x`, `@x` and `@@x` keep their
+  prefix. A class or module opened twice in a file fails as ambiguous, but its members resolve.
+- **Class methods:** have `self.` in their path, also when they are written `def Invoice.find` or inside
+  `class << self`.
+- **Method names:** keep `?`, `!` and `=` (`#/Invoice/total=`). Operators are names too: `/` is `#/Vector/~1`.
+- **Assignments:** `X ||= 1` defines `X`, and `A = B = 5` defines both. `A, B = 1, 2`, `x += 1`, `Foo::BAR = 1` and
+  `user.name = 1` define nothing.
+- **Values:** `.freeze` is left out, and `:open` is `open`. A hash, an array and a call such as `T.let('a', String)` stay
+  as written.
+- **Control flow:** the branches of `if`, `unless`, `case` and `begin` count (the same name in two branches fails). Loops
+  don't.
+- **Spans:** cover the whole statement, such as `private def ...` and `X = 1 unless defined?(X)`. A `sig { ... }` on the
+  line above is left out.
+- **Strings:** decode Ruby escapes in `'...'`, `"..."`, `%q()`, `%Q()` and `%()`, and join `"a" "b"`. Strings with
+  `#{x}` stay as written. `"\cA"`, `"\C-a"`, `"\M-a"` and bytes that aren't UTF-8 text (`"\xFF"`) stop their path.
+- **Heredocs:** stop the path of a statement that ends on the line where the heredoc starts, such as `SQL = <<~EOS`.
+- **Not symbols:** what a method call defines (`attr_reader`, `define_method`, Rails' `enum`), code in a block, code in
+  a method, `alias`, and anything after `__END__`.
+- **Parser limit:** the parser reads some symbols of special variables, such as `:$:` and `:$'`, as a
+  [syntax error](#programming-languages).
 
 ## Shell
 

@@ -180,6 +180,7 @@ mod tests {
             (Language::GraphQl, "GraphQL"),
             (Language::Hcl, "HCL"),
             (Language::Php, "PHP"),
+            (Language::Ruby, "Ruby"),
             (Language::Bash, "Bash"),
             (Language::Makefile, "Makefile"),
             (Language::Dart, "Dart"),

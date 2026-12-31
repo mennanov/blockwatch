@@ -7,7 +7,7 @@ use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, Symbo
 use anyhow::{Context, anyhow};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::iter::Peekable;
+use std::iter::{self, Peekable};
 use std::ops::Range;
 use std::str::Chars;
 use tree_sitter::{Language, Node, Tree};
@@ -92,6 +92,11 @@ pub(crate) trait CodeLanguage: Send + Sync {
     /// The characters other than letters, digits and `_` that can be inside a name, such as the
     /// `-` of HCL's `my-key`.
     const NAME_PUNCTUATION: &'static [char] = &[];
+
+    /// The other path segments that a word in a skipped syntax error can stand for, besides the
+    /// word itself. Each pair is the text before and after the word: in Ruby, `("self.", "?")`
+    /// makes `self.valid?` from `valid`.
+    const NAME_FORMS: &'static [(&'static str, &'static str)] = &[];
 }
 
 /// Finds the symbols of a file in `language`.
@@ -132,6 +137,7 @@ impl<L: CodeLanguage> SymbolsParser for CodeSymbolsParser<L> {
             source,
             L::NAME_QUOTES,
             L::NAME_PUNCTUATION,
+            L::NAME_FORMS,
         ));
         Ok(builder.build())
     }
@@ -177,7 +183,13 @@ pub(crate) fn symbols(
         decode_string,
         &|name, source| Cow::Borrowed(segment(node_text(name, source), quotes)),
     );
-    builder.set_skipped(skipped_names(&errors, source, quotes, name_punctuation));
+    builder.set_skipped(skipped_names(
+        &errors,
+        source,
+        quotes,
+        name_punctuation,
+        &[],
+    ));
     builder.build()
 }
 
@@ -227,23 +239,30 @@ fn add_definitions(
     }
 }
 
-/// Each name in the spans that the parser skipped among `errors`, the syntax errors of `source`,
-/// with the reason to report for it. `name_quotes` and `name_punctuation` tell [`names_in`] which
-/// names a span could hold.
+/// Each path segment that the spans the parser skipped could define, with the reason to report for
+/// it. `errors` are the syntax errors of `source`. `name_quotes` and `name_punctuation` tell
+/// [`names_in`] which names a span could hold. Each name is a segment, and each pair of
+/// `name_forms` makes another one: the text before the name, and the text after it.
 fn skipped_names(
     errors: &[Node],
     source: &str,
     name_quotes: &[char],
     name_punctuation: &[char],
+    name_forms: &[(&str, &str)],
 ) -> HashMap<String, String> {
     // A skipped span can hold a definition that the walk never saw, so every name in it is
     // unreadable, defined or not.
     let mut skipped = HashMap::new();
     for error in errors.iter().filter(|error| error.is_error()) {
         for name in names_in(node_text(error, source), name_quotes, name_punctuation) {
-            skipped
-                .entry(name.to_string())
-                .or_insert_with(|| Problem::SyntaxError(*error).reason(name, source));
+            let other_forms = name_forms
+                .iter()
+                .map(|(before, after)| format!("{before}{name}{after}"));
+            for segment in iter::once(name.to_string()).chain(other_forms) {
+                skipped.entry(segment).or_insert_with_key(|segment| {
+                    Problem::SyntaxError(*error).reason(segment, source)
+                });
+            }
         }
     }
     skipped
@@ -404,7 +423,7 @@ pub(crate) fn without_parentheses(mut node: Node<'_>) -> Node<'_> {
     // `expression` that holds `(`, an `expression` and `)`.
     while matches!(
         node.kind(),
-        "parenthesized_expression" | "tuple_expression" | "expression"
+        "parenthesized_expression" | "parenthesized_statements" | "tuple_expression" | "expression"
     ) {
         if node.children(&mut cursor).any(|child| child.kind() == ",") {
             break;
@@ -621,6 +640,14 @@ pub(crate) fn decode_bytes(
             _ => bytes.extend_from_slice(text.as_bytes()),
         }
     }
+    string_from_utf8(bytes)
+}
+
+/// The text of `bytes`, the decoded bytes of a string.
+///
+/// # Errors
+/// Returns an error if `bytes` are not UTF-8 text.
+pub(crate) fn string_from_utf8(bytes: Vec<u8>) -> anyhow::Result<String> {
     #[expect(
         clippy::map_err_ignore,
         reason = "the cause gives an index into the decoded bytes, which doesn't point into the source"
