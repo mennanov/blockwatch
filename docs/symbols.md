@@ -1027,6 +1027,8 @@ service Items {
 ## GraphQL
 
 ```graphql
+directive @auth(role: Role = ADMIN) on OBJECT | FIELD_DEFINITION
+
 """A person."""
 type User implements Node @key(fields: "id") {
   id: ID!
@@ -1051,6 +1053,12 @@ enum Role {
 }
 
 union SearchResult = User | Post
+
+query GetUser($id: ID!) {
+  user(id: $id) { ...UserFields }
+}
+
+fragment UserFields on User { id email }
 ```
 
 | Path             | Points at                                                                  |
@@ -1064,19 +1072,25 @@ union SearchResult = User | Post
 | `#/Page/after`   | `after: ID`, as it has no default                                          |
 | `#/Role/ADMIN`   | `ADMIN`                                                                    |
 | `#/SearchResult` | the whole union                                                            |
+| `#/@auth`        | the whole directive definition                                             |
+| `#/GetUser`      | the whole query                                                            |
+| `#/UserFields`   | the whole fragment                                                         |
 
 - **Symbols:** `type`, `interface`, `input`, `enum`, `union` and `scalar` definitions, with their fields and enum values.
-  So [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) can compare an enum or a type with one in
-  another language.
+  Directive definitions, with their `@`. Queries, mutations, subscriptions and fragments that have a name.
+- **Comparing types:** [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) can compare an enum or a
+  type with one in another language.
 - **Extensions:** the members of an `extend` sit under the type it extends, even when another file defines the type.
   Then the type itself has no path: `#/Query` is not found above. `#/User` covers only the definition, so `affects` on it
   doesn't fire when only an `extend type User` changes.
 - **Values:** an input field's default. A string loses its quotes, and a `"""` string also loses the indentation its
   lines share. Other fields and enum values have no value.
 - **Spans:** include directives (`@deprecated`), exclude the description before the definition.
-- **Not symbols:** arguments, the members of a union, `schema`, directive definitions, operations and fragments.
+- **Not symbols:** arguments, variables, the members of a union, `schema`, the selected fields of an operation or a
+  fragment, and operations without a name.
 - **Parser limits:** a string with an escape (`"\""`) is a syntax error, and stops the member and the type that hold it.
-  `extend schema @link(...)` without `{ ... }` stops every path after it.
+  `extend schema @link(...)` without `{ ... }` stops every path after it. Two directives on one selected field are a
+  syntax error too, and stop the operation or fragment that holds them.
 
 ## HCL
 

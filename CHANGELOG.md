@@ -15,7 +15,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 ### Added
 
 - GraphQL types and their members are symbols: `#/User/email`, `#/Role/ADMIN`. So `same-as-symbols="paths"` can compare
-  a GraphQL enum or type with one in another language, without tags. See [GraphQL](docs/symbols.md#graphql).
+  a GraphQL enum or type with one in another language, without tags. Directive definitions (`#/@auth`), and operations
+  and fragments with a name (`#/GetUser`), are symbols too. See [GraphQL](docs/symbols.md#graphql).
 
 ## [0.24.0] - 2026-12-30
 

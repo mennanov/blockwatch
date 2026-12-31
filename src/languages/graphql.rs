@@ -6,6 +6,7 @@ use crate::languages::{
     walk_tree,
 };
 use anyhow::bail;
+use std::borrow::Cow;
 use std::ops::Range;
 use tree_sitter::Node;
 
@@ -17,15 +18,17 @@ pub(super) fn parser() -> impl LanguageParser {
     ))
 }
 
-/// GraphQL, whose files hold types, and whose types hold their fields or enum values.
+/// GraphQL, whose files hold types, directives, operations and fragments, and whose types hold their
+/// fields or enum values.
 struct GraphQl;
 
 impl CodeLanguage for GraphQl {
-    /// The types under `root`, the root of a GraphQL file's syntax tree, and their members, in
-    /// document order. A type comes before its members. The members of an `extend` are members of
-    /// the type it extends, and the `extend` itself is not a definition.
+    /// The definitions under `root`, the root of a GraphQL file's syntax tree, and the members of
+    /// the types, in document order. A type comes before its members. The members of an `extend` are
+    /// members of the type it extends, and the `extend` itself is not a definition. Neither is an
+    /// operation without a name.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
-        let mut walk = TypeWalk {
+        let mut walk = DefinitionWalk {
             source,
             errors: code_symbols::syntax_errors(root),
             definitions: Vec::new(),
@@ -35,6 +38,7 @@ impl CodeLanguage for GraphQl {
                 "source_file"
                 | "document"
                 | "definition"
+                | "executable_definition"
                 | "type_system_definition"
                 | "type_system_extension"
                 | "type_definition"
@@ -44,7 +48,10 @@ impl CodeLanguage for GraphQl {
                 | "interface_type_definition"
                 | "union_type_definition"
                 | "enum_type_definition"
-                | "input_object_type_definition" => walk.push_type(node),
+                | "input_object_type_definition"
+                | "directive_definition"
+                | "operation_definition"
+                | "fragment_definition" => walk.push_definition(node),
                 // An `extend` of a scalar or a union has no members.
                 "object_type_extension"
                 | "interface_type_extension"
@@ -80,6 +87,17 @@ impl CodeLanguage for GraphQl {
         };
         Ok(Some(text))
     }
+
+    /// The path segment of `name`. A directive has its `@`, as a type can have the same name.
+    fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
+        if name.kind() == "directive_definition" {
+            let name = child(*name, "name").expect("a directive in the walk has a name");
+            return Cow::Owned(format!("@{}", node_text(&name, source)));
+        }
+        Cow::Borrowed(node_text(name, source))
+    }
+
+    const NAME_PUNCTUATION: &'static [char] = &['@'];
 }
 
 /// The quotes that open and close a block string, which can hold line breaks.
@@ -120,8 +138,8 @@ fn indent_width(line: &str) -> usize {
     line.len() - line.trim_start_matches([' ', '\t']).len()
 }
 
-/// Collects the types of a GraphQL file and their members.
-struct TypeWalk<'a, 'tree> {
+/// Collects the definitions of a GraphQL file and the members of its types.
+struct DefinitionWalk<'a, 'tree> {
     /// The text of the file.
     source: &'a str,
     /// The syntax errors of the file, in document order.
@@ -130,13 +148,21 @@ struct TypeWalk<'a, 'tree> {
     definitions: Vec<Definition<'tree>>,
 }
 
-impl<'tree> TypeWalk<'_, 'tree> {
-    /// Adds the type defined at `node`, and its members.
-    fn push_type(&mut self, node: Node<'tree>) {
-        let Some(name) = child(node, "name") else {
+impl<'tree> DefinitionWalk<'_, 'tree> {
+    /// Adds the definition at `node`, and its members if it is a type. Without a name, it adds
+    /// nothing.
+    fn push_definition(&mut self, node: Node<'tree>) {
+        let Some(name) = child(node, "name").or_else(|| child(node, "fragment_name")) else {
             return;
         };
-        let range = self.type_range(node);
+        // The name of a directive needs its `@`, which is a sibling of the name node. Finding that
+        // from the name node would search the file from its root.
+        let name = if node.kind() == "directive_definition" {
+            node
+        } else {
+            name
+        };
+        let range = self.definition_range(node);
         self.definitions
             .push(Definition::new(Vec::new(), name, range, None));
         self.push_members(node, name);
@@ -147,7 +173,7 @@ impl<'tree> TypeWalk<'_, 'tree> {
         let Some(name) = child(node, "name") else {
             return;
         };
-        let range = self.type_range(node);
+        let range = self.definition_range(node);
         // The parser may have skipped a member of the type. The error is outside the type's own
         // text, so an unreadable member stands for the skipped one. Without it, a comparison of the
         // type would pass. The type's name is only there for the message.
@@ -187,11 +213,11 @@ impl<'tree> TypeWalk<'_, 'tree> {
         }
     }
 
-    /// The byte range of `node`, a type or an `extend`, with the text that the parser skipped at
-    /// its end.
-    fn type_range(&self, node: Node<'tree>) -> Range<usize> {
+    /// The byte range of `node`, a definition or an `extend`, with the text that the parser skipped
+    /// at its end.
+    fn definition_range(&self, node: Node<'tree>) -> Range<usize> {
         let range = range(node);
-        // A body ends with a `}`, so no part of the type can come after it.
+        // A body ends with a `}`, so no part of the definition can come after it.
         if body(node).is_some() {
             return range;
         }
@@ -232,12 +258,14 @@ impl<'tree> TypeWalk<'_, 'tree> {
     }
 }
 
-/// The node with the members of `node`, a type or an `extend`. Returns `None` when it has none, as
-/// in `type Marker`.
+/// The node with the `{ ... }` of `node`, a definition or an `extend`: the members of a type, or the
+/// selected fields of an operation or a fragment. Returns `None` when it has none, as in
+/// `type Marker`.
 fn body(node: Node<'_>) -> Option<Node<'_>> {
     child(node, "fields_definition")
         .or_else(|| child(node, "input_fields_definition"))
         .or_else(|| child(node, "enum_values_definition"))
+        .or_else(|| child(node, "selection_set"))
 }
 
 /// The default of `member`. Returns `None` when it has none. Only an input field can have one.
@@ -246,7 +274,8 @@ fn default_value(member: Node<'_>) -> Option<Node<'_>> {
     value_after(child(member, "default_value")?, "=")?.named_child(0)
 }
 
-/// The byte range of `definition`, a type, an `extend` or a member, without its description.
+/// The byte range of `definition`, which can also be an `extend` or a member, without its
+/// description.
 fn range(definition: Node<'_>) -> Range<usize> {
     let mut cursor = definition.walk();
     // A comment can follow the description.
@@ -285,13 +314,16 @@ mod symbols_tests {
     }
 
     #[test]
-    fn file_with_every_type_parse_symbols_returns_types_and_members_in_order() -> anyhow::Result<()>
-    {
-        // Each type is a symbol, with its fields or enum values under it. Arguments, the members of
-        // a union and the operation types of a schema are not.
+    fn file_with_every_definition_parse_symbols_returns_definitions_and_members_in_order()
+    -> anyhow::Result<()> {
+        // Each type is a symbol, with its fields or enum values under it. So is each directive, with
+        // its `@`, and each operation and fragment that has a name. Arguments, the members of a
+        // union, the operation types of a schema, variables and selected fields are not.
         let source = r#"schema {
   query: Query
 }
+
+directive @key(fields: String = "id") repeatable on OBJECT | INTERFACE
 
 type User implements Node & Named @key(fields: "id") {
   id: ID!
@@ -318,12 +350,44 @@ enum Role {
 union SearchResult = User | Post
 
 scalar DateTime @specifiedBy(url: "https://example.com")
+
+query GetUser($id: ID! = 5) @cached {
+  person: user(id: $id) {
+    id
+    ...UserFields
+  }
+}
+
+mutation AddUser {
+  addUser
+}
+
+subscription OnUser {
+  user
+}
+
+fragment UserFields on User {
+  email
+}
+
+query {
+  users
+}
+
+{
+  roles
+}
 "#;
 
         // <block affects="docs/symbols.md#/Symbols/GraphQL">
         assert_eq!(
             symbols(&graphql(source)?, source),
             vec![
+                symbol(
+                    "/@key",
+                    r#"directive @key(fields: String = "id") repeatable on OBJECT | INTERFACE"#,
+                    None
+                ),
                 symbol("/User", text_of(source, "type User", "\n}")?, None),
                 symbol("/User/id", "id: ID!", None),
                 symbol(
@@ -353,6 +417,14 @@ scalar DateTime @specifiedBy(url: "https://example.com")
                 symbol(
                     "/DateTime",
                     r#"scalar DateTime @specifiedBy(url: "https://example.com")"#,
+                    None
+                ),
+                symbol("/GetUser", text_of(source, "query GetUser", "\n}")?, None),
+                symbol("/AddUser", "mutation AddUser {\n  addUser\n}", None),
+                symbol("/OnUser", "subscription OnUser {\n  user\n}", None),
+                symbol(
+                    "/UserFields",
+                    "fragment UserFields on User {\n  email\n}",
                     None
                 ),
             ]
@@ -444,6 +516,10 @@ union SearchResult = User
 
 "In UTC."
 scalar DateTime
+
+"Marks a key."
+# On any type.
+directive @key on OBJECT
 "#;
 
         assert_eq!(
@@ -460,6 +536,7 @@ scalar DateTime
                 symbol("/Node/id", "id: ID!", None),
                 symbol("/SearchResult", "union SearchResult = User", None),
                 symbol("/DateTime", "scalar DateTime", None),
+                symbol("/@key", "directive @key on OBJECT", None),
             ]
         );
         Ok(())
@@ -566,6 +643,9 @@ scalar DateTime
         // GraphQL has no reserved names, except a few for enum values.
         let source = r"type query { type: Int on: Int input(enum: Int): Int }
 enum input { type extend query }
+directive @on on OBJECT
+query mutation { id }
+fragment type on User { id }
 ";
 
         assert_eq!(
@@ -582,6 +662,9 @@ enum input { type extend query }
                 "/input/type",
                 "/input/extend",
                 "/input/query",
+                "/@on",
+                "/mutation",
+                "/type",
             ]
         );
         Ok(())
@@ -630,6 +713,20 @@ type After {
         );
         Ok(())
     }
+
+    #[test]
+    fn directive_in_skipped_text_parse_symbols_is_unreadable() -> anyhow::Result<()> {
+        // The file defines the directive, so "not found" would be wrong. The path has its `@`, as
+        // it does when the parser reads the definition.
+        let source = "type User { id: ID! }\ndirective @key OBJECT\n";
+
+        assert_eq!(
+            unresolved(&graphql(source)?, source, "/@key")?,
+            syntax_error(2, 1, "@key")
+        );
+        Ok(())
+    }
+
     #[test]
     fn text_skipped_after_a_definition_parse_symbols_makes_it_unreadable() -> anyhow::Result<()> {
         // The grammar reads no string with an escape. It can end the definition before the string
@@ -656,6 +753,12 @@ type After {
                 "/Date",
                 syntax_error(2, 3, "Date"),
             ),
+            // The parser doesn't know this location.
+            (
+                "directive @key on OBJECT | TYPE\n",
+                "/@key",
+                syntax_error(1, 26, "@key"),
+            ),
         ];
 
         for (source, path, expected) in cases {
@@ -676,6 +779,12 @@ type After {
                 "type User {\n  id: ID!\n}\nextend schema @link(url: \"a\")\n",
                 "/User",
                 "type User {\n  id: ID!\n}",
+            ),
+            // The same after an operation. The parser skips the description of the next one.
+            (
+                "query GetUser { id }\n\"Finds users.\" query Search { id }\n",
+                "/GetUser",
+                "query GetUser { id }",
             ),
             // The skipped text starts the next field, with its name or its description.
             ("type User { id: ID! _old Int }\n", "/User/id", "id: ID!"),
