@@ -1088,9 +1088,14 @@ fragment UserFields on User { id email }
 - **Spans:** include directives (`@deprecated`), exclude the description before the definition.
 - **Not symbols:** arguments, variables, the members of a union, `schema`, the selected fields of an operation or a
   fragment, and operations without a name.
-- **Parser limits:** a string with an escape (`"\""`) is a syntax error, and stops the member and the type that hold it.
-  `extend schema @link(...)` without `{ ... }` stops every path after it. Two directives on one selected field are a
-  syntax error too, and stop the operation or fragment that holds them.
+- **Parser limits:** the parser can't read some valid files completely, and paths near the text it can't read stop the
+  run. Use a [named block](validators/README.md#name) there instead.
+  - `extend schema @link(...)` without `{ ... }`: most paths in the file stop. Apollo Federation 2 schemas start with
+    this line.
+  - A string with an escape (`"\n"`): stops the type, directive, operation or fragment that holds it. Most other paths in
+    the file work. In rare cases, a definition after the string is not found, or a query inside a `"""` string that
+    holds `\"""` is read as a real one.
+  - Two directives on one selected field: stop the operation or fragment that holds them.
 
 ## HCL
 
