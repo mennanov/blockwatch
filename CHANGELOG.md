@@ -12,6 +12,11 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- GraphQL types and their members are symbols: `#/User/email`, `#/Role/ADMIN`. So `same-as-symbols="paths"` can compare
+  a GraphQL enum or type with one in another language, without tags. See [GraphQL](docs/symbols.md#graphql).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

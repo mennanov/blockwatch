@@ -42,6 +42,7 @@ Used by:
 | Kotlin           | `*.kt`, `*.kts`                                                        | [Kotlin](#kotlin)                                       |
 | Swift            | `*.swift`                                                              | [Swift](#swift)                                         |
 | Protocol Buffers | `*.proto`                                                              | [Protocol Buffers](#protocol-buffers)                   |
+| GraphQL          | `*.graphql`, `*.graphqls`, `*.gql`                                     | [GraphQL](#graphql)                                     |
 | HCL              | `*.tf` (Terraform), `*.tofu`, `*.tfvars`, `*.hcl`, `*.nomad`           | [HCL](#hcl)                                             |
 | PHP              | `*.php`, `*.phtml`                                                     | [PHP](#php)                                             |
 | Bash             | `*.sh`, `*.bash`, `*.bashrc`, `*.envrc`                                | [Shell](#shell)                                         |
@@ -1022,6 +1023,60 @@ service Items {
 - **Not symbols:** `option`, `syntax`, `package`, `import`, `extend` blocks, `reserved`, `extensions` (use a virtual
   block with `target-pattern` for options like `go_package`).
 - **Errors:** syntax errors stop only the affected definition and enclosing messages.
+
+## GraphQL
+
+```graphql
+"""A person."""
+type User implements Node @key(fields: "id") {
+  id: ID!
+  "Shown in lists."
+  email: String! @deprecated
+  avatar(size: Int = 80): String
+}
+
+extend type Query {
+  user(id: ID!): User
+}
+
+input Page {
+  size: Int = 20
+  label: String = "first"
+  after: ID
+}
+
+enum Role {
+  ADMIN
+  GUEST @deprecated
+}
+
+union SearchResult = User | Post
+```
+
+| Path             | Points at                                                                  |
+|------------------|----------------------------------------------------------------------------|
+| `#/User`         | the whole type, `@key(fields: "id")` included, without `"""A person."""`   |
+| `#/User/email`   | `email: String! @deprecated`                                               |
+| `#/User/avatar`  | `avatar(size: Int = 80): String`                                           |
+| `#/Query/user`   | `user(id: ID!): User`                                                      |
+| `#/Page/size`    | `20`                                                                       |
+| `#/Page/label`   | `first`                                                                    |
+| `#/Page/after`   | `after: ID`, as it has no default                                          |
+| `#/Role/ADMIN`   | `ADMIN`                                                                    |
+| `#/SearchResult` | the whole union                                                            |
+
+- **Symbols:** `type`, `interface`, `input`, `enum`, `union` and `scalar` definitions, with their fields and enum values.
+  So [`same-as-symbols="paths"`](validators/same-as.md#compare-symbol-paths) can compare an enum or a type with one in
+  another language.
+- **Extensions:** the members of an `extend` sit under the type it extends, even when another file defines the type.
+  Then the type itself has no path: `#/Query` is not found above. `#/User` covers only the definition, so `affects` on it
+  doesn't fire when only an `extend type User` changes.
+- **Values:** an input field's default. A string loses its quotes, and a `"""` string also loses the indentation its
+  lines share. Other fields and enum values have no value.
+- **Spans:** include directives (`@deprecated`), exclude the description before the definition.
+- **Not symbols:** arguments, the members of a union, `schema`, directive definitions, operations and fragments.
+- **Parser limits:** a string with an escape (`"\""`) is a syntax error, and stops the member and the type that hold it.
+  `extend schema @link(...)` without `{ ... }` stops every path after it.
 
 ## HCL
 

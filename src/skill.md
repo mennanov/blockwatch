@@ -139,8 +139,8 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
 ### Files with symbols
 
 `JSON`, `TOML`, `YAML`, `Markdown`, `MDX`, `XML`, `CSS`, `Go`, `C`, `C++`, `Python`, `Starlark`, `Rust`,
-`TypeScript`, `JavaScript`, `Java`, `C#`, `Kotlin`, `Swift`, `Protocol Buffers`, `HCL`, `PHP`, `Bash`,
-`Makefile`, `Dart`, `Dockerfile`, `Prisma`, `Dotenv`, `Go modules`.
+`TypeScript`, `JavaScript`, `Java`, `C#`, `Kotlin`, `Swift`, `Protocol Buffers`, `GraphQL`, `HCL`, `PHP`,
+`Bash`, `Makefile`, `Dart`, `Dockerfile`, `Prisma`, `Dotenv`, `Go modules`.
 
 ### Variants and copies
 

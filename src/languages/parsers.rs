@@ -177,6 +177,7 @@ mod tests {
             (Language::Kotlin, "Kotlin"),
             (Language::Swift, "Swift"),
             (Language::Proto, "Protocol Buffers"),
+            (Language::GraphQl, "GraphQL"),
             (Language::Hcl, "HCL"),
             (Language::Php, "PHP"),
             (Language::Bash, "Bash"),

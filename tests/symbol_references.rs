@@ -161,6 +161,27 @@ fn proto_target_resolves() {
 }
 
 #[test]
+fn graphql_target_resolves() {
+    let mut cmd = cargo_bin_cmd!();
+    cmd.arg("tests/testdata/symbol_references/graphql_source.rs");
+    cmd.output().unwrap().assert().success();
+}
+
+#[test]
+fn graphqls_target_resolves() {
+    let mut cmd = cargo_bin_cmd!();
+    cmd.arg("tests/testdata/symbol_references/graphqls_source.rs");
+    cmd.output().unwrap().assert().success();
+}
+
+#[test]
+fn gql_target_resolves() {
+    let mut cmd = cargo_bin_cmd!();
+    cmd.arg("tests/testdata/symbol_references/gql_source.rs");
+    cmd.output().unwrap().assert().success();
+}
+
+#[test]
 fn tf_target_resolves() {
     let mut cmd = cargo_bin_cmd!();
     cmd.arg("tests/testdata/symbol_references/tf_source.rs");
