@@ -221,8 +221,10 @@ impl<'tree> DefinitionWalk<'_, 'tree> {
         if body(node).is_some() {
             return range;
         }
+        // Text that starts with a description belongs to the next definition.
         let end = self
             .skipped_after(node)
+            .filter(|skipped| !node_text(skipped, self.source).starts_with('"'))
             .map_or(range.end, |skipped| skipped.end_byte());
         range.start..end
     }
@@ -785,6 +787,12 @@ type After {
                 "query GetUser { id }\n\"Finds users.\" query Search { id }\n",
                 "/GetUser",
                 "query GetUser { id }",
+            ),
+            // A description starts the next definition, so it can't continue one without a `}` either.
+            (
+                "directive @key on OBJECT\n\"Finds users.\" query Search { id }\n",
+                "/@key",
+                "directive @key on OBJECT",
             ),
             // The skipped text starts the next field, with its name or its description.
             ("type User { id: ID! _old Int }\n", "/User/id", "id: ID!"),
