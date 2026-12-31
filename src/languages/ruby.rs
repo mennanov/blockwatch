@@ -19,12 +19,14 @@ pub(super) fn parser() -> impl LanguageParser {
     ))
 }
 
-/// Ruby, whose files, modules and classes hold constants, variables, methods, modules and classes.
+/// Ruby, whose files, modules and classes hold constants, variables, methods, modules and classes,
+/// and whose hashes hold their entries.
 struct Ruby;
 
 impl CodeLanguage for Ruby {
-    /// The definitions under `root`, the root of a Ruby file's syntax tree, and the members of its
-    /// modules and classes, in document order. A module or class comes before its members.
+    /// The definitions under `root`, the root of a Ruby file's syntax tree, with the members of its
+    /// modules and classes and the keys of its hashes, in document order. A module, class or hash
+    /// comes before what it holds.
     fn definitions<'tree>(&self, root: Node<'tree>, source: &str) -> Vec<Definition<'tree>> {
         code_symbols::nested_definitions(root, |body, parents, walk| {
             push_members(body, parents, source, walk);
@@ -51,15 +53,18 @@ impl CodeLanguage for Ruby {
         }
     }
 
-    /// The name as written, with `self.` before the name of a class method.
+    /// The name as written, with `self.` before the name of a class method. A hash key that is a
+    /// string or a symbol is decoded.
     fn name_segment<'s>(&self, name: &Node, source: &'s str) -> Cow<'s, str> {
-        let name_text = node_text(name, source);
         if is_class_method(name) {
-            Cow::Owned(format!("self.{name_text}"))
+            Cow::Owned(format!("self.{}", node_text(name, source)))
         } else {
-            Cow::Borrowed(name_text)
+            code_symbols::default_segment(self, name, source)
         }
     }
+
+    // Hash keys can be single- or double-quoted, so skipped syntax errors check both.
+    const NAME_QUOTES: &'static [char] = &['"', '\''];
 
     const NAME_FORMS: &'static [(&'static str, &'static str)] = &[
         ("", "?"),
@@ -75,9 +80,9 @@ impl CodeLanguage for Ruby {
     ];
 }
 
-/// Adds the definitions in `body` to `walk`: the root of a file, the body of a module or class, or
-/// a statement with branches, such as an `if`. `parents` are the names of the modules and classes
-/// that `body` sits in. Adds each body in `body` to `walk`, with its own parents.
+/// Adds the definitions in `body` to `walk`: the root of a file, the body of a module or class, a
+/// statement with branches, such as an `if`, or a hash. `parents` are the names of the modules,
+/// classes and hashes that `body` sits in. Adds each body in `body` to `walk`, with its own parents.
 fn push_members<'tree>(
     body: Node<'tree>,
     parents: &[Node<'tree>],
@@ -92,45 +97,18 @@ fn push_members<'tree>(
         .named_children(&mut cursor)
         .filter(|child| !tested.contains(&Some(*child)))
     {
-        let mut push = |parents: &[Node<'tree>], names, value: Option<Node<'tree>>| {
-            walk.definitions.push(Definition {
-                parents: parents.to_vec(),
-                names,
-                range: statement.byte_range(),
-                value: heredoc_problem(statement, source).or_else(|| value.map(Value::Initializer)),
-            });
-        };
         let member = inner_statement(statement);
         match member.kind() {
             "assignment" | "operator_assignment" => {
                 let (names, value) = assigned(member, source);
-                push(parents, names, value);
+                push_definition(statement, parents, names, value, source, walk);
             }
+            "pair" => push_pair(member, parents, source, walk),
             "method" | "singleton_method" => {
-                if is_method_of_class(member, parents, source)
-                    && let Some(name) = member.child_by_field_name("name")
-                {
-                    push(parents, vec![name], None);
-                }
+                push_method(statement, member, parents, source, walk);
             }
-            "module" | "class" => {
-                let path = class_path(member, parents, source);
-                if let Some((name, parents)) = path.split_last() {
-                    push(parents, vec![*name], None);
-                    if let Some(body) = member.child_by_field_name("body") {
-                        walk.add_body(body, path);
-                    }
-                }
-            }
-            "singleton_class" => {
-                if member
-                    .child_by_field_name("value")
-                    .is_some_and(|value| value.kind() == "self")
-                    && let Some(body) = member.child_by_field_name("body")
-                {
-                    walk.add_body(body, parents.to_vec());
-                }
-            }
+            "module" | "class" => push_class(statement, member, parents, source, walk),
+            "singleton_class" => push_singleton_class(member, parents, walk),
             // A loop can run its body many times or never, so its definitions are not symbols.
             "if" | "unless" | "elsif" | "else" | "then" | "case" | "when" | "case_match"
             | "in_clause" | "begin" | "rescue" | "ensure" => {
@@ -138,6 +116,90 @@ fn push_members<'tree>(
             }
             _ => {}
         }
+    }
+}
+
+/// Adds the definition of `names`, which `statement` gives `value`, if any, to `walk`. `parents` are
+/// the names it sits in. When the value is a hash, adds the hash to `walk` under each name.
+fn push_definition<'tree>(
+    statement: Node<'tree>,
+    parents: &[Node<'tree>],
+    names: Vec<Node<'tree>>,
+    value: Option<Node<'tree>>,
+    source: &str,
+    walk: &mut NestedWalk<'tree>,
+) {
+    let definition = Definition {
+        parents: parents.to_vec(),
+        names,
+        range: statement.byte_range(),
+        value: heredoc_problem(statement, source).or_else(|| value.map(Value::Initializer)),
+    };
+    walk.add(definition, value.filter(|value| value.kind() == "hash"));
+}
+
+/// Adds the definition of `pair`, an entry of a hash, to `walk`, unless its key has no path.
+fn push_pair<'tree>(
+    pair: Node<'tree>,
+    parents: &[Node<'tree>],
+    source: &str,
+    walk: &mut NestedWalk<'tree>,
+) {
+    if let Some(key) = hash_key(pair, source) {
+        let value = pair
+            .child_by_field_name("value")
+            .map(|value| without_freeze(value, source));
+        push_definition(pair, parents, vec![key], value, source, walk);
+    }
+}
+
+/// Adds the definition of `method`, which `statement` holds, to `walk`, unless it belongs to an
+/// object other than the class it sits in.
+fn push_method<'tree>(
+    statement: Node<'tree>,
+    method: Node<'tree>,
+    parents: &[Node<'tree>],
+    source: &str,
+    walk: &mut NestedWalk<'tree>,
+) {
+    if is_method_of_class(method, parents, source)
+        && let Some(name) = method.child_by_field_name("name")
+    {
+        push_definition(statement, parents, vec![name], None, source, walk);
+    }
+}
+
+/// Adds the definition of `class`, a module or a class, which `statement` holds, to `walk`, with
+/// its body.
+fn push_class<'tree>(
+    statement: Node<'tree>,
+    class: Node<'tree>,
+    parents: &[Node<'tree>],
+    source: &str,
+    walk: &mut NestedWalk<'tree>,
+) {
+    let path = class_path(class, parents, source);
+    if let Some((name, parents)) = path.split_last() {
+        push_definition(statement, parents, vec![*name], None, source, walk);
+        if let Some(body) = class.child_by_field_name("body") {
+            walk.add_body(body, path);
+        }
+    }
+}
+
+/// Adds the body of `class`, a `class << self`, to `walk`, as a part of the class around it. Adds
+/// nothing for another object, as in `class << other`.
+fn push_singleton_class<'tree>(
+    class: Node<'tree>,
+    parents: &[Node<'tree>],
+    walk: &mut NestedWalk<'tree>,
+) {
+    if class
+        .child_by_field_name("value")
+        .is_some_and(|value| value.kind() == "self")
+        && let Some(body) = class.child_by_field_name("body")
+    {
+        walk.add_body(body, parents.to_vec());
     }
 }
 
@@ -170,7 +232,7 @@ fn inner_statement(mut statement: Node<'_>) -> Node<'_> {
 /// There are no names when it changes a name that is defined elsewhere, as `x += 1` and
 /// `user.name = 1` do.
 fn assigned<'tree>(
-    mut assignment: Node<'tree>,
+    assignment: Node<'tree>,
     source: &str,
 ) -> (Vec<Node<'tree>>, Option<Node<'tree>>) {
     if assignment
@@ -179,14 +241,7 @@ fn assigned<'tree>(
     {
         return (Vec::new(), None);
     }
-    let mut names = Vec::new();
-    let value = loop {
-        names.extend(assignment.child_by_field_name("left"));
-        match assignment.child_by_field_name("right") {
-            Some(right) if right.kind() == "assignment" => assignment = right,
-            value => break value,
-        }
-    };
+    let (mut names, value) = code_symbols::chained_assignment(assignment);
     names.retain(|name| {
         matches!(
             name.kind(),
@@ -194,6 +249,14 @@ fn assigned<'tree>(
         )
     });
     (names, value.map(|value| without_freeze(value, source)))
+}
+
+/// The key of `pair`, an entry of a hash, without a `.freeze` call. `None` when it is not text, such
+/// as `1` or `"a#{b}"`, and when blockwatch can't decode it.
+fn hash_key<'tree>(pair: Node<'tree>, source: &str) -> Option<Node<'tree>> {
+    let key = without_freeze(pair.child_by_field_name("key")?, source);
+    let is_text = key.kind() == "hash_key_symbol" || Ruby.is_text_key(&key, source);
+    is_text.then_some(key)
 }
 
 /// `value` without the parentheses and the `.freeze` calls around it.
@@ -569,8 +632,8 @@ mod symbols_tests {
             .collect())
     }
 
-    // Modules, classes, methods, constants and variables are symbols, at the path of the modules
-    // and classes around them.
+    // Modules, classes, methods, constants, variables and the keys of a hash are symbols, at the
+    // path of what is around them.
     #[test]
     fn file_with_every_shape_parse_symbols_returns_every_symbol_in_order() -> anyhow::Result<()> {
         let source = r"# frozen_string_literal: true
@@ -596,6 +659,7 @@ module Billing
 
     MAX_ITEMS = 20 * 1024
     @@limit = (10)
+    LABELS = { open: 'Open' }
 
     def self.find(id) = store[id]
 
@@ -641,6 +705,12 @@ AFTER = 1
                     Some("20 * 1024")
                 ),
                 symbol("/Billing/Invoice/@@limit", "@@limit = (10)", Some("10")),
+                symbol(
+                    "/Billing/Invoice/LABELS",
+                    "LABELS = { open: 'Open' }",
+                    Some("{ open: 'Open' }")
+                ),
+                symbol("/Billing/Invoice/LABELS/open", "open: 'Open'", Some("Open")),
                 symbol(
                     "/Billing/Invoice/self.find",
                     "def self.find(id) = store[id]",
@@ -833,6 +903,111 @@ items['key'] = 1
                 symbol("/E", "E = f ||= 3", Some("f ||= 3")),
                 symbol("/G", "G = 1, 2", Some("1, 2")),
             ]
+        );
+        Ok(())
+    }
+
+    // The keys of a hash are symbols when they are text, however Ruby lets you write them. So are
+    // the keys of a hash inside it.
+    #[test]
+    fn hash_keys_parse_symbols_returns_text_keys_at_any_depth() -> anyhow::Result<()> {
+        let source = r#"
+STATUSES = {
+  # Doc.
+  active: 0,
+  valid?: 1,
+  "past_due": 'Past due',
+  :closed => :shut,
+  :"on\x2dhold" => 2,
+  'a/b' => 3,
+  'c'.freeze => 4,
+  '' => 5,
+  port:,
+  nested: {
+    deep: ({ er: 6 }.freeze)
+  },
+}.freeze
+"#;
+
+        assert_eq!(
+            symbols(&ruby(source)?, source),
+            [
+                symbol(
+                    "/STATUSES",
+                    text_of(source, "STATUSES", "\n}.freeze")?,
+                    Some(text_of(source, "{\n  # Doc.", "\n}")?)
+                ),
+                symbol("/STATUSES/active", "active: 0", Some("0")),
+                symbol("/STATUSES/valid?", "valid?: 1", Some("1")),
+                symbol(
+                    "/STATUSES/past_due",
+                    r#""past_due": 'Past due'"#,
+                    Some("Past due")
+                ),
+                symbol("/STATUSES/closed", ":closed => :shut", Some("shut")),
+                symbol("/STATUSES/on-hold", r#":"on\x2dhold" => 2"#, Some("2")),
+                symbol("/STATUSES/a~1b", "'a/b' => 3", Some("3")),
+                symbol("/STATUSES/c", "'c'.freeze => 4", Some("4")),
+                symbol("/STATUSES/", "'' => 5", Some("5")),
+                symbol("/STATUSES/port", "port:", None),
+                symbol(
+                    "/STATUSES/nested",
+                    text_of(source, "nested:", "\n  }")?,
+                    Some(text_of(source, "{\n    deep", "\n  }")?)
+                ),
+                symbol(
+                    "/STATUSES/nested/deep",
+                    "deep: ({ er: 6 }.freeze)",
+                    Some("{ er: 6 }")
+                ),
+                symbol("/STATUSES/nested/deep/er", "er: 6", Some("6")),
+            ]
+        );
+        Ok(())
+    }
+
+    // A key that is not text has no path, and neither does anything under it. The same goes for a
+    // hash inside an array or a method call.
+    #[test]
+    fn other_hash_keys_parse_symbols_are_skipped() -> anyhow::Result<()> {
+        let source = r#"
+CODES = {
+  1 => 'one',
+  nil => 2,
+  Integer => { lost: 3 },
+  "a#{b}" => 4,
+  "c#{d}": { lost: 5 },
+  "\xff" => { lost: 6 },
+  **OTHER,
+  list: [{ lost: 7 }],
+  made: Report.new({ lost: 8 }),
+}
+"#;
+
+        assert_eq!(paths(source)?, ["/CODES", "/CODES/list", "/CODES/made"]);
+        Ok(())
+    }
+
+    // Each name that an assignment gives to a hash has the keys.
+    #[test]
+    fn hash_with_two_names_parse_symbols_returns_its_keys_under_both() -> anyhow::Result<()> {
+        assert_eq!(
+            paths("A = @b = { key: 1 } unless DEBUG\n")?,
+            ["/A", "/@b", "/A/key", "/@b/key"]
+        );
+        Ok(())
+    }
+
+    // Ruby keeps `:a` and `'a'` as two keys of one hash. They have the same path, so it is
+    // ambiguous.
+    #[test]
+    fn symbol_and_string_key_with_the_same_text_parse_symbols_are_ambiguous() -> anyhow::Result<()>
+    {
+        let source = "X = { a: 1, 'a' => 2 }\n";
+
+        assert_eq!(
+            unresolved(&ruby(source)?, source, "/X/a")?,
+            "ambiguous symbol, defined at 1:7, 1:13"
         );
         Ok(())
     }
@@ -1114,7 +1289,6 @@ end
         for (written, expected) in [
             ("'paid'.freeze", "paid"),
             ("%w[a b].freeze", "%w[a b]"),
-            ("{ a: 1 }.freeze", "{ a: 1 }"),
             ("('a' \\\n  'b').freeze", "ab"),
             ("('a'.freeze)", "a"),
             ("5.minutes.freeze", "5.minutes"),
@@ -1136,6 +1310,7 @@ end
             "nil",
             "1..5",
             "['a', :b]",
+            "[a: 1]",
             "%w[a b]",
             r"/a\d/i",
             "`ls`",
@@ -1237,6 +1412,7 @@ end
             ("TYPED", 9, 17),
             ("query", 12, 15),
             ("QUERIES", 20, 14),
+            ("NESTED/a", 26, 8),
         ] {
             assert_eq!(
                 unresolved(&report, source, &format!("/Report/{name}"))?,
@@ -1309,6 +1485,23 @@ KEEP = 1
                 unresolved(&symbols, source, &format!("/{name}"))?,
                 syntax_error(2, 1, name),
                 "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    // A skipped key in quotes can have spaces in it.
+    #[test]
+    fn quoted_key_in_skipped_text_parse_symbols_makes_its_path_unreadable() -> anyhow::Result<()> {
+        for quoted in ["'on hold'", r#""on hold""#] {
+            let source = format!("X = {{ 'a' => , {quoted} = 2 }}\nKEEP = 1\n");
+            let symbols = ruby(&source)?;
+
+            assert_eq!(values(&symbols, &source), [value("/KEEP", "1")]);
+            assert_eq!(
+                unresolved(&symbols, &source, "/X/on hold")?,
+                syntax_error(1, 14, "on hold"),
+                "{quoted}"
             );
         }
         Ok(())

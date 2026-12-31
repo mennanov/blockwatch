@@ -14,9 +14,9 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ### Added
 
-- Ruby modules, classes, methods, constants and variables are symbols: `#/Billing/Invoice/MAX_ITEMS`. A class method has
-  `self.` in its path: `#/User/self.find`. So `same-as` can compare a Ruby constant with a value in another file, without
-  tags. See [Ruby](docs/symbols.md#ruby).
+- Ruby modules, classes, methods, constants, variables and hash keys are symbols: `#/Billing/Invoice/MAX_ITEMS`,
+  `#/ROLES/admin`. A class method has `self.` in its path: `#/User/self.find`. So `same-as` can compare a Ruby constant
+  with a value in another file, without tags. See [Ruby](docs/symbols.md#ruby).
 
 ### Fixed
 

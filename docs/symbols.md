@@ -1226,6 +1226,7 @@ module Billing
   class Invoice < Base
     MAX_ITEMS = 20 * 1024
     STATE = :open
+    LABELS = { open: 'Open', 'past-due' => "Past due" }.freeze
     @@limit = 10
 
     attr_reader :total
@@ -1246,23 +1247,28 @@ class Billing::Invoice::Line
 end
 ```
 
-| Path                          | Points at                                       |
-|-------------------------------|-------------------------------------------------|
-| `#/retries`                   | `3`                                             |
-| `#/Billing`                   | the whole module                                |
-| `#/Billing/VERSION`           | `2.4.1`                                         |
-| `#/Billing/Invoice`           | the whole class                                 |
-| `#/Billing/Invoice/MAX_ITEMS` | `20 * 1024`                                     |
-| `#/Billing/Invoice/STATE`     | `open`                                          |
-| `#/Billing/Invoice/@@limit`   | `10`                                            |
-| `#/Billing/Invoice/self.find` | the whole class method                          |
-| `#/Billing/Invoice/find`      | the whole instance method                       |
-| `#/Billing/Invoice/total=`    | the whole method, from `private`                |
-| `#/Billing/Invoice/total`     | nothing, as `attr_reader` is a method call      |
-| `#/Billing/Invoice/Line`      | the whole class                                 |
+| Path                                | Points at                                    |
+|-------------------------------------|----------------------------------------------|
+| `#/retries`                         | `3`                                          |
+| `#/Billing`                         | the whole module                             |
+| `#/Billing/VERSION`                 | `2.4.1`                                      |
+| `#/Billing/Invoice`                 | the whole class                              |
+| `#/Billing/Invoice/MAX_ITEMS`       | `20 * 1024`                                  |
+| `#/Billing/Invoice/STATE`           | `open`                                       |
+| `#/Billing/Invoice/LABELS`          | the whole hash as written, without `.freeze` |
+| `#/Billing/Invoice/LABELS/past-due` | `Past due`                                   |
+| `#/Billing/Invoice/@@limit`         | `10`                                         |
+| `#/Billing/Invoice/self.find`       | the whole class method                       |
+| `#/Billing/Invoice/find`            | the whole instance method                    |
+| `#/Billing/Invoice/total=`          | the whole method, from `private`             |
+| `#/Billing/Invoice/total`           | nothing, as `attr_reader` is a method call   |
+| `#/Billing/Invoice/Line`            | the whole class                              |
 
-- **Symbols:** modules, classes, methods, constants, and variables outside methods. `$x`, `@x` and `@@x` keep their
-  prefix. A class or module opened twice in a file fails as ambiguous, but its members resolve.
+- **Symbols:** modules, classes, methods, constants, variables outside methods, and hash keys. `$x`, `@x` and `@@x`
+  keep their prefix. A class or module opened twice in a file fails as ambiguous, but its members resolve.
+- **Hash keys:** `a:`, `:a =>`, `'a' =>` and `"a":` are all `#/X/a`, at any depth. Two of them in one hash fail as
+  ambiguous. Other keys (`1 =>`, `Foo =>`, `"#{x}" =>`), `**other`, keys with an escape that can't be decoded, and hashes
+  in an array or a method call are skipped.
 - **Names with `::`:** inside `module Billing`, `class Tax::Rate` is `#/Billing/Tax/Rate`, `class Billing::Tax` is
   `#/Billing/Tax`, and `class ::Tax` is `#/Tax`.
 - **Class methods:** have `self.` in their path, also when they are written `def Invoice.find` or inside
