@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.24.1] - 2026-12-31
+
 ### Added
 
 - GraphQL types and their members are symbols: `#/User/email`, `#/Role/ADMIN`. So `same-as-symbols="paths"` can compare
