@@ -12,6 +12,11 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Fixed
+
+- In PHP, a constructor parameter with `readonly` but no visibility, such as `__construct(readonly int $id = 3)`, is a
+  symbol: `#/Invoice/$id`. Before, it was a syntax error, and a path to its class stopped the run.
+
 ## [0.24.2] - 2027-01-01
 
 ### Added

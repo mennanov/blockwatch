@@ -10,6 +10,11 @@ updates:
       all-dependencies:
         patterns:
           - "*"
+    ignore:
+      # Since 0.25 this parser returns everything from `#else` or `#elif` to `#endif` as one
+      # unparsed piece, so the blocks and symbols in those branches would be missed silently.
+      - dependency-name: "tree-sitter-c-sharp"
+        versions: [">=0.25"]
   - package-ecosystem: "github-actions"
     directory: "/"
     exclude-paths:
