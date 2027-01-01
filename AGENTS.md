@@ -9,10 +9,11 @@ your way, ask the human. Don't work around it.
 ## Commands
 
 ```shell
-pre-commit run --all-files         # fmt, clippy, docs, tests, markdownlint, and this repository's own blocks
-cargo llvm-cov                     # tests with coverage
-cargo run                          # check this repository's own blocks
-cargo run -- list '<path or glob>' # print the blocks parsed from matching files, as JSON
+pre-commit run --all-files               # fmt, clippy, docs, tests, markdownlint, and this repository's own blocks
+cargo llvm-cov                           # tests with coverage
+cargo mutants --in-diff <(git diff HEAD) # mutation-test the uncommitted changes, in a copy of the repository
+cargo run                                # check this repository's own blocks
+cargo run -- list '<path or glob>'       # print the blocks parsed from matching files, as JSON
 ```
 
 ## Ask the human
@@ -86,8 +87,16 @@ The goal is a test suite that fails when behavior changes. Running every line is
   no existing test covers. A test per change piles up tests that overlap, and nobody can tell which one owns a rule.
 - Find the inputs whose result your change changes, and test the edges of that group. A change can be right for the
   obvious input and wrong just next to it.
-- Mutation-test each new test: flip each comparison or boundary the change touched, and check that a test fails. Do it
-  in a scratch copy with its own `target/`, and delete both right after. A `target/` takes gigabytes.
+- Mutation-test each change with the `cargo mutants` command above. Never write your own script for it. A script takes
+  time to write, and a broken one looks like a pass. One counted failed builds as caught mutants.
+  - Run `git add -N <file>` on each new file first. `git diff` leaves out untracked files, so without it the run skips
+    their code and still passes.
+  - A `MISSED` mutant needs a test, or the code isn't needed. Some mutants can't change any result, such as `a - b` to
+    `a + b` when only `% 2` reads it. Report those to the human, and don't write a test for them.
+  - A `TIMEOUT` is usually a mutant that loops forever. Check that it is, and go on.
+  - `cargo mutants` doesn't change literals, turn `..` into `..=`, drop one `|` alternative of a pattern, or remove a
+    single statement. When your change depends on one of these, edit it by hand in a scratch copy with its own
+    `target/`, and check that a test fails. Delete the copy right after. A `target/` takes gigabytes.
 - Read the coverage report as questions. An uncovered branch is either a case worth testing or code worth deleting.
   Never add a test only to cover a line.
 - Name tests `state_action_expected_result`. Put the most important tests first.

@@ -1,0 +1,6 @@
+# The integration tests look for the repository root. Without `.git` in the copy, they all fail.
+copy_vcs = true
+# Git already ignores `target/`.
+output = "target"
+# Some mutants loop forever and use more memory every second. The default waits five times as long as a normal test run.
+timeout_multiplier = 2.0
