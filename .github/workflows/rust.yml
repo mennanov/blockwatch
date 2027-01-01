@@ -26,7 +26,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@v2.90.8
+        uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-llvm-cov
       - name: Check formatting
@@ -44,7 +44,7 @@ jobs:
       - name: Run tests
         run: cargo llvm-cov --lcov --output-path coverage.lcov
       - name: Upload coverage report to Codecov
-        uses: codecov/codecov-action@v7.1.1
+        uses: codecov/codecov-action@v7.2.0
         with:
           files: coverage.lcov
           token: ${{ secrets.CODECOV_TOKEN }}
