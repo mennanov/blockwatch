@@ -10,11 +10,16 @@ updates:
       all-dependencies:
         patterns:
           - "*"
+        # A new version of this parser is likely to fail the C# tests. In its own pull request, it
+        # doesn't hold up the other updates.
+        exclude-patterns:
+          - "tree-sitter-c-sharp"
     ignore:
-      # Since 0.25 this parser returns everything from `#else` or `#elif` to `#endif` as one
-      # unparsed piece, so the blocks and symbols in those branches would be missed silently.
+      # The C# tests fail with these versions: they don't parse `#else` branches, and a directive
+      # after `=` is read as the value (https://github.com/tree-sitter/tree-sitter-c-sharp/issues/543).
+      # Keep the operators. Dependabot reads a bare "0.25.2" as every 0.25 version from there on.
       - dependency-name: "tree-sitter-c-sharp"
-        versions: [">=0.25"]
+        versions: [">=0.25.0, <=0.25.2"]
   - package-ecosystem: "github-actions"
     directory: "/"
     exclude-paths:
