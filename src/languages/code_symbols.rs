@@ -265,9 +265,9 @@ fn add_definitions(
 }
 
 /// Each path segment that the spans the parser skipped could define, with the reason to report for
-/// it. `errors` are the syntax errors of `source`. `name_quotes` and `name_punctuation` tell
-/// [`names_in`] which names a span could hold. Each name is a segment, and each pair of
-/// `name_forms` makes another one: the text before the name, and the text after it.
+/// it. `errors` are the syntax errors of `source`. Each of the [`words_in`] a span is a segment, and
+/// each pair of `name_forms` makes another one: the text before the word, and the text after it.
+/// Each text between two of the `name_quotes` is a segment too, but only as it is written.
 fn skipped_names(
     errors: &[Node],
     source: &str,
@@ -279,18 +279,23 @@ fn skipped_names(
     // unreadable, defined or not.
     let mut skipped = HashMap::new();
     for error in errors.iter().filter(|error| error.is_error()) {
-        for name in names_in(node_text(error, source), name_quotes, name_punctuation) {
+        let text = node_text(error, source);
+        // Finding the column reads the line from its start, so it happens once for each span.
+        let position = position(error, source);
+        let words = words_in(text, name_punctuation).map(|word| (word, name_forms));
+        let quoted = quoted_in(text, name_quotes).map(|quoted| (quoted, &[][..]));
+        for (name, forms) in words.chain(quoted) {
             // Most words in a span are repeats, such as `end`. Their other forms are in here too.
             if skipped.contains_key(name) {
                 continue;
             }
-            let other_forms = name_forms
+            let other_forms = forms
                 .iter()
                 .map(|(before, after)| format!("{before}{name}{after}"));
             for segment in iter::once(name.to_string()).chain(other_forms) {
-                skipped.entry(segment).or_insert_with_key(|segment| {
-                    Problem::SyntaxError(*error).reason(segment, source)
-                });
+                skipped
+                    .entry(segment)
+                    .or_insert_with_key(|segment| syntax_error_reason(position, segment));
             }
         }
     }
@@ -298,7 +303,7 @@ fn skipped_names(
 }
 
 /// The path segment of `name`, a name as the file writes it, without any of `quotes` around it.
-fn segment<'a>(name: &'a str, quotes: &[char]) -> &'a str {
+pub(crate) fn segment<'a>(name: &'a str, quotes: &[char]) -> &'a str {
     quotes
         .iter()
         .find_map(|&quote| name.strip_prefix(quote)?.strip_suffix(quote))
@@ -468,32 +473,30 @@ pub(crate) fn without_parentheses(mut node: Node<'_>) -> Node<'_> {
 }
 
 /// The words in `text` that could be names: runs of letters, digits and `_` that don't start
-/// with a digit, the same runs with the `punctuation` in them too, and the text after each of
-/// `quotes`, up to the next one.
-fn names_in<'a>(
-    text: &'a str,
-    quotes: &'a [char],
-    punctuation: &'a [char],
-) -> impl Iterator<Item = &'a str> {
+/// with a digit, and the same runs with the `punctuation` in them too.
+fn words_in<'a>(text: &'a str, punctuation: &'a [char]) -> impl Iterator<Item = &'a str> {
     // Punctuation is part of a name only in some places. HCL reads `a-b` as one name, but
     // `1 -c` as a minus and the name `c`. So the runs without it count too.
-    let words = [&[][..], punctuation]
+    [&[][..], punctuation]
         .into_iter()
         .flat_map(move |punctuation| {
             text.split(move |c: char| {
                 !(c.is_alphanumeric() || c == '_' || punctuation.contains(&c))
             })
             .filter(|word| word.chars().next().is_some_and(|first| !first.is_numeric()))
-        });
+        })
+}
+
+/// The text after each of `quotes` in `text`, up to the next one. Empty texts are left out.
+fn quoted_in<'a>(text: &'a str, quotes: &'a [char]) -> impl Iterator<Item = &'a str> {
     // A quoted name can hold spaces, so its words alone don't make it unreadable. A quote inside a
     // string in `text` would pair the quotes wrongly, so every non-empty slice between quotes
-    // counts, and the words stay too. Skipping empty slices avoids poisoning empty-string keys
-    // when an error span holds adjacent quotes, such as `"""a"""` or `'a''b'`, or ends on a quote.
-    let quoted = quotes
+    // counts. Skipping empty slices avoids poisoning empty-string keys when an error span holds
+    // adjacent quotes, such as `"""a"""` or `'a''b'`, or ends on a quote.
+    quotes
         .iter()
         .flat_map(|&quote| text.split(quote).skip(1))
-        .filter(|part| !part.is_empty());
-    words.chain(quoted)
+        .filter(|part| !part.is_empty())
 }
 // </block>
 
@@ -533,10 +536,15 @@ impl<'tree> NestedWalk<'tree> {
         self.add(Definition::new(parents.to_vec(), name, range, value), body);
     }
 
-    /// Adds `definition`, and reads `body`, if any, later, as a body inside each of its names.
+    /// Adds `definition`, and reads `body`, if any, later, as a body inside each of its names. Adds
+    /// nothing when it has no names, as for `x.y = 1`, which only changes a value.
     pub(crate) fn add(&mut self, definition: Definition<'tree>, body: Option<Node<'tree>>) {
+        if definition.names.is_empty() {
+            return;
+        }
         if let Some(body) = body {
-            for name in &definition.names {
+            // The walk reads the last body first, so this keeps the order of the names.
+            for name in definition.names.iter().rev() {
                 self.add_body(body, [&definition.parents[..], &[*name]].concat());
             }
         }
@@ -1198,6 +1206,40 @@ print(AB A_1 Aé A1 1A x)
     }
 
     #[test]
+    fn skipped_text_skipped_names_adds_other_forms_of_words_only() -> anyhow::Result<()> {
+        // The parser skips `A 'on hold'`. Text between quotes is a name only as it is written.
+        let source = "print(A 'on hold' B)\n";
+        let tree = tree_sitter_parser(&tree_sitter_python::LANGUAGE.into())
+            .parse(source, None)
+            .context("failed to parse syntax tree")?;
+
+        let skipped = skipped_names(
+            &syntax_errors(tree.root_node()),
+            source,
+            &['\''],
+            &[],
+            &[("self.", "?")],
+        );
+
+        let mut names: Vec<_> = skipped.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "A",
+                "hold",
+                "on",
+                "on hold",
+                "self.A?",
+                "self.hold?",
+                "self.on?"
+            ]
+        );
+        assert_eq!(skipped["self.A?"], syntax_error(1, 7, "self.A?"));
+        Ok(())
+    }
+
+    #[test]
     fn undecodable_string_symbols_makes_its_name_unreadable() -> anyhow::Result<()> {
         let source = r#"A = "\N{DASH}"
 B = "plain"
@@ -1285,6 +1327,55 @@ B = "plain"
     }
 
     #[test]
+    fn body_of_several_names_nested_definitions_returns_its_members_in_the_order_of_the_names()
+    -> anyhow::Result<()> {
+        // The walk here keeps only identifiers as names, so `a.b = 1` defines nothing.
+        let source = "a.b = 1\nA = B = {'k': 1}\n";
+        let tree = tree_sitter_parser(&tree_sitter_python::LANGUAGE.into())
+            .parse(source, None)
+            .context("failed to parse syntax tree")?;
+
+        let definitions = nested_definitions(tree.root_node(), |body, parents, walk| {
+            let mut cursor = body.walk();
+            for member in body.named_children(&mut cursor) {
+                if let Some(key) = member.child_by_field_name("key") {
+                    walk.add_definition(parents, key, member.byte_range(), None);
+                } else if let Some(assignment) = member.named_child(0) {
+                    let (mut names, value) = chained_assignment(assignment);
+                    names.retain(|name| name.kind() == "identifier");
+                    let definition = Definition {
+                        parents: parents.to_vec(),
+                        names,
+                        range: member.byte_range(),
+                        value: None,
+                    };
+                    walk.add(definition, value);
+                }
+            }
+        });
+
+        let text = |nodes: &[Node]| -> Vec<_> {
+            nodes
+                .iter()
+                .map(|node| &source[node.byte_range()])
+                .collect()
+        };
+        let found: Vec<_> = definitions
+            .iter()
+            .map(|definition| (text(&definition.parents), text(&definition.names)))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (vec![], vec!["A", "B"]),
+                (vec!["A"], vec!["'k'"]),
+                (vec!["B"], vec!["'k'"]),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn syntax_error_in_a_member_symbols_makes_only_the_definitions_that_hold_it_unreadable()
     -> anyhow::Result<()> {
         // The parser skips the `for`. `A` holds it too, but not `Y` next to it, nor the `X` of
@@ -1335,6 +1426,14 @@ class B:
         assert_eq!(utf16_unit("0e9"), None, "3 digits");
         assert_eq!(utf16_unit("000e9"), None, "5 digits");
         assert_eq!(utf16_unit("+0e9"), None, "a sign");
+    }
+
+    #[test]
+    fn digits_take_digits_stops_at_the_limit_and_at_other_characters() {
+        let mut octal = "1018".chars().peekable();
+        assert_eq!(take_digits(&mut octal, 8, 2), "10");
+        assert_eq!(take_digits(&mut octal, 8, 2), "1");
+        assert_eq!(octal.next(), Some('8'));
     }
 
     #[test]
