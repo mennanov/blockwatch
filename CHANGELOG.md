@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.24.2] - 2027-01-01
+
 ### Added
 
 - Ruby modules, classes, methods, constants, variables and hash keys are symbols: `#/Billing/Invoice/MAX_ITEMS`,
