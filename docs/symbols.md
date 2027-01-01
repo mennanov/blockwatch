@@ -1286,6 +1286,8 @@ end
   `#{x}` stay as written. `"\cA"`, `"\C-a"`, `"\M-a"` and bytes that aren't UTF-8 text (`"\xFF"`) stop their path.
 - **Heredocs:** `SQL = <<~EOS` is the text up to `EOS`, without the indent that `<<~` leaves out. `<<~'EOS'` keeps its
   escapes. With `#{x}`, or inside a call or an array, the value stays as written, with the text of the heredoc after it.
+- **Unclear end of a heredoc:** stops the path of every definition around it. The parser can end a heredoc too
+  early, as at `#{x}EOS` or at `EOS` with a space after it, or too late, as when its `#{...}` holds another heredoc.
 - **Text of another heredoc:** in `{ a: <<~EOS, b: [`, `b` stops its path when it goes on after the text of `a`.
 - **Not symbols:** what a method call defines (`attr_reader`, `define_method`, Rails' `enum`), code in a block, code in
   a method, `alias`, and anything after `__END__`.

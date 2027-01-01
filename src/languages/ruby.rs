@@ -347,29 +347,72 @@ fn is_class_method(name: &Node) -> bool {
 /// statement comes in between.
 struct Heredoc<'tree> {
     start: Node<'tree>,
-    /// From the end of the line that `start` is on to the end marker.
-    text: Node<'tree>,
+    /// From the end of the line that `start` is on to the end marker. `None` when the parser found
+    /// no text, as after a syntax error in another heredoc.
+    text: Option<Node<'tree>>,
 }
 
-/// The heredocs under `root`, in document order. Their texts are in the same order.
+impl Heredoc<'_> {
+    /// Whether the text ends where Ruby ends it: at the first line that holds only the marker. The
+    /// parser also takes a marker with more text on its line, and goes on to the end of the file
+    /// when it finds none.
+    fn has_clear_end(&self, source: &str) -> bool {
+        let Some(text) = self.text else {
+            return false;
+        };
+        let start = node_text(&self.start, source).trim_start_matches('<');
+        let marker = start.trim_start_matches(['-', '~']);
+        let Some((lines, last)) = node_text(&text, source).rsplit_once('\n') else {
+            return false;
+        };
+        let indent = last.strip_suffix(marker.trim_matches(['"', '\'', '`']));
+        let after = &source.as_bytes()[text.end_byte()..];
+        // A backslash at the end of a line joins the next line to it, so that one can't end the
+        // text. Two backslashes are an escaped one.
+        let lines = lines.trim_end_matches('\r');
+        let backslashes = lines.len() - lines.trim_end_matches('\\').len();
+        indent.is_some_and(|indent| indent.trim_matches([' ', '\t']).is_empty())
+            && (after.is_empty() || after.starts_with(b"\n") || after.starts_with(b"\r\n"))
+            && (backslashes % 2 == 0 || marker.starts_with('\''))
+    }
+}
+
+/// The heredocs under `root`, in document order.
 fn heredocs(root: Node<'_>) -> Vec<Heredoc<'_>> {
-    let (mut starts, mut texts) = (Vec::new(), Vec::new());
+    let mut heredocs: Vec<Heredoc> = Vec::new();
+    // The first heredoc that can get the next text, and the line it starts on.
+    let (mut next, mut row) = (0, 0);
+    let mut last_end = 0;
     walk_tree(root, |node| {
         match node.kind() {
-            "heredoc_beginning" => starts.push(node),
-            "heredoc_body" => texts.push(node),
+            "heredoc_beginning" => heredocs.push(Heredoc {
+                start: node,
+                text: None,
+            }),
+            "heredoc_body" => {
+                // The texts of the heredocs on one line come right after each other.
+                if node.start_byte() != last_end {
+                    row = node.start_position().row;
+                }
+                last_end = node.end_byte();
+                let on_row = |heredoc: &Heredoc| heredoc.start.start_position().row == row;
+                next += heredocs[next..]
+                    .iter()
+                    .take_while(|heredoc| !on_row(heredoc))
+                    .count();
+                if let Some(heredoc) = heredocs.get_mut(next) {
+                    heredoc.text = Some(node);
+                    next += 1;
+                }
+            }
             _ => {}
         }
         true
     });
-    starts
-        .into_iter()
-        .zip(texts)
-        .map(|(start, text)| Heredoc { start, text })
-        .collect()
+    heredocs
 }
 
-/// The part of `heredocs`, the heredocs of a file, that start in `range`.
+/// The heredocs that start in `range`, from `heredocs`, the ones of a file.
 fn starting_in<'a, 'tree>(
     heredocs: &'a [Heredoc<'tree>],
     range: &Range<usize>,
@@ -380,31 +423,49 @@ fn starting_in<'a, 'tree>(
 }
 
 /// Adds the text of the heredocs that start in `definition` to its range and its value. `heredocs`
-/// are the heredocs of the file. The definition becomes unreadable when it goes on after the text
-/// of a heredoc that starts in front of it, as `b` does in `{ a: <<~SQL, b: [`.
+/// are the heredocs of the file. The definition becomes unreadable when it is not clear where one
+/// of them ends, and when it goes on after the text of a heredoc that starts in front of it, as `b`
+/// does in `{ a: <<~SQL, b: [`.
 fn add_heredocs<'tree>(
     definition: &mut Definition<'tree>,
     heredocs: &[Heredoc<'tree>],
     source: &str,
 ) {
     let range = definition.range.clone();
-    let texts_before = heredocs.partition_point(|heredoc| heredoc.text.start_byte() < range.start);
-    if let Some(other) = heredocs.get(texts_before)
-        && other.start.start_byte() < range.start
-        && other.text.start_byte() < range.end
-    {
+    let text_in_front = starting_in(heredocs, &(0..range.start))
+        .iter()
+        .rev()
+        .filter_map(|heredoc| heredoc.text)
+        .take_while(|text| range.contains(&text.start_byte()))
+        .last();
+    if let Some(text) = text_in_front {
         definition.value = Some(Value::Undecodable(
-            code_symbols::position(&other.text, source),
+            code_symbols::position(&text, source),
             anyhow!("it has the text of a heredoc that starts in front of it"),
         ));
         return;
     }
-    if let Some(last) = starting_in(heredocs, &range).last() {
-        definition.range.end = range.end.max(last.text.end_byte());
+    let own = starting_in(heredocs, &range);
+    // The parser can't tell the text of a heredoc from the text of another one inside its `#{...}`.
+    let is_unclear = |heredoc: &&Heredoc| {
+        !heredoc.has_clear_end(source)
+            || heredoc
+                .text
+                .is_some_and(|text| !starting_in(heredocs, &text.byte_range()).is_empty())
+    };
+    if let Some(unclear) = own.iter().find(is_unclear) {
+        definition.value = Some(Value::Undecodable(
+            code_symbols::position(&unclear.start, source),
+            anyhow!("it is not clear where the heredoc ends"),
+        ));
+        return;
+    }
+    if let Some(text) = own.last().and_then(|last| last.text) {
+        definition.range.end = range.end.max(text.end_byte());
     }
     if let Some(Value::Initializer(value)) = definition.value
         && let Some(read) =
-            value_with_heredocs(value, starting_in(heredocs, &value.byte_range()), source)
+            value_with_heredocs(value, starting_in(own, &value.byte_range()), source)
     {
         definition.value = Some(read);
     }
@@ -419,7 +480,7 @@ fn value_with_heredocs<'tree>(
 ) -> Option<Value<'tree>> {
     let texts: Vec<_> = heredocs
         .iter()
-        .map(|heredoc| heredoc.text)
+        .filter_map(|heredoc| heredoc.text)
         .filter(|text| text.start_byte() >= value.end_byte())
         .collect();
     let last = texts.last()?;
@@ -445,32 +506,17 @@ fn value_with_heredocs<'tree>(
 /// an interpolation, or runs a command, as `` <<~`SH` `` does.
 ///
 /// # Errors
-/// Returns an error if the heredoc has no end marker, or if [`decode_escapes`] can't decode the
-/// text.
+/// Returns an error if [`decode_escapes`] can't decode the text.
 fn decode_heredoc(start: &Node, text: &Node, source: &str) -> anyhow::Result<Option<String>> {
     let start = node_text(start, source);
     if start.ends_with('`') || code_symbols::child(*text, "interpolation").is_some() {
         return Ok(None);
     }
-    let no_end = || anyhow!("the heredoc has no end marker");
-    let end = code_symbols::child(*text, "heredoc_end")
-        .filter(|end| !end.byte_range().is_empty())
-        .ok_or_else(no_end)?;
-    #[expect(
-        clippy::string_slice,
-        reason = "tree-sitter nodes start on whole characters"
-    )]
-    let written = &source[text.start_byte()..end.start_byte()];
     // Ruby reads a CRLF line end in a file as a line feed.
-    let written = written.replace("\r\n", "\n");
-    // The last line is the indent of the marker. For the parser, a line can also end with a CR
-    // alone. For Ruby, the marker is not on its own line then, so it ends nothing.
-    let written = written.trim_end_matches([' ', '\t']);
-    if !written.ends_with('\n') {
-        return Err(no_end());
-    }
-    // The first line end belongs to the line of the start.
-    let lines: Vec<_> = written.split_inclusive('\n').skip(1).collect();
+    let written = node_text(text, source).replace("\r\n", "\n");
+    // The first line end belongs to the line of the start. The last line is the end marker.
+    let mut lines: Vec<_> = written.split_inclusive('\n').skip(1).collect();
+    lines.pop();
     let content = if start.starts_with("<<~") {
         without_indent(&lines)
     } else {
@@ -1540,13 +1586,14 @@ end
             // The text has escapes, unless the name is in single quotes.
             ("<<~\"A B\"\n  a \\x41 \\#{b}\nA B", "a A #{b}\n"),
             (
-                "<<~'S'\n  a\\n \\\\ #{b} \\\n  c\nS",
-                "a\\n \\\\ #{b} \\\nc\n",
+                "<<~'S'\n  a\\n \\\\ #{b} \\\n  c \\\nS",
+                "a\\n \\\\ #{b} \\\nc \\\n",
             ),
             // The indent is what the file has, not what an escape gives.
             ("<<~S\n    a\n  \\tb\\n    c\nS", "  a\n\tb\n    c\n"),
             ("<<~S\n  a \\\n    b\nS", "a   b\n"),
-            ("<<~S\r\n  a\r\n\r\n    b\r\n  S", "a\n\n  b\n"),
+            ("<<~S\r\n  a\r\n\r\n    b\r\n  S\r", "a\n\n  b\n"),
+            ("<<~S\n  a \\\\\nS", "a \\\n"),
             ("<<~S.freeze\n  a\nS", "a\n"),
             ("(<<~S)\n  a\nS", "a\n"),
         ] {
@@ -1555,21 +1602,62 @@ end
         Ok(())
     }
 
-    // Ruby rejects a heredoc without an end marker. The parser takes the rest of the file as its text.
+    // The end marker is alone on its line. The parser also takes it at other places, and goes on to
+    // the end of the file when it finds none. A value cut short there would look right.
     #[test]
-    fn heredocs_without_an_end_parse_symbols_makes_their_paths_unreadable() -> anyhow::Result<()> {
-        for source in [
-            "X = <<~S\n  a\nKEEP = 1\n",
-            "X = <<~S\r",
-            "X = <<~S\rS\n",
-            "X = <<~S\n  a\rS\n",
+    fn heredocs_with_an_unclear_end_parse_symbols_makes_their_paths_unreadable()
+    -> anyhow::Result<()> {
+        for text in [
+            // Ruby rejects these.
+            "<<~S",
+            "<<~S\r",
+            "<<~S\rS\n",
+            "<<~S\n  a\nKEEP = 1\n",
+            "<<~S\n  a #{b}\nKEEP = 1\n",
+            "<<~S.strip\n  a\nKEEP = 1\n",
+            "<<~S\n  a\nS \n",
+            // Ruby reads these up to the last `S`.
+            "<<~S\n  a\n  S \n  b\nS\n",
+            "<<~S\n  a\rS\n  b\nS\n",
+            "<<~S\n  a #{b}S\n  b\nS\n",
+            "<<~S\n  a\\tS\n  b\nS\n",
+            "<<S\n  a \\\nS\n  b\nS\n",
+            "<<S\r\n  a \\\r\nS\r\n  b\r\nS\r\n",
+            "<<~S \\\n\n  a\nS\n",
+            "<<~S\n  #{<<~S}\n    a\n  S\n  b\nS\n",
+            "<<~S\n  #{<<~T}\n    a\n  T\nS\n",
         ] {
+            let source = format!("X = {text}");
             assert_eq!(
-                unresolved(&ruby(source)?, source, "/X")?,
-                decode_error(1, 5, "the heredoc has no end marker"),
+                unresolved(&ruby(&source)?, &source, "/X")?,
+                decode_error(1, 5, "it is not clear where the heredoc ends"),
                 "{source:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn heredoc_at_the_end_of_a_file_parse_symbols_needs_no_line_end() -> anyhow::Result<()> {
+        for source in ["X = <<~S\n  a\nS", "X = <<~S\n  a\n  S"] {
+            assert_eq!(
+                values(&ruby(source)?, source),
+                [value("/X", "a\n")],
+                "{source:?}"
+            );
+        }
+        Ok(())
+    }
+
+    // The grammar takes a tab in `\u{41 42}` as a syntax error, and reads no heredoc after it.
+    #[test]
+    fn heredoc_after_an_unread_one_parse_symbols_makes_its_path_unreadable() -> anyhow::Result<()> {
+        let source = "log(<<~S)\n  \\u{41\t42}\nS\nX = <<~S\n  b\nS\n";
+
+        assert_eq!(
+            unresolved(&ruby(source)?, source, "/X")?,
+            decode_error(4, 5, "it is not clear where the heredoc ends")
+        );
         Ok(())
     }
 
