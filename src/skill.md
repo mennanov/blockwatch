@@ -140,7 +140,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
 
 `JSON`, `TOML`, `YAML`, `Markdown`, `MDX`, `XML`, `CSS`, `Go`, `C`, `C++`, `Python`, `Starlark`, `Rust`,
 `TypeScript`, `JavaScript`, `Java`, `C#`, `Kotlin`, `Swift`, `Protocol Buffers`, `GraphQL`, `HCL`, `PHP`,
-`Ruby`, `Bash`, `Makefile`, `Dart`, `Dockerfile`, `Prisma`, `Dotenv`, `Go modules`.
+`Ruby`, `Bash`, `Makefile`, `Dart`, `Dockerfile`, `Prisma`, `SQL`, `Dotenv`, `Go modules`.
 
 ### Variants and copies
 
@@ -161,9 +161,9 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
   - **JSON / TOML / YAML:** keys, tables, and list items (multi-document YAML indexes each non-empty document from 0:
     `#/0/kind`, `#/~[kind=Rollout]/spec/replicas`); strings read without quotes, containers as raw file text.
   - **Markdown / MDX:** heading path (`README.md#/My project/Install`); `same-as` reads the body without the heading.
-  - **XML / CSS:** element names and `@attr` (`pom.xml#/project/version`, `#/Project/@Sdk`); CSS selectors/at-rules and
-    properties (`theme.css#/:root/--brand`).
+  - **XML / CSS:** elements and `@attr` (`a.csproj#/Project/@Sdk`); selectors, at-rules, properties (`#/:root/--brand`).
   - **Go modules:** `go.mod#/go`, `#/module`, `#/toolchain`, and versions at `#/require/golang.org~1x~1mod`.
+  - **SQL:** `CREATE TABLE` names without the schema, and columns (`db.sql#/users/email`). `ALTER TABLE` adds nothing.
   - **Dotenv:** `KEY=VALUE` assignments (`.env#/PORT`); `"..."` decodes escapes, `'...'` and `` `...` `` stay literal.
   - **Programming languages:** top-level names (`consts.go#/MaxPorts`), members (`#/Config/MAX_PORTS`), enum constants
     (`#/Mode/Red`), Ruby class methods (`#/User/self.find`), Go/Python/JS/TS/Ruby keys. No C/C++ methods. Strings decode.

@@ -186,6 +186,7 @@ mod tests {
             (Language::Dart, "Dart"),
             (Language::Dockerfile, "Dockerfile"),
             (Language::Prisma, "Prisma"),
+            (Language::Sql, "SQL"),
             (Language::Dotenv, "Dotenv"),
         ];
         // </block>

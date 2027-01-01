@@ -12,6 +12,11 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- SQL tables and their columns are symbols: `#/users/email`. So `same-as` can compare a column, such as the length of a
+  `VARCHAR(64)`, with a value in another file, without tags. See [SQL](docs/symbols.md#sql).
+
 ### Fixed
 
 - In PHP, a constructor parameter with `readonly` but no visibility, such as `__construct(readonly int $id = 3)`, is a

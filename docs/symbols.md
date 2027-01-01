@@ -51,6 +51,7 @@ Used by:
 | Dart             | `*.dart`                                                               | [Dart](#dart)                                           |
 | Dockerfile       | `Dockerfile`, `Containerfile`, `*.dockerfile`                          | [Dockerfile](#dockerfile)                               |
 | Prisma           | `*.prisma`                                                             | [Prisma](#prisma)                                       |
+| SQL              | `*.sql`, `*.mysql`, `*.udf`, `*.viw`                                   | [SQL](#sql)                                             |
 | Dotenv           | `.env`, `*.env`, `.env.*`, `.env-*`, `.env_*`                          | [Dotenv](#dotenv)                                       |
 
 <!-- </block> -->
@@ -1580,6 +1581,39 @@ view ActiveItem {
   no value (`same-as` reads their whole declaration including `@unique`, `@map`, etc.).
 - **Duplicates & errors:** duplicate block names fail at the block path (unique members still resolve). Syntax errors
   stop only the affected member and enclosing block.
+
+## SQL
+
+```sql
+CREATE TABLE IF NOT EXISTS public.users (
+  id BIGINT PRIMARY KEY, -- never reused
+  "Email" TEXT NOT NULL DEFAULT 'x',
+  status TEXT CHECK (status IN ('on', 'off')),
+  CONSTRAINT users_email_key UNIQUE ("Email")
+);
+
+CREATE INDEX users_status ON users (status);
+```
+
+| Path             | Points at                                     |
+|------------------|-----------------------------------------------|
+| `#/users`        | the whole statement, without the `;`          |
+| `#/users/id`     | `id BIGINT PRIMARY KEY`                       |
+| `#/users/Email`  | `"Email" TEXT NOT NULL DEFAULT 'x'`           |
+| `#/users/status` | `status TEXT CHECK (status IN ('on', 'off'))` |
+
+- **Symbols:** tables and their columns. Nothing has a value. To compare a part, such as the `64` in `VARCHAR(64)`, use
+  `same-as-pattern`.
+- **Names** have no schema and no quotes: `[dbo].[Users]` is `#/Users`. Two tables with one name in different schemas
+  fail as ambiguous. Letter case counts: `#/Users` doesn't find `users`.
+- **Only `CREATE TABLE` counts.** `ALTER TABLE users ADD COLUMN age INT` adds nothing. So point at a file with the whole
+  schema, such as `db/structure.sql`, and not at a migration.
+- **Not symbols:** constraints, indexes, views, types, functions and temporary tables (`CREATE TEMP TABLE`, `#tmp`). Nor
+  are tables created in a string, in a `DO $$ ... $$` block, or in the body of a procedure.
+- **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table and each
+  path with a name from that part. `CREATE TABLE {env}.users (...)` stops each path with a name from that statement.
+- **MySQL:** `\'` in a string and `#` comments aren't supported. When one of them leaves a quote open, every path into the
+  file stops with an error that shows the line. Write `''` and `--` instead.
 
 ## Dotenv
 
