@@ -593,6 +593,7 @@ abstract class Invoice extends Model
     public function __construct(
         protected int $count,
         private readonly string $currency = "EUR",
+        readonly int $id = 3,
         $plain = 0,
     ) {}
 
@@ -680,6 +681,7 @@ enum Suit
                     r#"private readonly string $currency = "EUR""#,
                     Some("EUR")
                 ),
+                symbol("/Invoice/$id", "readonly int $id = 3", Some("3")),
                 symbol(
                     "/Invoice/table",
                     "public function table(): string { return $this->table; }",
@@ -1010,24 +1012,6 @@ class Cart {
         assert_eq!(
             unresolved(&php(source)?, source, "/Cart/$total")?,
             syntax_error(3, 27, "$total")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn readonly_parameter_without_visibility_parse_symbols_makes_the_class_unreadable()
-    -> anyhow::Result<()> {
-        // PHP reads `readonly int $id` as a property. The parser reads `readonly` as a type and
-        // skips `int`, so the class holds a syntax error.
-        let source = r"<?php
-class Order {
-    public function __construct(readonly int $id = 3) {}
-}
-";
-
-        assert_eq!(
-            unresolved(&php(source)?, source, "/Order")?,
-            syntax_error(3, 42, "Order")
         );
         Ok(())
     }

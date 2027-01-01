@@ -1212,8 +1212,7 @@ enum Status: string
   invalid escapes stay raw.
 - **Not symbols:** `namespace`, `use`, trait uses (members sit under the trait), `declare(...)`, closures, arrow
   functions, anonymous classes, dynamic/named-arg `define`, array keys.
-- **Errors & parser limits:** syntax errors stop only the affected definition and enclosing types. Visibility-less
-  `__construct(readonly int $id)` fails to parse.
+- **Errors & parser limits:** syntax errors stop only the affected definition and enclosing types.
 
 ## Ruby
 

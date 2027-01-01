@@ -525,17 +525,36 @@ public class Config
     }
 
     #[test]
-    fn comment_before_a_value_parse_symbols_returns_the_value_after_it() -> anyhow::Result<()> {
+    fn comment_or_directive_before_a_value_parse_symbols_returns_the_value_after_it()
+    -> anyhow::Result<()> {
         let source = r"class Config
 {
     int Size = /* bytes */ 5;
     int Limit => /* items */ 6;
+    int Pragma =
+#pragma warning disable CS0618
+        7;
+    int Region =>
+#region Values
+        8;
+#endregion
+    int Parentheses = (
+#pragma warning disable CS0618
+        9
+#pragma warning restore CS0618
+    );
 }
 ";
 
         assert_eq!(
             values(&c_sharp(source)?, source)[1..],
-            [value("/Config/Size", "5"), value("/Config/Limit", "6")]
+            [
+                value("/Config/Size", "5"),
+                value("/Config/Limit", "6"),
+                value("/Config/Pragma", "7"),
+                value("/Config/Region", "8"),
+                value("/Config/Parentheses", "9"),
+            ]
         );
         Ok(())
     }
@@ -621,6 +640,8 @@ class Probe { }
         Red,
 #if DEBUG
         Debug
+#else
+        Blue
 #endif
     }
 }
@@ -640,8 +661,98 @@ class Probe { }
                 symbol("/Acme/Mode", mode, None),
                 symbol("/Acme/Mode/Red", "Red", None),
                 symbol("/Acme/Mode/Debug", "Debug", None),
+                symbol("/Acme/Mode/Blue", "Blue", None),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_code_in_definitions_parse_symbols_returns_each_definition() -> anyhow::Result<()>
+    {
+        let source = r#"class Config
+{
+    const string Name =
+#if DEBUG
+        "red"
+#else
+        "blue"
+#endif
+        ;
+    int[] Sizes = {
+#if DEBUG
+        1
+#else
+        2
+#endif
+    };
+    int Count()
+    {
+        return
+#if DEBUG
+            1
+#else
+            2
+#endif
+            ;
+    }
+    void Run()
+#if DEBUG
+    { }
+#else
+    { Count(); }
+#endif
+    void Stop(bool now)
+    {
+        if (now) { }
+#if DEBUG
+        else { }
+#else
+        else { Run(); }
+#endif
+    }
+}
+"#;
+
+        // Neither branch is the value, so the value is the text of both.
+        assert_eq!(
+            values(&c_sharp(source)?, source),
+            [
+                ("/Config".to_string(), None),
+                value(
+                    "/Config/Name",
+                    "#if DEBUG\n        \"red\"\n#else\n        \"blue\"\n#endif"
+                ),
+                value(
+                    "/Config/Sizes",
+                    "{\n#if DEBUG\n        1\n#else\n        2\n#endif\n    }"
+                ),
+                ("/Config/Count".to_string(), None),
+                ("/Config/Run".to_string(), None),
+                ("/Config/Stop".to_string(), None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn elif_with_unusual_identifier_parse_symbols_reads_its_branch() -> anyhow::Result<()> {
+        // C# allows an escape and a combining accent in a name.
+        for name in [r"\u0042", "cafe\u{301}"] {
+            let source = format!(
+                "class Config\n{{\n#if DEBUG\n    int Low = 1;\n#elif {name}\n    int High = 2;\n#endif\n}}\n"
+            );
+
+            assert_eq!(
+                values(&c_sharp(&source)?, &source),
+                [
+                    ("/Config".to_string(), None),
+                    value("/Config/Low", "1"),
+                    value("/Config/High", "2"),
+                ],
+                "{name:?}"
+            );
+        }
         Ok(())
     }
 
@@ -928,7 +1039,43 @@ class Unknown
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{languages::Comment, position::Position};
+    use crate::languages::{Comment, test_utils::comment_sources};
+    use crate::position::Position;
+
+    #[test]
+    fn conditional_branches_parse_returns_the_comments_of_each_branch_and_directive()
+    -> anyhow::Result<()> {
+        let source = r"class Config
+{
+#if DEBUG // one
+    // two
+    /* three
+#endif */
+#elif TRACE // four
+    /// five
+    /// six
+#else // seven
+    // eight
+#endif // nine
+}
+";
+
+        assert_eq!(
+            comment_sources(&mut parser(), source)?,
+            [
+                "// one",
+                "// two",
+                "/* three\n#endif */",
+                "// four",
+                "/// five",
+                "/// six",
+                "// seven",
+                "// eight",
+                "// nine",
+            ]
+        );
+        Ok(())
+    }
 
     #[test]
     fn parses_c_sharp_comments_correctly() {

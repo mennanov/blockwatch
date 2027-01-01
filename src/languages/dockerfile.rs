@@ -796,14 +796,10 @@ FROM scratch AS final
 
         let consecutive = "FROM\nFROM\nFROM ubuntu:24.04\n";
         let parsed = dockerfile(consecutive)?;
-        assert_eq!(
-            unresolved(&parsed, consecutive, "/0")?,
-            syntax_error(1, 1, "FROM")
-        );
-        for path in ["/1", "/2"] {
+        for path in ["/0", "/1", "/2"] {
             assert_eq!(
                 unresolved(&parsed, consecutive, path)?,
-                syntax_error(2, 1, "FROM"),
+                syntax_error(1, 1, "FROM"),
                 "{path}"
             );
         }
