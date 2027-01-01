@@ -1618,8 +1618,11 @@ CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on';
   `VARCHAR(64)`, use `same-as-pattern`.
 - **Enums:** `same-as-symbols="paths"` on `#/mood` compares the labels with the members of an enum in code. The labels
   that MySQL writes in a column, such as `status ENUM('on', 'off')`, are not symbols.
-- **Names** have no schema and no quotes: `[dbo].[Users]` and `` `my-project.dbo.Users` `` are `#/Users`. Two tables
-  with one name in different schemas fail as ambiguous. Letter case counts: `#/Users` doesn't find `users`.
+- **Names** have no schema and no quotes: `[dbo].[Users]` and `` `my-project.dbo.Users` `` are `#/Users`. Letter case
+  counts: `#/Users` doesn't find `users`.
+- **A name defined twice** fails as ambiguous, such as a table `public.users` and a view `api.users`. So does a view that
+  `pg_dump` writes twice, with `CREATE OR REPLACE VIEW` the second time. `#/users/email` still works when only one of
+  them has that column.
 - **Only `CREATE` counts.** `ALTER TABLE users ADD COLUMN age INT` and `ALTER TYPE mood ADD VALUE 'ok'` add nothing. So
   point at a file with the whole schema, such as `db/structure.sql`, and not at a migration.
 - **Not symbols:** constraints, indexes, functions, and temporary tables and views (`CREATE TEMP TABLE`, `#tmp`). Nor is
@@ -1627,7 +1630,7 @@ CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on';
   `CREATE` in the middle of a line, such as after an `IF`.
 - **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table or type
   and each path with a name from that part. `CREATE TABLE {env}.users (...)` stops each path with a name from that
-  statement.
+  statement, and `CREATE VIEW {env}.active AS ...` each path with a name from before the `AS`.
 - **MySQL:** a `\'` is a quote in a string only before a letter or a digit, as in `'it\'s'`, and a `#` starts a comment
   only at the start of a line. When another one leaves a quote open, every path into the file stops with an error. Write
   `''` and `--` there instead.

@@ -80,8 +80,19 @@ impl Walk<'_> {
         let Some((kind, definition)) = definition(statement) else {
             return;
         };
-        let Some((name, members)) = name_and_members(kind, definition) else {
+        let count = |bracket| statement.iter().filter(|token| token.is(bracket)).count();
+        // The next statement could be in a bracket that never closes.
+        if count("(") > count(")") {
             self.skip(statement);
+            return;
+        }
+        let Some((name, members)) = name_and_members(kind, definition) else {
+            let mut parts = statement.split(|token| token.is("AS"));
+            self.skip(match kind {
+                Kind::Table | Kind::Type => statement,
+                // The query of a view defines no names.
+                Kind::View => parts.next().expect("a split has a first part"),
+            });
             return;
         };
         let unreadable = members.iter().find(|member| member.name.is_none());
@@ -440,9 +451,11 @@ struct Member<'a, 's> {
 /// no symbol, and for a temporary table or view.
 fn definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<(Kind, &'a [SqlToken<'s>])> {
     let (_create, rest) = statement.split_first()?;
-    let rest = after_words(rest, &["OR", "REPLACE"])
-        .or_else(|| after_words(rest, &["OR", "ALTER"]))
-        .unwrap_or(rest);
+    let rest = match rest {
+        // `OR REPLACE`, SQL Server's `OR ALTER` or Databricks' `OR REFRESH`.
+        [or, _, after @ ..] if or.is("OR") => after,
+        _ => rest,
+    };
     let kind_index = match rest {
         // Such as Oracle's `CREATE FORCE EDITIONABLE VIEW`, or MySQL's
         // `CREATE DEFINER = admin SQL SECURITY INVOKER VIEW`.
@@ -460,7 +473,18 @@ fn definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<(Kind, &'a [SqlTo
             ]) =>
         {
             rest.iter().position(|token| {
-                token.is_any(&["EVENT", "FUNCTION", "PROCEDURE", "TRIGGER", "TYPE", "VIEW"])
+                token.is_any(&[
+                    "EVENT",
+                    "FUNCTION",
+                    "PACKAGE",
+                    "PROCEDURE",
+                    "TABLE",
+                    "TEMP",
+                    "TEMPORARY",
+                    "TRIGGER",
+                    "TYPE",
+                    "VIEW",
+                ])
             })?
         }
         // Many databases have kinds of tables of their own, such as `CREATE UNLOGGED TABLE`.
@@ -484,9 +508,12 @@ fn definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<(Kind, &'a [SqlTo
     let is_symbol = match definition {
         // In SQL Server, a `#` starts the name of a temporary table.
         [name, ..] if name.text.starts_with('#') || name.text.starts_with("[#") => false,
+        // Oracle's `CREATE MATERIALIZED VIEW LOG ON users` keeps the changes to a table. ClickHouse
+        // can have a view called `log` there: `CREATE MATERIALIZED VIEW log ON CLUSTER main`.
+        [log, on, next, ..] if log.is("LOG") && on.is("ON") => next.is("CLUSTER"),
         // Oracle's `CREATE TYPE BODY invoice AS ...` has the code of the functions of a type. In
         // `CREATE TYPE body AS ENUM (...)`, `body` is the name.
-        [body, _, next, ..] => !(body.is("BODY") && next.is_any(&[".", "AS", "IS"])),
+        [body, next, ..] if body.is("BODY") => next.name.is_none() || next.is_any(&["AS", "FROM"]),
         _ => true,
     };
     is_symbol.then_some((kind, definition))
@@ -641,11 +668,9 @@ fn is_constraint(element: &[SqlToken], names: &[&str]) -> bool {
         || (first.is_any(&[
             "FAMILY", "FULLTEXT", "INDEX", "INVERTED", "KEY", "PROJECTION", "SPATIAL", "UNIQUE",
         ]) && (has_no_type || is_index(rest, names)))
-        // Oracle's `MEMBER FUNCTION total` and `MAP MEMBER FUNCTION total`.
-        || rest
-            .iter()
-            .take(2)
-            .any(|token| token.is_any(&["FUNCTION", "PROCEDURE"]))
+        // The functions of a type in Oracle, such as `MAP MEMBER FUNCTION total`.
+        || (first.is_any(&["CONSTRUCTOR", "FINAL", "MAP", "MEMBER", "ORDER", "OVERRIDING", "STATIC"])
+            && rest.iter().any(|token| token.is_any(&["FUNCTION", "PROCEDURE"])))
 }
 
 /// Whether `tokens`, which come after a word such as `KEY`, are the name of an index and its
@@ -763,6 +788,7 @@ mod symbols_tests {
     use crate::languages::code_symbols::test_utils::{
         symbol, symbols, syntax_error, text_of, unresolved, values_as_written,
     };
+    use crate::symbols::SymbolPath;
 
     /// The symbols of `source`, an SQL file.
     fn sql(source: &str) -> anyhow::Result<Symbols> {
@@ -949,7 +975,7 @@ CREATE TABLE audit.users (id int);";
     }
 
     #[test]
-    fn column_with_the_name_of_an_index_keyword_parse_symbols_returns_it() -> anyhow::Result<()> {
+    fn column_with_a_keyword_as_its_name_or_type_parse_symbols_returns_it() -> anyhow::Result<()> {
         for (column, path) in [
             // SQLite allows a column without a type.
             ("key", "/t/key"),
@@ -970,6 +996,8 @@ CREATE TABLE audit.users (id int);";
             ("inverted boolean", "/t/inverted"),
             ("primary boolean", "/t/primary"),
             ("check boolean", "/t/check"),
+            ("member int", "/t/member"),
+            ("a procedure NOT NULL", "/t/a"),
             (r#""unique" int"#, "/t/unique"),
             ("`constraint` int", "/t/constraint"),
         ] {
@@ -1132,9 +1160,13 @@ FROM c",
             "CREATE TYPE t AS OBJECT (
   a int,
   b int,
+  CONSTRUCTOR FUNCTION t RETURN SELF AS RESULT,
   MEMBER FUNCTION c RETURN int,
   MAP MEMBER FUNCTION d RETURN int,
-  STATIC PROCEDURE e (f int)
+  ORDER MEMBER FUNCTION e (f t) RETURN int,
+  FINAL MAP MEMBER FUNCTION g RETURN int,
+  OVERRIDING MEMBER FUNCTION h RETURN int,
+  STATIC PROCEDURE i (j int)
 )",
         ] {
             assert_eq!(paths(source)?, ["/t", "/t/a", "/t/b"], "{source}");
@@ -1174,6 +1206,7 @@ FROM c",
             "CREATE VIEW IF NOT EXISTS app.t AS SELECT 1",
             "CREATE OR REPLACE VIEW t AS SELECT 1",
             "CREATE OR ALTER VIEW [dbo].[t] AS SELECT 1",
+            "CREATE OR REFRESH MATERIALIZED VIEW t AS SELECT 1",
             "CREATE MATERIALIZED VIEW t AS SELECT 1 WITH NO DATA",
             "CREATE MATERIALIZED VIEW t TO b (a int) AS SELECT 1",
             "CREATE RECURSIVE VIEW t (a) AS SELECT 1",
@@ -1217,6 +1250,7 @@ FROM c",
             "CREATE FOREIGN TABLE t (a int) SERVER s",
             "CREATE EXTERNAL TABLE t (a int) LOCATION 's3://bucket'",
             "CREATE TRANSIENT TABLE t (a int)",
+            "CREATE MATERIALIZED TABLE t (a int) AS SELECT 1",
             "CREATE TABLE t ON CLUSTER main (a int)",
             "CREATE TABLE t ON CLUSTER '{cluster}' (a int)",
         ] {
@@ -1231,19 +1265,21 @@ FROM c",
 
     #[test]
     fn name_that_is_also_a_keyword_parse_symbols_returns_it() -> anyhow::Result<()> {
-        let source = "CREATE TABLE if (a int);
-CREATE TABLE table (a int);
-CREATE TYPE body AS (a int);
-CREATE TYPE type AS ENUM ('a');
-CREATE VIEW view AS SELECT 1;";
-
-        assert_eq!(
-            paths(source)?,
-            [
-                "/if", "/if/a", "/table", "/table/a", "/body", "/body/a", "/type", "/type/a",
-                "/view"
-            ]
-        );
+        for (source, path) in [
+            ("CREATE TABLE if ()", "/if"),
+            ("CREATE TABLE table ()", "/table"),
+            ("CREATE TABLE log ()", "/log"),
+            ("CREATE TYPE body AS ()", "/body"),
+            ("CREATE TYPE body FROM int", "/body"),
+            ("CREATE TYPE type AS ()", "/type"),
+            ("CREATE VIEW view AS SELECT 1", "/view"),
+            (
+                "CREATE MATERIALIZED VIEW log ON CLUSTER main AS SELECT 1",
+                "/log",
+            ),
+        ] {
+            assert_eq!(paths(source)?, [path], "{source}");
+        }
         Ok(())
     }
 
@@ -1269,6 +1305,8 @@ CREATE VIEW view AS SELECT 1;";
             "CREATE TEMP VIEW t AS SELECT 1;",
             "CREATE OR REPLACE TEMPORARY VIEW t AS SELECT 1;",
             "CREATE GLOBAL TEMPORARY VIEW t AS SELECT 1;",
+            "CREATE SECURE TEMP VIEW t AS SELECT 1;",
+            "CREATE SECURE TEMPORARY VIEW t AS SELECT 1;",
         ] {
             assert_eq!(paths(source)?, [""; 0], "{source}");
         }
@@ -1300,8 +1338,14 @@ CREATE VIEW view AS SELECT 1;";
     RETURN 1;
   END;
 END;",
-            "CREATE TYPE BODY t IS END;",
-            "CREATE TYPE BODY app.t AS END;",
+            "CREATE TYPE BODY app.t IS END;",
+            "CREATE TYPE BODY IF NOT EXISTS t AS END;",
+            "CREATE TYPE BODY t wrapped a000000;",
+            "CREATE EDITIONABLE PACKAGE p AS
+  TYPE t IS RECORD (a int);
+END;",
+            // Oracle keeps the changes to the table `t` there.
+            "CREATE MATERIALIZED VIEW LOG ON t;",
         ] {
             let source = format!("{statement}\nCREATE TABLE after (z int);");
 
@@ -1513,13 +1557,16 @@ CREATE TABLE t (b int);";
             // The list of columns never closes, so the next table could be in it.
             "CREATE TABLE t (a int,
 CREATE TABLE b (c int);",
+            "CREATE TABLE t (a int[, b int);",
             "CREATE TABLE {database}.t (a int, b int);",
             "CREATE TABLE ${t}.x (b int);",
             "CREATE TABLE x_{t} (b int);",
             "CREATE TABLE b ON CLUSTER {cluster} (t int);",
             "CREATE TYPE {t} AS (b int);",
             "CREATE TYPE {t} AS ENUM ('b');",
-            "CREATE VIEW {t}.x AS SELECT b FROM c;",
+            "CREATE VIEW {t}.b AS SELECT 1;",
+            "CREATE VIEW t AS SELECT (a FROM c
+CREATE TABLE b (c int);",
         ] {
             let source = format!("{statement}\nCREATE TABLE after (z int);");
             let symbols = sql(&source)?;
@@ -1533,6 +1580,21 @@ CREATE TABLE b (c int);",
             }
             assert_eq!(paths(&source)?, ["/after", "/after/z"], "{statement}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn view_with_an_unreadable_name_parse_symbols_does_not_stop_the_names_in_its_query()
+    -> anyhow::Result<()> {
+        let source = "CREATE TABLE users (id int);
+CREATE VIEW {env}.active AS SELECT id FROM users;";
+        let symbols = sql(source)?;
+
+        assert_eq!(
+            unresolved(&symbols, source, "/active")?,
+            syntax_error(2, 1, "active")
+        );
+        assert!(symbols.resolve(&SymbolPath::parse("/users/id")?).is_ok());
         Ok(())
     }
 
