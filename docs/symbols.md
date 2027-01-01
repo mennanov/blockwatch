@@ -1593,6 +1593,11 @@ CREATE TABLE IF NOT EXISTS public.users (
 );
 
 CREATE INDEX users_status ON users (status);
+
+CREATE TYPE mood AS ENUM ('sad', 'it''s ok');
+CREATE TYPE city AS (name text, zip text);
+CREATE DOMAIN year AS integer CHECK (VALUE >= 1901);
+CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on';
 ```
 
 | Path             | Points at                                     |
@@ -1601,18 +1606,28 @@ CREATE INDEX users_status ON users (status);
 | `#/users/id`     | `id BIGINT PRIMARY KEY`                       |
 | `#/users/Email`  | `"Email" TEXT NOT NULL DEFAULT 'x'`           |
 | `#/users/status` | `status TEXT CHECK (status IN ('on', 'off'))` |
+| `#/mood`         | the whole statement                           |
+| `#/mood/it's ok` | `it's ok`                                     |
+| `#/city/name`    | `name text`                                   |
+| `#/year`         | the whole statement                           |
+| `#/active_users` | the whole statement                           |
 
-- **Symbols:** tables and their columns. Nothing has a value. To compare a part, such as the `64` in `VARCHAR(64)`, use
-  `same-as-pattern`.
+- **Symbols:** tables and their columns, types and their fields, enums and their labels, domains, and views. A view has
+  no columns, also when it lists them.
+- **Values:** the value of a label is its text. Nothing else has a value. To compare a part, such as the `64` in
+  `VARCHAR(64)`, use `same-as-pattern`.
+- **Enums:** `same-as-symbols="paths"` on `#/mood` compares the labels with the members of an enum in code. The labels
+  that MySQL writes in a column, such as `status ENUM('on', 'off')`, are not symbols.
 - **Names** have no schema and no quotes: `[dbo].[Users]` and `` `my-project.dbo.Users` `` are `#/Users`. Two tables
   with one name in different schemas fail as ambiguous. Letter case counts: `#/Users` doesn't find `users`.
-- **Only `CREATE TABLE` counts.** `ALTER TABLE users ADD COLUMN age INT` adds nothing. So point at a file with the whole
-  schema, such as `db/structure.sql`, and not at a migration.
-- **Not symbols:** constraints, indexes, views, types, functions and temporary tables (`CREATE TEMP TABLE`, `#tmp`). Nor
-  are tables created in a string, in a `DO $$ ... $$` block, or between the `BEGIN` and `END` of a procedure. Nor is a
-  `CREATE TABLE` in the middle of a line, such as after an `IF`.
-- **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table and each
-  path with a name from that part. `CREATE TABLE {env}.users (...)` stops each path with a name from that statement.
+- **Only `CREATE` counts.** `ALTER TABLE users ADD COLUMN age INT` and `ALTER TYPE mood ADD VALUE 'ok'` add nothing. So
+  point at a file with the whole schema, such as `db/structure.sql`, and not at a migration.
+- **Not symbols:** constraints, indexes, functions, and temporary tables and views (`CREATE TEMP TABLE`, `#tmp`). Nor is
+  anything created in a string, in a `DO $$ ... $$` block, or between the `BEGIN` and `END` of a procedure. Nor is a
+  `CREATE` in the middle of a line, such as after an `IF`.
+- **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table or type
+  and each path with a name from that part. `CREATE TABLE {env}.users (...)` stops each path with a name from that
+  statement.
 - **MySQL:** a `\'` is a quote in a string only before a letter or a digit, as in `'it\'s'`, and a `#` starts a comment
   only at the start of a line. When another one leaves a quote open, every path into the file stops with an error. Write
   `''` and `--` there instead.

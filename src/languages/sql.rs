@@ -1,14 +1,15 @@
 //! Finds the comments in SQL files with tree-sitter, and the symbols with its own tokenizer.
 //! `tree-sitter-sequel` 0.3 has a syntax error in many valid files, such as one with SQLite's
 //! `AUTOINCREMENT` or SQL Server's `[name]`. Each database has its own syntax, but names, quotes
-//! and brackets are nearly the same in all of them, and that is enough to find a table.
+//! and brackets are nearly the same in all of them, and that is enough to find what a `CREATE`
+//! defines.
 
 use crate::languages::code_symbols::syntax_error_reason;
 use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, c_style_comments_parser,
 };
 use crate::position::LineIndex;
-use crate::symbols::{NodeId, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
+use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::bail;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -26,11 +27,13 @@ fn comments_parser() -> impl CommentsParser {
     )
 }
 
-/// A [`SymbolsParser`] for SQL. Each table that a `CREATE TABLE` statement defines is a symbol, and
-/// so is each of its columns, such as `/users/email`. The schema is not part of the path.
+/// A [`SymbolsParser`] for SQL. Each table, type, domain and view that a `CREATE` statement defines
+/// is a symbol. So is each column of a table, each field of a type and each label of an enum, such
+/// as `/users/email` and `/mood/sad`. The value of a label is its text. Nothing else has a value.
+/// The schema is not part of the path.
 ///
 /// Only the statements of the file itself count, and not those in a string, in the body of a
-/// procedure or in a comment. A temporary table gives no symbol.
+/// procedure or in a comment. A temporary table or view gives no symbol.
 struct SqlSymbolsParser;
 
 impl SymbolsParser for SqlSymbolsParser {
@@ -54,7 +57,7 @@ impl SymbolsParser for SqlSymbolsParser {
                 break;
             };
             let (statement, after) = rest.split_at(length);
-            walk.add_table(statement);
+            walk.add_definition(statement);
             rest = after;
         }
         walk.builder.set_skipped(walk.skipped);
@@ -71,25 +74,20 @@ struct Walk<'s> {
 }
 
 impl Walk<'_> {
-    /// Adds the table that `statement` creates, and its columns. Adds nothing for another
-    /// statement, or for a temporary table.
-    fn add_table(&mut self, statement: &[SqlToken]) {
-        let Some(definition) = table_definition(statement) else {
+    /// Adds what `statement` defines, and its members. Adds nothing for a statement that defines no
+    /// symbol, such as a `CREATE INDEX`.
+    fn add_definition(&mut self, statement: &[SqlToken]) {
+        let Some((kind, definition)) = definition(statement) else {
             return;
         };
-        let Some((name, mut elements)) = name_and_elements(definition) else {
+        let Some((name, members)) = name_and_members(kind, definition) else {
             self.skip(statement);
             return;
         };
-        let names: Vec<&str> = elements
-            .iter()
-            .filter_map(|element| element.first()?.name.as_deref())
-            .collect();
-        elements.retain(|element| !is_constraint(element, &names));
-        let unreadable = elements.iter().find(|element| read_name(element).is_none());
-        let table = match unreadable {
-            Some(element) => {
-                let position = self.lines.position(range(element).start);
+        let unreadable = members.iter().find(|member| member.name.is_none());
+        let parent = match unreadable {
+            Some(member) => {
+                let position = self.lines.position(range(member.tokens).start);
                 let reason = syntax_error_reason(position, name);
                 self.builder.add_unreadable(NodeId::ROOT, name, reason)
             }
@@ -98,13 +96,13 @@ impl Walk<'_> {
                     .add_symbol(NodeId::ROOT, name, Symbol::new(range(statement), None))
             }
         };
-        for element in elements {
-            match read_name(element) {
-                Some((column, _)) => {
-                    self.builder
-                        .add_symbol(table, column, Symbol::new(range(element), None));
+        for member in members {
+            match member.name {
+                Some(name) => {
+                    let symbol = Symbol::new(range(member.tokens), member.value);
+                    self.builder.add_symbol(parent, name, symbol);
                 }
-                None => self.skip(element),
+                None => self.skip(member.tokens),
             }
         }
     }
@@ -420,52 +418,155 @@ fn after_words<'a, 's>(tokens: &'a [SqlToken<'s>], words: &[&str]) -> Option<&'a
     is_start.then_some(after)
 }
 
-/// The tokens of `statement` from the name of the table on, if `statement` is a `CREATE TABLE`.
-/// `None` for another statement, and for one that creates a temporary table.
-fn table_definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<&'a [SqlToken<'s>]> {
-    let (_create, rest) = statement.split_first()?;
-    let mut rest = after_words(rest, &["OR", "REPLACE"]).unwrap_or(rest);
-    // Many databases have kinds of tables of their own, such as `CREATE UNLOGGED TABLE`.
-    if let [kind, after @ ..] = rest
-        && !kind.is_any(&["TABLE", "TEMP", "TEMPORARY"])
-    {
-        rest = after;
-    }
-    let rest = after_words(rest, &["TABLE"])?;
-    // In `CREATE TABLE if (...)`, `if` is the name.
-    let definition = after_words(rest, &["IF", "NOT", "EXISTS"]).unwrap_or(rest);
-    // In SQL Server, a `#` starts the name of a temporary table.
-    let is_temporary = definition
-        .first()
-        .is_some_and(|name| name.text.starts_with('#') || name.text.starts_with("[#"));
-    (!is_temporary).then_some(definition)
+/// What a `CREATE` statement defines.
+#[derive(Clone, Copy)]
+enum Kind {
+    Table,
+    /// A type or a domain.
+    Type,
+    View,
 }
 
-/// The name of a table, and the elements in the list after it: its columns, constraints and
-/// indexes. There are none for a table without such a list, such as `CREATE TABLE t AS SELECT 1`.
-/// `definition` starts at the name.
+/// A column of a table, a field of a type or a label of an enum.
+struct Member<'a, 's> {
+    tokens: &'a [SqlToken<'s>],
+    /// `None` if `tokens` can't be read.
+    name: Option<&'a str>,
+    /// The text of a label. `None` for a column and a field.
+    value: Option<ScalarValue>,
+}
+
+/// What `statement` defines, and its tokens from the name on. `None` for a statement that defines
+/// no symbol, and for a temporary table or view.
+fn definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<(Kind, &'a [SqlToken<'s>])> {
+    let (_create, rest) = statement.split_first()?;
+    let rest = after_words(rest, &["OR", "REPLACE"])
+        .or_else(|| after_words(rest, &["OR", "ALTER"]))
+        .unwrap_or(rest);
+    let kind_index = match rest {
+        // Such as Oracle's `CREATE FORCE EDITIONABLE VIEW`, or MySQL's
+        // `CREATE DEFINER = admin SQL SECURITY INVOKER VIEW`.
+        [first, ..]
+            if first.is_any(&[
+                "ALGORITHM",
+                "DEFINER",
+                "EDITIONABLE",
+                "FORCE",
+                "MATERIALIZED",
+                "NONEDITIONABLE",
+                "RECURSIVE",
+                "SECURE",
+                "SQL",
+            ]) =>
+        {
+            rest.iter().position(|token| {
+                token.is_any(&["EVENT", "FUNCTION", "PROCEDURE", "TRIGGER", "TYPE", "VIEW"])
+            })?
+        }
+        // Many databases have kinds of tables of their own, such as `CREATE UNLOGGED TABLE`.
+        [first, table, ..]
+            if table.is("TABLE") && !first.is_any(&["TABLE", "TEMP", "TEMPORARY"]) =>
+        {
+            1
+        }
+        _ => 0,
+    };
+    let (_, rest) = rest.split_at(kind_index);
+    let (kind, rest) = rest.split_first()?;
+    let kind = match kind.text.to_ascii_uppercase().as_str() {
+        "TABLE" => Kind::Table,
+        "DOMAIN" | "TYPE" => Kind::Type,
+        "VIEW" => Kind::View,
+        _ => return None,
+    };
+    // In `CREATE TABLE if (...)`, `if` is the name.
+    let definition = after_words(rest, &["IF", "NOT", "EXISTS"]).unwrap_or(rest);
+    let is_symbol = match definition {
+        // In SQL Server, a `#` starts the name of a temporary table.
+        [name, ..] if name.text.starts_with('#') || name.text.starts_with("[#") => false,
+        // Oracle's `CREATE TYPE BODY invoice AS ...` has the code of the functions of a type. In
+        // `CREATE TYPE body AS ENUM (...)`, `body` is the name.
+        [body, _, next, ..] => !(body.is("BODY") && next.is_any(&[".", "AS", "IS"])),
+        _ => true,
+    };
+    is_symbol.then_some((kind, definition))
+}
+
+/// The name of what `definition` defines, and its members. `definition` starts at the name.
 ///
-/// Returns `None` if the name can't be read, or if the list never closes.
-fn name_and_elements<'a, 's>(
+/// Returns `None` if the name can't be read, or if the list of members never closes.
+fn name_and_members<'a, 's>(
+    kind: Kind,
     definition: &'a [SqlToken<'s>],
-) -> Option<(&'a str, Vec<&'a [SqlToken<'s>]>)> {
+) -> Option<(&'a str, Vec<Member<'a, 's>>)> {
     let (mut name, mut rest) = read_name(definition)?;
     while let Some(after) = after_words(rest, &["."]) {
         (name, rest) = read_name(after)?;
     }
     // BigQuery writes the project and the schema in the same quotes as the name.
-    if let Some((_schema, table)) = name.rsplit_once('.') {
-        name = table;
+    if let Some((_schema, last)) = name.rsplit_once('.') {
+        name = last;
     }
-    // ClickHouse's `CREATE TABLE t ON CLUSTER main (...)`.
-    if let Some(after) = after_words(rest, &["ON", "CLUSTER"]) {
-        (_, rest) = read_name(after)?;
-    }
-    let elements = match rest {
-        [open, first, ..] if open.is("(") && !first.is_any(&["SELECT", "WITH"]) => elements(rest)?,
-        _ => Vec::new(),
+    let members = match kind {
+        Kind::Table => {
+            // ClickHouse's `CREATE TABLE t ON CLUSTER main (...)`.
+            if let Some(after) = after_words(rest, &["ON", "CLUSTER"]) {
+                (_, rest) = read_name(after)?;
+            }
+            columns(elements(rest)?)
+        }
+        Kind::Type => {
+            let list_start = rest.iter().position(|token| token.is("("));
+            let (before, list) = rest.split_at(list_start.unwrap_or(rest.len()));
+            match before.last() {
+                Some(word) if word.is("ENUM") => labels(elements(list)?),
+                Some(word) if word.is_any(&["AS", "OBJECT", "TABLE"]) => columns(elements(list)?),
+                // Another list, such as in `AS RANGE (subtype = date)` or `AS varchar(20)`.
+                _ => Vec::new(),
+            }
+        }
+        Kind::View => Vec::new(),
     };
-    Some((name, elements))
+    Some((name, members))
+}
+
+/// The columns in `elements`, the elements in the list of a table or a type.
+fn columns<'a, 's>(elements: Vec<&'a [SqlToken<'s>]>) -> Vec<Member<'a, 's>> {
+    let names: Vec<&str> = elements
+        .iter()
+        .filter_map(|element| element.first()?.name.as_deref())
+        .collect();
+    elements
+        .into_iter()
+        .filter(|element| !is_constraint(element, &names))
+        .map(|tokens| Member {
+            tokens,
+            name: read_name(tokens).map(|(name, _)| name),
+            value: None,
+        })
+        .collect()
+}
+
+/// The labels in `elements`, the elements in the list of an enum.
+fn labels<'a, 's>(elements: Vec<&'a [SqlToken<'s>]>) -> Vec<Member<'a, 's>> {
+    elements
+        .into_iter()
+        .map(|tokens| {
+            let name = match tokens {
+                [label] if label.text.starts_with('\'') => label.name.as_deref(),
+                _ => None,
+            };
+            let value = name.map(|text| ScalarValue {
+                text: text.to_string(),
+                byte_range: range(tokens),
+            });
+            Member {
+                tokens,
+                name,
+                value,
+            }
+        })
+        .collect()
 }
 
 /// The name that `tokens` start with, without its quotes, and the tokens after it.
@@ -482,11 +583,16 @@ fn read_name<'a, 's>(tokens: &'a [SqlToken<'s>]) -> Option<(&'a str, &'a [SqlTok
 }
 
 /// The elements of the list in brackets that `tokens` starts with, split at its commas. A comma
-/// inside inner brackets, such as in `numeric(10, 2)`, doesn't split.
+/// inside inner brackets, such as in `numeric(10, 2)`, doesn't split. There are none if `tokens`
+/// don't start with a list, or if it is a query, such as in `CREATE TABLE t (SELECT 1)`.
 ///
 /// Returns `None` if the list never closes.
 fn elements<'a, 's>(tokens: &'a [SqlToken<'s>]) -> Option<Vec<&'a [SqlToken<'s>]>> {
     let mut elements = Vec::new();
+    match tokens {
+        [open, first, ..] if open.is("(") && !first.is_any(&["SELECT", "WITH"]) => {}
+        _ => return Some(elements),
+    }
     let mut start = 1;
     let mut brackets = 0_usize;
     // Those of a type with commas, such as `STRUCT<a INT64, b STRING>`. Elsewhere, `<` compares.
@@ -518,8 +624,8 @@ fn elements<'a, 's>(tokens: &'a [SqlToken<'s>]) -> Option<Vec<&'a [SqlToken<'s>]
     None
 }
 
-/// Whether `element`, an element in the list of a table, is a constraint or an index and not a
-/// column. `names` has the first name of each element in the list.
+/// Whether `element`, an element in the list of a table or a type, is a constraint, an index or a
+/// function, and not a column. `names` has the first name of each element in the list.
 ///
 /// # Panics
 /// Panics if `element` is empty.
@@ -535,6 +641,11 @@ fn is_constraint(element: &[SqlToken], names: &[&str]) -> bool {
         || (first.is_any(&[
             "FAMILY", "FULLTEXT", "INDEX", "INVERTED", "KEY", "PROJECTION", "SPATIAL", "UNIQUE",
         ]) && (has_no_type || is_index(rest, names)))
+        // Oracle's `MEMBER FUNCTION total` and `MAP MEMBER FUNCTION total`.
+        || rest
+            .iter()
+            .take(2)
+            .any(|token| token.is_any(&["FUNCTION", "PROCEDURE"]))
 }
 
 /// Whether `tokens`, which come after a word such as `KEY`, are the name of an index and its
@@ -650,7 +761,7 @@ SELECT COUNT(*) FROM orders; /* Inline block comment */
 mod symbols_tests {
     use super::*;
     use crate::languages::code_symbols::test_utils::{
-        symbol, symbols, syntax_error, text_of, unresolved,
+        symbol, symbols, syntax_error, text_of, unresolved, values_as_written,
     };
 
     /// The symbols of `source`, an SQL file.
@@ -668,7 +779,7 @@ mod symbols_tests {
     }
 
     #[test]
-    fn schema_file_parse_symbols_returns_each_table_and_column_in_order() -> anyhow::Result<()> {
+    fn schema_file_parse_symbols_returns_each_symbol_in_order() -> anyhow::Result<()> {
         let source = r#"-- Keep in sync with user.ts.
 CREATE TABLE IF NOT EXISTS public.users (
   id BIGINT PRIMARY KEY, -- never reused
@@ -678,6 +789,11 @@ CREATE TABLE IF NOT EXISTS public.users (
 );
 
 CREATE INDEX users_status ON users (status);
+
+CREATE TYPE mood AS ENUM ('sad', 'it''s ok');
+CREATE TYPE city AS (name text, zip text);
+CREATE DOMAIN year AS integer CHECK (VALUE >= 1901);
+CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on';
 
 create table logs (message text)
 "#;
@@ -692,6 +808,26 @@ create table logs (message text)
                 symbol(
                     "/users/status",
                     "status TEXT CHECK (status IN ('on', 'off'))",
+                    None
+                ),
+                symbol(
+                    "/mood",
+                    "CREATE TYPE mood AS ENUM ('sad', 'it''s ok')",
+                    None
+                ),
+                symbol("/mood/sad", "'sad'", Some("sad")),
+                symbol("/mood/it%27s ok", "'it''s ok'", Some("it's ok")),
+                symbol("/city", "CREATE TYPE city AS (name text, zip text)", None),
+                symbol("/city/name", "name text", None),
+                symbol("/city/zip", "zip text", None),
+                symbol(
+                    "/year",
+                    "CREATE DOMAIN year AS integer CHECK (VALUE >= 1901)",
+                    None
+                ),
+                symbol(
+                    "/active_users",
+                    "CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on'",
                     None
                 ),
                 symbol("/logs", "create table logs (message text)", None),
@@ -964,10 +1100,117 @@ FROM c",
     }
 
     #[test]
+    fn enum_label_parse_symbols_returns_its_string_as_its_value() -> anyhow::Result<()> {
+        let source = "CREATE TYPE IF NOT EXISTS t AS ENUM (
+  'on', -- the default
+  'a/b', '3D', 'two words'
+);";
+
+        assert_eq!(
+            values_as_written(&sql(source)?, source),
+            [
+                ("/t", None),
+                ("/t/on", Some("'on'")),
+                ("/t/a~1b", Some("'a/b'")),
+                ("/t/3D", Some("'3D'")),
+                ("/t/two words", Some("'two words'")),
+            ]
+            .map(|(path, value)| (path.to_string(), value))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn type_with_fields_parse_symbols_returns_only_it_and_its_fields() -> anyhow::Result<()> {
+        for source in [
+            "CREATE TYPE t AS (a int, b numeric(10, 2))",
+            "CREATE TYPE IF NOT EXISTS t AS (a int, b text)",
+            "CREATE TYPE [dbo].[t] AS TABLE ([a] int, [b] int, PRIMARY KEY ([a]), INDEX by_a (a))",
+            "CREATE OR REPLACE TYPE t AS OBJECT (a int, b int)",
+            "CREATE OR REPLACE EDITIONABLE TYPE t FORCE AS OBJECT (a int, b int)",
+            "CREATE OR REPLACE NONEDITIONABLE TYPE t AS OBJECT (a int, b int)",
+            "CREATE TYPE t AS OBJECT (
+  a int,
+  b int,
+  MEMBER FUNCTION c RETURN int,
+  MAP MEMBER FUNCTION d RETURN int,
+  STATIC PROCEDURE e (f int)
+)",
+        ] {
+            assert_eq!(paths(source)?, ["/t", "/t/a", "/t/b"], "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn type_without_fields_parse_symbols_returns_only_the_type() -> anyhow::Result<()> {
+        for source in [
+            "CREATE TYPE t",
+            "CREATE TYPE t AS ()",
+            "CREATE TYPE t AS ENUM ()",
+            "CREATE TYPE t AS ENUM (SELECT a FROM b)",
+            "CREATE TYPE t AS RANGE (subtype = float8)",
+            "CREATE TYPE t (INPUT = a, OUTPUT = b)",
+            "CREATE TYPE t FROM varchar(20) NOT NULL",
+            "CREATE TYPE t AS TABLE OF varchar(20)",
+            "CREATE TYPE t AS VARRAY(5) OF b",
+            "CREATE DOMAIN t integer",
+            "CREATE DOMAIN app.t AS text CHECK (VALUE IN ('a', 'b'))",
+        ] {
+            assert_eq!(
+                symbols(&sql(source)?, source),
+                [symbol("/t", source, None)],
+                "{source}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn view_parse_symbols_returns_only_the_view() -> anyhow::Result<()> {
+        for view in [
+            "CREATE VIEW t AS SELECT a, b FROM c",
+            "CREATE VIEW t (a, b) AS SELECT 1, 2",
+            "CREATE VIEW IF NOT EXISTS app.t AS SELECT 1",
+            "CREATE OR REPLACE VIEW t AS SELECT 1",
+            "CREATE OR ALTER VIEW [dbo].[t] AS SELECT 1",
+            "CREATE MATERIALIZED VIEW t AS SELECT 1 WITH NO DATA",
+            "CREATE MATERIALIZED VIEW t TO b (a int) AS SELECT 1",
+            "CREATE RECURSIVE VIEW t (a) AS SELECT 1",
+            "CREATE SECURE VIEW t AS SELECT 1",
+            "CREATE OR REPLACE FORCE EDITIONABLE VIEW t AS SELECT 1",
+            "CREATE DEFINER=CURRENT_USER VIEW t AS SELECT 1",
+            "CREATE SQL SECURITY INVOKER VIEW t AS SELECT 1",
+            "CREATE ALGORITHM = MERGE DEFINER = `root`@`localhost` SQL SECURITY INVOKER VIEW t AS
+SELECT 1",
+            // Only in a procedure or a trigger, `begin` starts a body.
+            "CREATE VIEW t AS SELECT function, begin FROM a",
+            "CREATE VIEW t AS SELECT
+  CASE WHEN a THEN b
+  END
+FROM c",
+        ] {
+            let source = format!("{view};\nCREATE TABLE after (z int)");
+
+            assert_eq!(
+                symbols(&sql(&source)?, &source),
+                [
+                    symbol("/t", view, None),
+                    symbol("/after", "CREATE TABLE after (z int)", None),
+                    symbol("/after/z", "z int", None),
+                ],
+                "{view}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn words_around_the_name_of_a_table_parse_symbols_returns_it_with_its_columns()
     -> anyhow::Result<()> {
         for source in [
             "CREATE OR REPLACE TABLE t (a int)",
+            "CREATE OR ALTER TABLE t (a int)",
             "CREATE OR REPLACE TRANSIENT TABLE t (a int)",
             "CREATE UNLOGGED TABLE t (a int)",
             "CREATE CACHED TABLE t (a int)",
@@ -987,8 +1230,20 @@ FROM c",
     }
 
     #[test]
-    fn table_called_if_parse_symbols_returns_it_with_its_columns() -> anyhow::Result<()> {
-        assert_eq!(paths("CREATE TABLE if (a int);")?, ["/if", "/if/a"]);
+    fn name_that_is_also_a_keyword_parse_symbols_returns_it() -> anyhow::Result<()> {
+        let source = "CREATE TABLE if (a int);
+CREATE TABLE table (a int);
+CREATE TYPE body AS (a int);
+CREATE TYPE type AS ENUM ('a');
+CREATE VIEW view AS SELECT 1;";
+
+        assert_eq!(
+            paths(source)?,
+            [
+                "/if", "/if/a", "/table", "/table/a", "/body", "/body/a", "/type", "/type/a",
+                "/view"
+            ]
+        );
         Ok(())
     }
 
@@ -1003,7 +1258,7 @@ FROM c",
     }
 
     #[test]
-    fn temporary_table_parse_symbols_returns_nothing() -> anyhow::Result<()> {
+    fn temporary_table_or_view_parse_symbols_returns_nothing() -> anyhow::Result<()> {
         for source in [
             "CREATE TEMP TABLE t (a int);",
             "CREATE OR REPLACE TEMP TABLE t (a int);",
@@ -1011,6 +1266,9 @@ FROM c",
             "CREATE GLOBAL TEMPORARY TABLE t (a int);",
             "CREATE TABLE #t (a int);",
             "CREATE TABLE [#t] (a int);",
+            "CREATE TEMP VIEW t AS SELECT 1;",
+            "CREATE OR REPLACE TEMPORARY VIEW t AS SELECT 1;",
+            "CREATE GLOBAL TEMPORARY VIEW t AS SELECT 1;",
         ] {
             assert_eq!(paths(source)?, [""; 0], "{source}");
         }
@@ -1018,18 +1276,32 @@ FROM c",
     }
 
     #[test]
-    fn statement_other_than_create_table_parse_symbols_returns_only_the_table_after_it()
+    fn statement_that_creates_no_table_type_or_view_parse_symbols_returns_only_the_table_after_it()
     -> anyhow::Result<()> {
         for statement in [
             "ALTER TABLE t ADD COLUMN a int;",
             "DROP TABLE t;",
             "SHOW CREATE TABLE t;",
-            "CREATE TYPE t AS TABLE (a int);",
+            "ALTER TYPE t ADD VALUE 'a';",
             "CREATE PUBLICATION p FOR TABLE t;",
             "GRANT CREATE ON SCHEMA t TO a;",
-            // Only in a procedure or a trigger, `begin` starts a body.
-            "CREATE VIEW t AS SELECT function, begin FROM a;",
             "CREATE INDEX t ON a (trigger) WHERE begin > 1;",
+            "CREATE INDEX type ON a (b);",
+            "CREATE POLICY view ON a USING (b);",
+            "CREATE SCHEMA domain;",
+            "CREATE DEFINER = a PROCEDURE f(type int unsigned) SELECT 1;",
+            "CREATE DEFINER = a FUNCTION f(type int unsigned) RETURNS int RETURN 1;",
+            "CREATE DEFINER = a TRIGGER type BEFORE INSERT ON b FOR EACH ROW SET c = 1;",
+            "CREATE DEFINER = a EVENT type ON SCHEDULE EVERY 1 DAY DO SELECT 1;",
+            // Oracle's code of the functions of a type.
+            "CREATE TYPE BODY t AS
+  MEMBER FUNCTION a RETURN int IS
+  BEGIN
+    RETURN 1;
+  END;
+END;",
+            "CREATE TYPE BODY t IS END;",
+            "CREATE TYPE BODY app.t AS END;",
         ] {
             let source = format!("{statement}\nCREATE TABLE after (z int);");
 
@@ -1190,27 +1462,33 @@ ALTER TABLE t ADD b int",
     }
 
     #[test]
-    fn unreadable_column_parse_symbols_stops_its_table_and_the_names_in_it() -> anyhow::Result<()> {
-        for part in [
-            "{% if extra %} b int",
+    fn unreadable_column_or_label_parse_symbols_stops_its_statement_and_the_names_in_it()
+    -> anyhow::Result<()> {
+        for (before, part) in [
+            ("CREATE TABLE t (a int, ", "{% if extra %} b int"),
             // MySQL reads a comment here. Elsewhere, `#` can be an operator.
-            "#b int",
+            ("CREATE TABLE t (a int, ", "#b int"),
+            ("CREATE TYPE t AS (a int, ", "{% if extra %} b int"),
+            ("CREATE TYPE t AS ENUM ('a', ", "{% if extra %} 'b'"),
+            // A label is one string in single quotes.
+            ("CREATE TYPE t AS ENUM ('a', ", "b"),
+            ("CREATE TYPE t AS ENUM ('a', ", r#""b""#),
+            ("CREATE TYPE t AS ENUM ('a', ", "'b' {% endif %}"),
         ] {
-            let source =
-                format!("CREATE TABLE t (a int, {part});\nCREATE TABLE other (b int, c int);");
+            let source = format!("{before}{part});\nCREATE TABLE other (b int, c int);");
             let symbols = sql(&source)?;
 
             for (path, name) in [("/t", "t"), ("/t/b", "b")] {
                 assert_eq!(
                     unresolved(&symbols, &source, path)?,
-                    syntax_error(1, 24, name),
-                    "{part}"
+                    syntax_error(1, before.len() + 1, name),
+                    "{before}{part}"
                 );
             }
             assert_eq!(
                 paths(&source)?,
                 ["/t/a", "/other", "/other/b", "/other/c"],
-                "{part}"
+                "{before}{part}"
             );
         }
         Ok(())
@@ -1239,6 +1517,9 @@ CREATE TABLE b (c int);",
             "CREATE TABLE ${t}.x (b int);",
             "CREATE TABLE x_{t} (b int);",
             "CREATE TABLE b ON CLUSTER {cluster} (t int);",
+            "CREATE TYPE {t} AS (b int);",
+            "CREATE TYPE {t} AS ENUM ('b');",
+            "CREATE VIEW {t}.x AS SELECT b FROM c;",
         ] {
             let source = format!("{statement}\nCREATE TABLE after (z int);");
             let symbols = sql(&source)?;
