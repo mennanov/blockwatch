@@ -1,21 +1,17 @@
-//! Finds the comments in SQL files with tree-sitter, and the symbols with the tokenizer of sqlparser.
+//! Finds the comments in SQL files with tree-sitter, and the symbols with its own tokenizer.
 //! `tree-sitter-sequel` 0.3 has a syntax error in many valid files, such as one with SQLite's
 //! `AUTOINCREMENT` or SQL Server's `[name]`. Each database has its own syntax, but names, quotes
 //! and brackets are nearly the same in all of them, and that is enough to find a table.
 
 use crate::languages::code_symbols::syntax_error_reason;
 use crate::languages::{
-    CommentsParser, LanguageParser, LanguageParserImpl, TreeSitterCommentsParser,
-    blank_line_marker, c_style_multiline_comment_processor, comment_visitor, node_text,
+    CommentsParser, LanguageParser, LanguageParserImpl, c_style_comments_parser,
 };
 use crate::position::LineIndex;
 use crate::symbols::{NodeId, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
-use anyhow::anyhow;
-use dialect::FileDialect;
-use sqlparser::tokenizer::{Location, Token, Tokenizer, Word};
+use anyhow::bail;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::str::Chars;
 
 /// Returns a [`LanguageParser`] for SQL, with its symbols.
 pub(super) fn parser() -> impl LanguageParser {
@@ -23,17 +19,10 @@ pub(super) fn parser() -> impl LanguageParser {
 }
 
 fn comments_parser() -> impl CommentsParser {
-    let sql_language = tree_sitter_sequel::LANGUAGE.into();
-    TreeSitterCommentsParser::new(
-        &sql_language,
-        comment_visitor(|node, source_code| match node.kind() {
-            "comment" => blank_line_marker(node_text(node, source_code), &["--"]),
-            "marginalia" => Some(c_style_multiline_comment_processor(node_text(
-                node,
-                source_code,
-            ))),
-            _ => None,
-        }),
+    c_style_comments_parser(
+        &tree_sitter_sequel::LANGUAGE.into(),
+        &["comment", "marginalia"],
+        &["--"],
     )
 }
 
@@ -46,11 +35,10 @@ struct SqlSymbolsParser;
 
 impl SymbolsParser for SqlSymbolsParser {
     /// # Errors
-    /// Returns an error if a string, a quoted name or a comment in `source` never ends.
+    /// Returns an error if a quote or a comment in `source` never closes.
     fn parse(&mut self, source: &str) -> anyhow::Result<Symbols> {
         let tokens = tokens(source)?;
         let mut walk = Walk {
-            source,
             lines: LineIndex::new(source),
             builder: SymbolsBuilder::new(),
             skipped: HashMap::new(),
@@ -61,7 +49,11 @@ impl SymbolsParser for SqlSymbolsParser {
                 rest = after;
                 continue;
             }
-            let (statement, after) = rest.split_at(create_len(rest));
+            let Some(length) = create_len(rest) else {
+                walk.skip(rest);
+                break;
+            };
+            let (statement, after) = rest.split_at(length);
             walk.add_table(statement);
             rest = after;
         }
@@ -72,7 +64,6 @@ impl SymbolsParser for SqlSymbolsParser {
 
 /// What a walk of an SQL file has found so far.
 struct Walk<'s> {
-    source: &'s str,
     lines: LineIndex<'s>,
     builder: SymbolsBuilder,
     /// Each name in the text that the walk can't read, with the reason to report for it.
@@ -86,28 +77,20 @@ impl Walk<'_> {
         let Some(definition) = table_definition(statement) else {
             return;
         };
-        let Some((name, elements)) = name_and_elements(self.source, definition) else {
+        let Some((name, mut elements)) = name_and_elements(definition) else {
             self.skip(statement);
             return;
         };
-        // A `#` starts the name of a temporary table in SQL Server.
-        if name.starts_with('#') {
-            return;
-        }
-        let mut columns = Vec::new();
-        let mut unreadable = Vec::new();
-        for element in elements {
-            if is_constraint(self.source, element) {
-                continue;
-            }
-            match read_name(self.source, element) {
-                Some((column, _)) => columns.push((column, element)),
-                None => unreadable.push(element),
-            }
-        }
-        let table = match unreadable.first() {
+        let names: Vec<&str> = elements
+            .iter()
+            .filter_map(|element| element.first()?.name.as_deref())
+            .collect();
+        elements.retain(|element| !is_constraint(element, &names));
+        let unreadable = elements.iter().find(|element| read_name(element).is_none());
+        let table = match unreadable {
             Some(element) => {
-                let reason = self.syntax_error(element, name);
+                let position = self.lines.position(range(element).start);
+                let reason = syntax_error_reason(position, name);
                 self.builder.add_unreadable(NodeId::ROOT, name, reason)
             }
             None => {
@@ -115,46 +98,26 @@ impl Walk<'_> {
                     .add_symbol(NodeId::ROOT, name, Symbol::new(range(statement), None))
             }
         };
-        for (column, element) in columns {
-            self.builder
-                .add_symbol(table, column, Symbol::new(range(element), None));
-        }
-        for element in unreadable {
-            self.skip(element);
+        for element in elements {
+            match read_name(element) {
+                Some((column, _)) => {
+                    self.builder
+                        .add_symbol(table, column, Symbol::new(range(element), None));
+                }
+                None => self.skip(element),
+            }
         }
     }
 
     /// Makes each name in `tokens`, a part of the file that the walk can't read, unreadable.
     fn skip(&mut self, tokens: &[SqlToken]) {
+        let position = self.lines.position(range(tokens).start);
         for name in tokens.iter().filter_map(|token| token.name.as_deref()) {
-            if !self.skipped.contains_key(name) {
-                let reason = self.syntax_error(tokens, name);
-                self.skipped.insert(name.to_string(), reason);
-            }
+            self.skipped
+                .entry(name.to_string())
+                .or_insert_with_key(|name| syntax_error_reason(position, name));
         }
     }
-
-    /// The reason to report for `name`, which is unreadable because of `tokens`.
-    fn syntax_error(&self, tokens: &[SqlToken], name: &str) -> String {
-        syntax_error_reason(self.lines.position(range(tokens).start), name)
-    }
-}
-
-#[expect(unreachable_pub, reason = "the macro makes the struct public")]
-mod dialect {
-    use sqlparser::derive_dialect;
-    use sqlparser::dialect::GenericDialect;
-
-    derive_dialect!(
-        FileDialect,
-        GenericDialect,
-        preserve_type_id = true,
-        // Only MySQL runs the text of a `/*!50100 ... */` comment. The tokenizer also gives a wrong
-        // position for each token in it.
-        overrides = {
-            supports_multiline_comment_hints = false,
-        }
-    );
 }
 
 /// A token of an SQL file.
@@ -163,8 +126,8 @@ struct SqlToken<'s> {
     text: &'s str,
     /// The byte offset in the file where `text` starts.
     start: usize,
-    /// The name that the token can be, without its quotes: that of a word, a quoted name or a
-    /// string. `None` for any other token, such as a number or a bracket.
+    /// The name that the token can be, without its quotes: a word, a quoted name or a string, as
+    /// SQLite takes a string as a name. `None` for any other token, such as a number or a bracket.
     name: Option<String>,
     /// Whether it is the first token of the file or of its line, or comes right after a `;`.
     can_start_statement: bool,
@@ -191,85 +154,203 @@ impl SqlToken<'_> {
 /// The tokens of `source`, an SQL file, in order, without white space and comments.
 ///
 /// # Errors
-/// Returns an error if a string, a quoted name or a comment never ends.
+/// Returns an error if a quote or a comment never closes.
 fn tokens(source: &str) -> anyhow::Result<Vec<SqlToken<'_>>> {
-    let dialect = FileDialect::new();
-    let found = Tokenizer::new(&dialect, source)
-        .tokenize_with_location()
-        .map_err(|error| {
-            anyhow!(
-                "file has a syntax error at line {}, column {}: {}. \
-                 MySQL's `\\'` in a string and its `#` comments are not supported",
-                error.location.line,
-                error.location.column,
-                error.message.trim_end_matches('.')
-            )
-        })?;
-    let mut offsets = Offsets {
-        rest: source.chars(),
-        location: Location::new(1, 1),
-        offset: 0,
-    };
     let mut tokens = Vec::new();
-    // The line where the last token ends. `None` at the start of the file and after a `;`.
-    let mut last_line = None;
-    for token in found {
-        let span = token.span;
-        let start = offsets.advance_to(span.start);
-        let end = offsets.advance_to(span.end);
-        #[expect(
-            clippy::wildcard_enum_match_arm,
-            reason = "a name in SQL is a word or a text in quotes"
-        )]
-        let name = match token.token {
-            // Some editors start a file with a byte order mark.
-            Token::Whitespace(_) | Token::Char('\u{feff}') => continue,
-            // SQLite takes a string as a name. ClickHouse allows names such as `$session_id`, which
-            // the tokenizer reads as the placeholder of a value.
-            Token::Word(Word { value, .. })
-            | Token::SingleQuotedString(value)
-            | Token::Placeholder(value) => Some(value),
-            _ => None,
+    let mut can_start_statement = true;
+    let mut start = 0;
+    while start < source.len() {
+        let (before, rest) = source.split_at(start);
+        let Some((length, lexeme)) = lexeme(before, rest, can_start_statement) else {
+            let position = LineIndex::new(source).position(start);
+            bail!(
+                "file has a syntax error at line {}, column {}: a quote or a comment starts here and never closes",
+                position.line,
+                position.character
+            );
         };
-        #[expect(clippy::string_slice, reason = "both offsets are between characters")]
-        let text = &source[start..end];
+        let (text, rest) = rest.split_at(length);
+        let name = match lexeme {
+            Lexeme::Blank => {
+                can_start_statement |= text.contains('\n');
+                start += length;
+                continue;
+            }
+            Lexeme::Name(name) => Some(name),
+            Lexeme::Other => None,
+        };
         tokens.push(SqlToken {
             text,
             start,
             name,
-            can_start_statement: last_line.is_none_or(|line| line < span.start.line),
+            can_start_statement,
         });
-        last_line = (text != ";").then_some(span.end.line);
+        can_start_statement = text == ";";
+        start += length + skipped_len(&tokens, rest);
     }
     Ok(tokens)
 }
 
-/// Turns the lines and columns that the tokenizer gives into byte offsets. It reads the file once
-/// for all of them, as a data dump can have a line of several megabytes.
-struct Offsets<'s> {
-    /// The text from `offset` on.
-    rest: Chars<'s>,
-    location: Location,
-    offset: usize,
+/// What a part of an SQL file is.
+enum Lexeme {
+    /// White space or a comment.
+    Blank,
+    /// A word, a quoted name or a string, without its quotes.
+    Name(String),
+    /// Any other token.
+    Other,
 }
 
-impl Offsets<'_> {
-    /// The byte offset of `location`. Calls must go forward in the file: for a location before
-    /// that of the last call, this gives the offset of the last call again.
-    fn advance_to(&mut self, location: Location) -> usize {
-        while self.location < location
-            && let Some(character) = self.rest.next()
+/// The length of the white space, comment or token that `rest` starts with, and what it is. `before`
+/// is the text before `rest`, and `can_start_statement` is whether a statement can start at `rest`.
+///
+/// Returns `None` if it is a quote or a comment that never closes.
+///
+/// # Panics
+/// Panics if `rest` is empty.
+fn lexeme(before: &str, rest: &str, can_start_statement: bool) -> Option<(usize, Lexeme)> {
+    let first = rest.chars().next().expect("there is text left");
+    // Some editors start a file with a byte order mark.
+    let is_blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    Some(match first {
+        _ if is_blank(first) => {
+            let length = rest.len() - rest.trim_start_matches(is_blank).len();
+            (length, Lexeme::Blank)
+        }
+        // Snowflake also has `//`. In MySQL, a `#` starts a comment anywhere. In other databases, it
+        // can be an operator or the start of a name, but not at the start of a statement.
+        _ if rest.starts_with("--")
+            || rest.starts_with("//")
+            || (first == '#' && can_start_statement) =>
         {
-            self.offset += character.len_utf8();
-            if character == '\n' {
-                self.location.line += 1;
-                self.location.column = 1;
+            (rest.find('\n').unwrap_or(rest.len()), Lexeme::Blank)
+        }
+        _ if rest.starts_with("/*") => (comment_len(rest)?, Lexeme::Blank),
+        '\'' | '"' | '`' => {
+            let (length, name) = quoted(before, rest, first)?;
+            (length, Lexeme::Name(name))
+        }
+        // SQL Server's `[First Name]`. After a word, as in `int[3]`, it is an array. So are both in
+        // `[[1, 2]]`, where the `]]` would count as a `]` in the name.
+        '[' if !before.ends_with(|c| is_word(c) || c == '[')
+            && !rest.starts_with("[[")
+            && let Some((length, name)) = quoted(before, rest, ']') =>
+        {
+            (length, Lexeme::Name(name))
+        }
+        '$' if let Some(quote) = dollar_quote(rest) => {
+            let (_, body) = rest.split_at(quote.len());
+            let (_, after) = body.split_once(quote)?;
+            (rest.len() - after.len(), Lexeme::Other)
+        }
+        _ if is_word(first) && first != '#' => {
+            let length = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+            let (word, _) = rest.split_at(length);
+            if first.is_ascii_digit() {
+                (length, Lexeme::Other)
             } else {
-                self.location.column += 1;
+                (length, Lexeme::Name(word.to_string()))
             }
         }
-        self.offset
+        _ => (first.len_utf8(), Lexeme::Other),
+    })
+}
+
+/// Whether `c` can be in a word. Oracle allows names such as `order#` and `v$session`.
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$' | '#')
+}
+
+/// The length of the comment that `rest` starts with. `None` if it never closes.
+fn comment_len(rest: &str) -> Option<usize> {
+    let mut length = 2;
+    let mut depth = 1_usize;
+    let mut first_end = None;
+    while depth > 0 {
+        let (_, inside) = rest.split_at(length);
+        // In Postgres and SQL Server, a comment can hold another. In other databases, the first `*/`
+        // ends it, so an inner comment that never closes is not one.
+        let Some(close) = inside.find("*/") else {
+            return first_end;
+        };
+        let (text, _) = inside.split_at(close);
+        if let Some(open) = text.find("/*") {
+            depth += 1;
+            length += open + 2;
+        } else {
+            depth -= 1;
+            length += close + 2;
+            first_end = first_end.or(Some(length));
+        }
     }
+    Some(length)
+}
+
+/// The length of the quoted text that `rest` starts with, and the text without its quotes. `close`
+/// ends it, and two of them stand for one in the text. `before` is the text before `rest`.
+///
+/// Returns `None` if it never closes.
+fn quoted(before: &str, rest: &str, close: char) -> Option<(usize, String)> {
+    // Postgres reads each `\` in `E'...'` as an escape.
+    let has_escapes = before.ends_with(['E', 'e']);
+    let mut text = String::new();
+    let mut chars = rest.char_indices().skip(1).peekable();
+    while let Some((index, c)) = chars.next() {
+        // MySQL reads a `\'` as a quote in the text. Elsewhere, it ends the text, but then no letter
+        // can follow it, as in `'it\'s'`.
+        let is_escape = c == '\\'
+            && (has_escapes
+                || rest
+                    .split_at(index + 1)
+                    .1
+                    .strip_prefix(close)
+                    .is_some_and(|after| after.starts_with(char::is_alphanumeric)));
+        if is_escape {
+            text.extend(chars.next().map(|(_, escaped)| escaped));
+        } else if c != close || chars.next_if(|(_, next)| *next == close).is_some() {
+            text.push(c);
+        } else {
+            return Some((index + close.len_utf8(), text));
+        }
+    }
+    None
+}
+
+/// The quote that `rest` starts with, if it is a `$$` or a `$tag$`, as in Postgres.
+fn dollar_quote(rest: &str) -> Option<&str> {
+    let (tag, _) = rest.strip_prefix('$')?.split_once('$')?;
+    let is_tag = tag.chars().all(|c| c.is_alphanumeric() || c == '_');
+    is_tag.then(|| rest.split_at(tag.len() + 2).0)
+}
+
+/// The length of the lines at the start of `rest` that hold no statement of the file, because of
+/// the last of `tokens`, which come before them. They are:
+/// - the rows after `COPY ... FROM stdin;`, up to the line `\.`, as `pg_dump` writes them;
+/// - the procedures after a `DELIMITER $$`, up to the next `DELIMITER`. It tells the client of MySQL
+///   that a `$$` ends them and a `;` doesn't.
+///
+/// # Panics
+/// Panics if `tokens` is empty.
+fn skipped_len(tokens: &[SqlToken], rest: &str) -> usize {
+    let (last, before) = tokens.split_last().expect("a token comes before the rest");
+    let lines = rest.split_inclusive('\n');
+    if last.is("DELIMITER") && rest.lines().next().is_some_and(|line| line.trim() == "$$") {
+        return lines
+            .take_while(|line| !line.to_ascii_uppercase().starts_with("DELIMITER"))
+            .map(str::len)
+            .sum();
+    }
+    if last.is(";")
+        && let Some([first, others @ ..]) = before.rsplit(|token| token.is(";")).next()
+        && first.is("COPY")
+        && others.iter().any(|token| token.is("STDIN"))
+    {
+        return lines
+            .take_while(|line| line.trim_end() != r"\.")
+            .map(str::len)
+            .sum();
+    }
+    0
 }
 
 /// The byte range in the file from the first of `tokens` to the last.
@@ -284,16 +365,17 @@ fn range(tokens: &[SqlToken]) -> Range<usize> {
 
 /// The number of tokens in the `CREATE` statement that `tokens` starts with. It ends before:
 /// - a `;`;
-/// - a `GO` on its own line, which ends a batch in SQL Server;
-/// - another `CREATE` at the start of a line, for a statement without a `;`;
-/// - the `END` of a block around the statement.
+/// - a `GO` or a `/` on its own line, which SQL Server and Oracle read as an end;
+/// - a line that starts another statement, or the `END` of a block around this one.
 ///
-/// The body of a procedure or a trigger, from `BEGIN` to `END`, is part of its statement.
-fn create_len(tokens: &[SqlToken]) -> usize {
-    // Elsewhere, `begin` is a name.
+/// The body of a procedure or a trigger, from `BEGIN` to `END`, is part of its statement. Returns
+/// `None` if the body never ends.
+fn create_len(tokens: &[SqlToken]) -> Option<usize> {
+    // Elsewhere, `begin` is a name. Without the `;` and the `GO`, each short statement would read the
+    // rest of the file.
     let has_body = tokens
         .iter()
-        .take_while(|token| !token.is_any(&["(", "AS"]))
+        .take_while(|token| !token.is_any(&["(", ";", "AS", "GO"]))
         .any(|token| token.is_any(&["FUNCTION", "PROCEDURE", "PROC", "TRIGGER"]));
     let mut brackets = 0_usize;
     let mut blocks = 0_usize;
@@ -303,66 +385,60 @@ fn create_len(tokens: &[SqlToken]) -> usize {
             .filter(|next| !next.can_start_statement);
         let next_is = |texts| next_in_line.is_some_and(|next| next.is_any(texts));
         // `GO 5` runs the batch 5 times.
-        let is_batch_end = token.is("GO")
+        let is_batch_end = token.can_start_statement
+            && token.is_any(&["/", "GO"])
+            && next_in_line.is_none_or(|next| {
+                token.is("GO") && next.text.starts_with(|c: char| c.is_ascii_digit())
+            });
+        let starts_another = brackets == 0
             && token.can_start_statement
-            && next_in_line.is_none_or(|next| next.text.starts_with(|c: char| c.is_ascii_digit()));
-        if is_batch_end || (token.is(";") && blocks == 0) {
-            return index;
+            && token.is_any(&[
+                "ALTER", "CREATE", "DELETE", "DROP", "END", "EXEC", "GRANT", "INSERT", "UPDATE",
+            ]);
+        if is_batch_end || (blocks == 0 && (token.is(";") || starts_another)) {
+            return Some(index);
         }
-        if token.is("(") {
-            brackets += 1;
-        } else if token.is(")") {
-            brackets = brackets.saturating_sub(1);
-        }
-        if brackets > 0 {
-            continue;
-        }
-        let starts_another = token.is("CREATE") && token.can_start_statement;
-        if blocks == 0 && (starts_another || token.is("END")) {
-            return index;
-        }
-        if token.is("END") {
+        match token.text.to_ascii_uppercase().as_str() {
+            "(" => brackets += 1,
+            ")" => brackets = brackets.saturating_sub(1),
+            _ if brackets > 0 => {}
             // `END IF` closes an `IF`, which doesn't count as a block.
-            if !next_is(&["IF", "LOOP", "REPEAT", "WHILE"]) {
-                blocks -= 1;
-            }
-        } else if (token.is("CASE") && !tokens[index - 1].is("END"))
-            || (has_body && token.is("BEGIN") && !next_is(&["TRAN", "TRANSACTION"]))
-        {
-            blocks += 1;
+            "END" if next_is(&["FOR", "IF", "LOOP", "REPEAT", "WHILE"]) => {}
+            "END" => blocks = blocks.saturating_sub(1),
+            "CASE" if !tokens[index - 1].is("END") => blocks += 1,
+            "BEGIN" if has_body && !next_is(&["TRAN", "TRANSACTION"]) => blocks += 1,
+            _ => {}
         }
     }
-    tokens.len()
+    (blocks == 0).then_some(tokens.len())
+}
+
+/// The tokens after `words`, if `tokens` start with them.
+fn after_words<'a, 's>(tokens: &'a [SqlToken<'s>], words: &[&str]) -> Option<&'a [SqlToken<'s>]> {
+    let (start, after) = tokens.split_at_checked(words.len())?;
+    let is_start = start.iter().zip(words).all(|(token, word)| token.is(word));
+    is_start.then_some(after)
 }
 
 /// The tokens of `statement` from the name of the table on, if `statement` is a `CREATE TABLE`.
 /// `None` for another statement, and for one that creates a temporary table.
 fn table_definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<&'a [SqlToken<'s>]> {
-    // Another word before `TABLE` can make it a statement such as `CREATE TYPE ... AS TABLE`.
-    let mut rest = statement.get(1..)?;
-    while let [first, after @ ..] = rest
-        && first.is_any(&[
-            "OR",
-            "REPLACE",
-            "EXTERNAL",
-            "FOREIGN",
-            "TRANSIENT",
-            "UNLOGGED",
-            "VIRTUAL",
-        ])
+    let (_create, rest) = statement.split_first()?;
+    let mut rest = after_words(rest, &["OR", "REPLACE"]).unwrap_or(rest);
+    // Many databases have kinds of tables of their own, such as `CREATE UNLOGGED TABLE`.
+    if let [kind, after @ ..] = rest
+        && !kind.is_any(&["TABLE", "TEMP", "TEMPORARY"])
     {
         rest = after;
     }
-    match rest {
-        // In `CREATE TABLE if (...)`, `if` is the name.
-        [table, if_, not, _exists, after @ ..]
-            if table.is("TABLE") && if_.is("IF") && not.is("NOT") =>
-        {
-            Some(after)
-        }
-        [table, after @ ..] if table.is("TABLE") => Some(after),
-        _ => None,
-    }
+    let rest = after_words(rest, &["TABLE"])?;
+    // In `CREATE TABLE if (...)`, `if` is the name.
+    let definition = after_words(rest, &["IF", "NOT", "EXISTS"]).unwrap_or(rest);
+    // In SQL Server, a `#` starts the name of a temporary table.
+    let is_temporary = definition
+        .first()
+        .is_some_and(|name| name.text.starts_with('#') || name.text.starts_with("[#"));
+    (!is_temporary).then_some(definition)
 }
 
 /// The name of a table, and the elements in the list after it: its columns, constraints and
@@ -371,21 +447,19 @@ fn table_definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<&'a [SqlTok
 ///
 /// Returns `None` if the name can't be read, or if the list never closes.
 fn name_and_elements<'a, 's>(
-    source: &'s str,
     definition: &'a [SqlToken<'s>],
 ) -> Option<(&'a str, Vec<&'a [SqlToken<'s>]>)> {
-    let (mut name, mut rest) = read_name(source, definition)?;
-    while let [dot, after @ ..] = rest
-        && dot.is(".")
-    {
-        (name, rest) = read_name(source, after)?;
+    let (mut name, mut rest) = read_name(definition)?;
+    while let Some(after) = after_words(rest, &["."]) {
+        (name, rest) = read_name(after)?;
+    }
+    // BigQuery writes the project and the schema in the same quotes as the name.
+    if let Some((_schema, table)) = name.rsplit_once('.') {
+        name = table;
     }
     // ClickHouse's `CREATE TABLE t ON CLUSTER main (...)`.
-    if let [on, cluster, after @ ..] = rest
-        && on.is("ON")
-        && cluster.is("CLUSTER")
-    {
-        (_, rest) = read_name(source, after)?;
+    if let Some(after) = after_words(rest, &["ON", "CLUSTER"]) {
+        (_, rest) = read_name(after)?;
     }
     let elements = match rest {
         [open, first, ..] if open.is("(") && !first.is_any(&["SELECT", "WITH"]) => elements(rest)?,
@@ -397,24 +471,13 @@ fn name_and_elements<'a, 's>(
 /// The name that `tokens` start with, without its quotes, and the tokens after it.
 ///
 /// Returns `None` if they don't start with a whole name, such as in the template `users_{env}`.
-fn read_name<'a, 's: 'a>(
-    source: &'s str,
-    tokens: &'a [SqlToken<'s>],
-) -> Option<(&'a str, &'a [SqlToken<'s>])> {
-    let (name, end, rest) = match tokens {
-        // SQL Server's `[First Name]`.
-        [open, inside @ ..] if open.is("[") => {
-            let length = inside.iter().position(|token| token.is("]"))?;
-            let (_, rest) = inside.split_at(length);
-            let (close, rest) = rest.split_first()?;
-            (source.get(open.end()..close.start)?, close.end(), rest)
-        }
-        [first, rest @ ..] => (first.name.as_deref()?, first.end(), rest),
-        [] => return None,
-    };
-    let is_cut = rest
-        .first()
-        .is_some_and(|next| next.start == end && !next.is_any(&["(", "."]));
+fn read_name<'a, 's>(tokens: &'a [SqlToken<'s>]) -> Option<(&'a str, &'a [SqlToken<'s>])> {
+    let (first, rest) = tokens.split_first()?;
+    let name = first.name.as_deref()?;
+    // A type can touch a name in quotes, as in `"id"int`.
+    let is_cut = rest.first().is_some_and(|next| {
+        next.start == first.end() && next.name.is_none() && !next.is_any(&["(", "."])
+    });
     (!is_cut).then_some((name, rest))
 }
 
@@ -426,24 +489,29 @@ fn elements<'a, 's>(tokens: &'a [SqlToken<'s>]) -> Option<Vec<&'a [SqlToken<'s>]
     let mut elements = Vec::new();
     let mut start = 1;
     let mut brackets = 0_usize;
-    // Those of a type, such as `STRUCT<a INT64, b STRING>`. Elsewhere, `<` compares.
+    // Those of a type with commas, such as `STRUCT<a INT64, b STRING>`. Elsewhere, `<` compares.
     let mut angles = 0_usize;
     for (index, token) in tokens.iter().enumerate() {
         match token.text {
             "(" | "[" | "{" => brackets += 1,
             ")" | "]" | "}" => brackets -= 1,
-            "<" if tokens[index - 1].is_any(&["ARRAY", "MAP", "STRUCT"]) => angles += 1,
-            ">" | ">>" => angles = angles.saturating_sub(token.text.len()),
+            "<" if brackets == 1
+                && (angles > 0
+                    || tokens[index - 1].is_any(&["MAP", "ROW", "STRUCT", "UNIONTYPE"])) =>
+            {
+                angles += 1;
+            }
+            ">" => angles = angles.saturating_sub(1),
             _ => {}
         }
-        let is_closed = brackets == 0;
-        if is_closed || (token.is(",") && brackets == 1 && angles == 0) {
-            elements.push(&tokens[start..index]);
+        if brackets == 0 || (token.is(",") && brackets == 1 && angles == 0) {
+            // Some databases allow a comma after the last column.
+            if start < index {
+                elements.push(&tokens[start..index]);
+            }
             start = index + 1;
         }
-        if is_closed {
-            // Some databases allow a comma after the last column.
-            elements.retain(|element| !element.is_empty());
+        if brackets == 0 {
             return Some(elements);
         }
     }
@@ -451,37 +519,52 @@ fn elements<'a, 's>(tokens: &'a [SqlToken<'s>]) -> Option<Vec<&'a [SqlToken<'s>]
 }
 
 /// Whether `element`, an element in the list of a table, is a constraint or an index and not a
-/// column.
+/// column. `names` has the first name of each element in the list.
 ///
 /// # Panics
 /// Panics if `element` is empty.
-fn is_constraint(source: &str, element: &[SqlToken]) -> bool {
+fn is_constraint(element: &[SqlToken], names: &[&str]) -> bool {
     let (first, rest) = element.split_first().expect("an element has a token");
-    let next_is = |texts| rest.first().is_some_and(|next| next.is_any(texts));
-    first.is_any(&["CONSTRAINT", "LIKE", "UNIQUE"])
-        || (first.is_any(&["PRIMARY", "FOREIGN"]) && next_is(&["KEY"]))
-        || (first.is("CHECK") && next_is(&["("]))
-        || (first.is("EXCLUDE") && next_is(&["(", "USING"]))
-        || (first.is("PERIOD") && next_is(&["FOR"]))
+    // No type starts with one of these, so the element can't be a column.
+    let has_no_type = rest
+        .first()
+        .is_some_and(|next| next.is_any(&["(", "FOR", "INDEX", "KEY", "NULLS", "USING"]));
+    first.is_any(&["CONSTRAINT", "LIKE", "NOT"])
+        || (first.is_any(&["CHECK", "EXCLUDE", "FOREIGN", "PERIOD", "PRIMARY"]) && has_no_type)
         // Some databases allow these as the name of a column.
-        || (first.is_any(&["FULLTEXT", "INDEX", "KEY", "PROJECTION", "SPATIAL"])
-            && is_index(source, rest))
+        || (first.is_any(&[
+            "FAMILY", "FULLTEXT", "INDEX", "INVERTED", "KEY", "PROJECTION", "SPATIAL", "UNIQUE",
+        ]) && (has_no_type || is_index(rest, names)))
 }
 
-/// Whether `tokens`, which come after a word such as `KEY`, define an index, such as
-/// `by_name (name)`, and not the type of a column, such as `varchar(255)`.
-fn is_index(source: &str, tokens: &[SqlToken]) -> bool {
-    let after_name = read_name(source, tokens).map_or(&[][..], |(_, rest)| rest);
-    let has_columns = [tokens, after_name].into_iter().any(|tokens| match tokens {
-        // The brackets of a type hold numbers, or the strings of an `enum`.
-        [open, first, ..] if open.is("(") => !first
-            .text
-            .starts_with(|c: char| c == '\'' || c.is_ascii_digit()),
-        [first, ..] => first.is_any(&["CLUSTERED", "INDEX", "KEY", "NONCLUSTERED", "USING"]),
-        [] => false,
-    });
-    // ClickHouse's `INDEX by_name name TYPE minmax`.
-    has_columns || tokens.iter().any(|token| token.is("TYPE"))
+/// Whether `tokens`, which come after a word such as `KEY`, are the name of an index and its
+/// definition, such as `by_name (name)`, and not the type of a column, such as `varchar(255)`.
+/// `names` has the names of the columns.
+fn is_index(tokens: &[SqlToken], names: &[&str]) -> bool {
+    let is_column = |token: &SqlToken| {
+        // A string, as in `enum('a')`, is not a column.
+        !token.text.starts_with('\'')
+            && token
+                .name
+                .as_deref()
+                .is_some_and(|name| names.iter().any(|other| name.eq_ignore_ascii_case(other)))
+    };
+    match tokens {
+        [_, open, first, ..] if open.is("(") && first.is("SELECT") => true,
+        [_, open, inside @ ..]
+            if open.is("(")
+                && inside
+                    .iter()
+                    .take_while(|token| !token.is(")"))
+                    .any(is_column) =>
+        {
+            true
+        }
+        [_, kind, open, ..] if kind.is_any(&["HASH", "UNIQUE"]) && open.is("(") => true,
+        [_, kind, ..] if kind.is_any(&["CLUSTERED", "NONCLUSTERED", "USING"]) => true,
+        // ClickHouse's `INDEX by_name name TYPE minmax`.
+        _ => tokens.iter().any(|token| token.is("TYPE")),
+    }
 }
 
 #[cfg(test)]
@@ -622,11 +705,12 @@ create table logs (message text)
     #[test]
     fn name_in_quotes_or_with_a_schema_parse_symbols_returns_only_the_name() -> anyhow::Result<()> {
         // Each database has its own quotes: "" in the standard, `` in MySQL, [] in SQL Server.
-        // SQLite also takes ''. ClickHouse allows a `$` at the start of a name.
+        // SQLite also takes ''. ClickHouse allows a `$` at the start of a name, and Oracle a `#` in
+        // it.
         let source = r#"
-CREATE TABLE public."Order Items" ("Unit ""Price""" int, "a/b" int);
+CREATE TABLE public."Order Items" ("Unit ""Price""" int, "a/b" int, order# int);
 CREATE TABLE `shop`.`posts` (`key` int);
-CREATE TABLE [db].[dbo].[Users] ([First Name] int);
+CREATE TABLE [db].[dbo]._Users ([First Name] int, [Order #] int, [User's [x]]] int);
 CREATE TABLE 'units' ('uuid' text, $group_0 String);
 "#;
 
@@ -636,15 +720,28 @@ CREATE TABLE 'units' ('uuid' text, $group_0 String);
                 "/Order Items",
                 "/Order Items/Unit %22Price%22",
                 "/Order Items/a~1b",
+                "/Order Items/order%23",
                 "/posts",
                 "/posts/key",
-                "/Users",
-                "/Users/First Name",
+                "/_Users",
+                "/_Users/First Name",
+                "/_Users/Order %23",
+                "/_Users/User%27s [x]",
                 "/units",
                 "/units/uuid",
                 "/units/$group_0",
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn several_names_in_one_pair_of_backticks_parse_symbols_returns_only_the_last()
+    -> anyhow::Result<()> {
+        // BigQuery's way to write a project and a schema.
+        let source = "CREATE TABLE `my-project.app.users` (id int);";
+
+        assert_eq!(paths(source)?, ["/users", "/users/id"]);
         Ok(())
     }
 
@@ -680,6 +777,10 @@ CREATE TABLE audit.users (id int);";
             "FOREIGN KEY (a) REFERENCES b (c)",
             "UNIQUE (a)",
             "UNIQUE KEY by_a (a)",
+            "UNIQUE by_a (a)",
+            "UNIQUE CLUSTERED (a)",
+            "UNIQUE NULLS NOT DISTINCT (a)",
+            "NOT NULL a",
             "CHECK (a > 0)",
             "EXCLUDE (a WITH =)",
             "EXCLUDE USING gist (a WITH &&)",
@@ -687,16 +788,22 @@ CREATE TABLE audit.users (id int);";
             "PERIOD FOR SYSTEM_TIME (a, b)",
             "KEY (a)",
             "KEY by_a (a)",
+            "KEY by_a (A)",
             "KEY `by_a` (`a`(10))",
             "KEY by_lower ((lower(a)))",
             "KEY by_a USING BTREE (a)",
-            "INDEX USING HASH (a)",
+            "INDEX USING BTREE (a)",
             "INDEX [by_a] NONCLUSTERED ([a])",
             "INDEX by_a CLUSTERED COLUMNSTORE",
+            "INDEX by_a UNIQUE (a)",
+            "INDEX by_a HASH (a)",
+            "INVERTED INDEX by_a (a)",
+            "FAMILY by_a (a, z)",
             "INDEX by_a a TYPE minmax GRANULARITY 1",
             "FULLTEXT KEY by_a (a)",
             "SPATIAL INDEX by_a (a)",
             "PROJECTION by_a (SELECT a ORDER BY a)",
+            "PROJECTION by_z (SELECT count(), z GROUP BY z)",
         ] {
             let source = format!("CREATE TABLE t (a int, {constraint}, z int);");
 
@@ -710,14 +817,21 @@ CREATE TABLE audit.users (id int);";
         for (column, path) in [
             // SQLite allows a column without a type.
             ("key", "/t/key"),
+            ("key PRIMARY KEY", "/t/key"),
             ("key text", "/t/key"),
             ("key varchar(255) NOT NULL", "/t/key"),
-            ("key enum('a', 'b')", "/t/key"),
+            ("key enum('key', 'b')", "/t/key"),
+            ("key varchar(max)", "/t/key"),
+            ("key Map(String, String)", "/t/key"),
+            ("key LowCardinality(String)", "/t/key"),
             ("index int CHECK (index > 0)", "/t/index"),
             ("fulltext tsvector", "/t/fulltext"),
             ("projection numeric(10, 2)", "/t/projection"),
             ("period int", "/t/period"),
             ("exclude boolean", "/t/exclude"),
+            ("unique boolean", "/t/unique"),
+            ("family text", "/t/family"),
+            ("inverted boolean", "/t/inverted"),
             ("primary boolean", "/t/primary"),
             ("check boolean", "/t/check"),
             (r#""unique" int"#, "/t/unique"),
@@ -735,11 +849,29 @@ CREATE TABLE audit.users (id int);";
         for column in [
             "a numeric(10, 2)",
             "a int[] DEFAULT ARRAY[1, 2]",
+            "a text[] DEFAULT ARRAY['x]', 'y, b int']",
+            "a Array(Array(Int8)) DEFAULT [[1, 2], [3, 4]]",
             "a text DEFAULT 'x, b int'",
+            r"a text DEFAULT 'C:\'",
+            r"a text DEFAULT E'\', b int, \xE9'",
             "a int /* x, b int */ NOT NULL",
+            // In Postgres, a comment can hold another. Elsewhere, the first `*/` ends it.
+            "a int /* x /* y */, b int /* c */, d int */ NOT NULL",
+            "a int /* db/*.sql, b int */ NOT NULL",
+            "a int -- x, b int
+            NOT NULL",
+            // Snowflake's.
+            "a int // x, b int
+            NOT NULL",
             "a int DEFAULT {'x': 1, 'y': 2}",
             "a int CHECK (a < 5)",
+            "a UInt8 DEFAULT 1 < 5",
+            "a int CHECK (map < 5)",
             "a STRUCT<x INT64, b STRING>",
+            "a STRUCT<x ARRAY<INT64>, b STRING>",
+            "a MAP<STRING, INT64>",
+            "a ROW<x INT, b STRING>",
+            "a UNIONTYPE<INT, STRING>",
             "a ARRAY<STRUCT<x INT64, b MAP<STRING, INT64>>> NOT NULL",
         ] {
             let source = format!("CREATE TABLE t ({column}, z int)");
@@ -757,6 +889,42 @@ CREATE TABLE audit.users (id int);";
     }
 
     #[test]
+    fn type_right_after_a_quoted_name_parse_symbols_returns_only_the_name() -> anyhow::Result<()> {
+        let source = r#"CREATE TABLE t ("a"int, [b][int]);"#;
+
+        assert_eq!(paths(source)?, ["/t", "/t/a", "/t/b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn mysql_file_parse_symbols_reads_its_quotes_and_comments() -> anyhow::Result<()> {
+        let source = r#"/* A dump.
+*/ # It's from the server.
+#
+# The table's columns
+#
+CREATE TABLE t (
+  a int COMMENT 'user\'s id',
+  #b int,
+  c int COMMENT 'a \'quoted\'s name'
+);
+INSERT INTO t VALUES (1, "it\"s"); # It's a comment.
+CREATE TABLE after (z int);"#;
+
+        assert_eq!(
+            symbols(&sql(source)?, source),
+            [
+                symbol("/t", text_of(source, "CREATE TABLE t", "\n)")?, None),
+                symbol("/t/a", r"a int COMMENT 'user\'s id'", None),
+                symbol("/t/c", r"c int COMMENT 'a \'quoted\'s name'", None),
+                symbol("/after", "CREATE TABLE after (z int)", None),
+                symbol("/after/z", "z int", None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn comma_after_the_last_column_parse_symbols_returns_the_columns() -> anyhow::Result<()> {
         assert_eq!(
             paths("CREATE TABLE t (a int, b int,);")?,
@@ -769,6 +937,14 @@ CREATE TABLE audit.users (id int);";
     fn table_without_a_column_list_parse_symbols_returns_only_the_table() -> anyhow::Result<()> {
         for source in [
             "CREATE TABLE t AS SELECT a, b FROM c",
+            "CREATE TABLE t AS SELECT a.b, a.end, a.c FROM a",
+            "CREATE TABLE t AS SELECT
+  CASE WHEN a THEN b
+  END
+FROM c",
+            "CREATE TABLE t AS SELECT a
+  / 2
+FROM c",
             "CREATE TABLE t AS (SELECT a, b FROM c)",
             "CREATE TABLE t (SELECT a, b FROM c)",
             "CREATE TABLE t (WITH c AS (SELECT 1) SELECT a, b FROM c)",
@@ -792,7 +968,9 @@ CREATE TABLE audit.users (id int);";
     -> anyhow::Result<()> {
         for source in [
             "CREATE OR REPLACE TABLE t (a int)",
+            "CREATE OR REPLACE TRANSIENT TABLE t (a int)",
             "CREATE UNLOGGED TABLE t (a int)",
+            "CREATE CACHED TABLE t (a int)",
             "CREATE FOREIGN TABLE t (a int) SERVER s",
             "CREATE EXTERNAL TABLE t (a int) LOCATION 's3://bucket'",
             "CREATE TRANSIENT TABLE t (a int)",
@@ -815,9 +993,20 @@ CREATE TABLE audit.users (id int);";
     }
 
     #[test]
+    fn quoted_table_name_with_a_hash_parse_symbols_returns_it() -> anyhow::Result<()> {
+        // Joomla replaces the `#__` with the prefix of a site. Only SQL Server has temporary tables
+        // that start with `#`, and it doesn't use these quotes.
+        let source = "CREATE TABLE `#__users` (`id` int);";
+
+        assert_eq!(paths(source)?, ["/%23__users", "/%23__users/id"]);
+        Ok(())
+    }
+
+    #[test]
     fn temporary_table_parse_symbols_returns_nothing() -> anyhow::Result<()> {
         for source in [
             "CREATE TEMP TABLE t (a int);",
+            "CREATE OR REPLACE TEMP TABLE t (a int);",
             "CREATE TEMPORARY TABLE IF NOT EXISTS t (a int);",
             "CREATE GLOBAL TEMPORARY TABLE t (a int);",
             "CREATE TABLE #t (a int);",
@@ -829,16 +1018,22 @@ CREATE TABLE audit.users (id int);";
     }
 
     #[test]
-    fn statement_other_than_create_table_parse_symbols_returns_nothing() -> anyhow::Result<()> {
-        for source in [
+    fn statement_other_than_create_table_parse_symbols_returns_only_the_table_after_it()
+    -> anyhow::Result<()> {
+        for statement in [
             "ALTER TABLE t ADD COLUMN a int;",
             "DROP TABLE t;",
             "SHOW CREATE TABLE t;",
             "CREATE TYPE t AS TABLE (a int);",
             "CREATE PUBLICATION p FOR TABLE t;",
             "GRANT CREATE ON SCHEMA t TO a;",
+            // Only in a procedure or a trigger, `begin` starts a body.
+            "CREATE VIEW t AS SELECT function, begin FROM a;",
+            "CREATE INDEX t ON a (trigger) WHERE begin > 1;",
         ] {
-            assert_eq!(paths(source)?, [""; 0], "{source}");
+            let source = format!("{statement}\nCREATE TABLE after (z int);");
+
+            assert_eq!(paths(&source)?, ["/after", "/after/z"], "{statement}");
         }
         Ok(())
     }
@@ -850,9 +1045,9 @@ CREATE TABLE audit.users (id int);";
             "DO $$ BEGIN
   CREATE TABLE t (a int);
 END $$;",
-            "CREATE FUNCTION f() RETURNS void AS $body$
+            "CREATE FUNCTION f() RETURNS void AS $the_body$
   CREATE TABLE t (a int);
-$body$ LANGUAGE sql;",
+$the_body$ LANGUAGE sql;",
             "CREATE FUNCTION f() RETURNS void AS '
   CREATE TABLE t (a int);
 ' LANGUAGE sql;",
@@ -875,7 +1070,7 @@ BEGIN
   COMMIT;
 END
 CREATE INDEX b_a ON b (a);",
-            "CREATE FUNCTION f() RETURNS int
+            "CREATE FUNCTION f(begin int) RETURNS int
 BEGIN
   IF a THEN
     SELECT CASE WHEN b THEN 1 END;
@@ -884,8 +1079,23 @@ BEGIN
   WHILE a DO SELECT 1; END WHILE;
   REPEAT SELECT 1; UNTIL a END REPEAT;
   c: LOOP LEAVE c; END LOOP;
+  FOR d AS SELECT 1 DO SELECT d; END FOR;
   CREATE TABLE t (a int);
 END;",
+            // The client of MySQL reads `DELIMITER`, so that a `;` doesn't end the procedure.
+            "DELIMITER $$
+CREATE PROCEDURE f() BEGIN
+  CREATE TABLE t (a int);
+END$$
+CREATE PROCEDURE g() BEGIN
+  CREATE TABLE t (a int);
+END$$
+DELIMITER ;",
+            "DELIMITER //
+CREATE PROCEDURE f() BEGIN
+  CREATE TABLE t (a int);
+END//
+DELIMITER ;",
             "CREATE PROC f AS
 BEGIN
   BEGIN TRAN;
@@ -924,7 +1134,24 @@ ALTER TABLE t ADD b int",
 go 5
 ALTER TABLE t ADD b int",
             "
+/
+ALTER TABLE t ADD b int",
+            "
+ALTER TABLE t ADD b int",
+            "
 CREATE INDEX t_a ON t (a)",
+            "
+DELETE FROM t",
+            "
+DROP TABLE b",
+            "
+EXEC f",
+            "
+GRANT SELECT ON t TO b",
+            "
+INSERT INTO t VALUES (1)",
+            "
+UPDATE t SET a = 1",
             "
 END
 ALTER TABLE t ADD b int",
@@ -964,19 +1191,41 @@ ALTER TABLE t ADD b int",
 
     #[test]
     fn unreadable_column_parse_symbols_stops_its_table_and_the_names_in_it() -> anyhow::Result<()> {
-        let source = "CREATE TABLE t (
-  a int,
-  {% if extra %} b int
-);
-CREATE TABLE other (b int, c int);";
+        for part in [
+            "{% if extra %} b int",
+            // MySQL reads a comment here. Elsewhere, `#` can be an operator.
+            "#b int",
+        ] {
+            let source =
+                format!("CREATE TABLE t (a int, {part});\nCREATE TABLE other (b int, c int);");
+            let symbols = sql(&source)?;
+
+            for (path, name) in [("/t", "t"), ("/t/b", "b")] {
+                assert_eq!(
+                    unresolved(&symbols, &source, path)?,
+                    syntax_error(1, 24, name),
+                    "{part}"
+                );
+            }
+            assert_eq!(
+                paths(&source)?,
+                ["/t/a", "/other", "/other/b", "/other/c"],
+                "{part}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn body_that_never_ends_parse_symbols_stops_each_name_after_its_start() -> anyhow::Result<()> {
+        let source = "CREATE TABLE before (a int);
+CREATE PROCEDURE f() BEGIN
+  SELECT 1;
+CREATE TABLE t (b int);";
         let symbols = sql(source)?;
 
-        assert_eq!(unresolved(&symbols, source, "/t")?, syntax_error(3, 3, "t"));
-        assert_eq!(
-            unresolved(&symbols, source, "/t/b")?,
-            syntax_error(3, 3, "b")
-        );
-        assert_eq!(paths(source)?, ["/t/a", "/other", "/other/b", "/other/c"]);
+        assert_eq!(unresolved(&symbols, source, "/t")?, syntax_error(2, 1, "t"));
+        assert_eq!(paths(source)?, ["/before", "/before/a"]);
         Ok(())
     }
 
@@ -1016,10 +1265,10 @@ CREATE TABLE "t (a int);"#,
                 2,
                 14,
             ),
-            // MySQL reads the `\'` as a quote in the string, and the `#` as the start of a
-            // comment. Other databases don't.
-            (r"SELECT 'it\'s';", 1, 14),
-            ("SELECT 1; # it's", 1, 15),
+            // After code, a `#` can be an operator, so it doesn't start a comment.
+            ("SELECT 1 # it's", 1, 14),
+            ("DO $$ BEGIN", 1, 4),
+            ("SELECT 1; /* x", 1, 11),
         ] {
             let error = sql(source).unwrap_err().to_string();
 

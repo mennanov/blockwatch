@@ -1604,16 +1604,18 @@ CREATE INDEX users_status ON users (status);
 
 - **Symbols:** tables and their columns. Nothing has a value. To compare a part, such as the `64` in `VARCHAR(64)`, use
   `same-as-pattern`.
-- **Names** have no schema and no quotes: `[dbo].[Users]` is `#/Users`. Two tables with one name in different schemas
-  fail as ambiguous. Letter case counts: `#/Users` doesn't find `users`.
+- **Names** have no schema and no quotes: `[dbo].[Users]` and `` `my-project.dbo.Users` `` are `#/Users`. Two tables
+  with one name in different schemas fail as ambiguous. Letter case counts: `#/Users` doesn't find `users`.
 - **Only `CREATE TABLE` counts.** `ALTER TABLE users ADD COLUMN age INT` adds nothing. So point at a file with the whole
   schema, such as `db/structure.sql`, and not at a migration.
 - **Not symbols:** constraints, indexes, views, types, functions and temporary tables (`CREATE TEMP TABLE`, `#tmp`). Nor
-  are tables created in a string, in a `DO $$ ... $$` block, or in the body of a procedure.
+  are tables created in a string, in a `DO $$ ... $$` block, or between the `BEGIN` and `END` of a procedure. Nor is a
+  `CREATE TABLE` in the middle of a line, such as after an `IF`.
 - **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table and each
   path with a name from that part. `CREATE TABLE {env}.users (...)` stops each path with a name from that statement.
-- **MySQL:** `\'` in a string and `#` comments aren't supported. When one of them leaves a quote open, every path into the
-  file stops with an error that shows the line. Write `''` and `--` instead.
+- **MySQL:** a `\'` is a quote in a string only before a letter or a digit, as in `'it\'s'`, and a `#` starts a comment
+  only at the start of a line. When another one leaves a quote open, every path into the file stops with an error. Write
+  `''` and `--` there instead.
 
 ## Dotenv
 
