@@ -75,54 +75,56 @@ impl Walk<'_> {
     fn add_definition(&mut self, tokens: &[SqlToken]) -> usize {
         let (length, is_closed) = statement_len(tokens);
         let statement = &tokens[..length];
-        let Some(definition) = definition(statement) else {
+        let Some(Definition {
+            kind,
+            is_temporary,
+            name,
+            rest,
+        }) = definition(statement)
+        else {
             return 1;
         };
-        let kind = definition.kind;
-        let (name, after_name) = match read_qualified_name(definition.tokens) {
-            Some((name, rest)) => (Some(name), rest),
-            None => (None, definition.tokens),
-        };
-        let end = if is_one_statement(kind, after_name) {
+        let end = if is_one_statement(kind, rest) {
             Some(length)
         } else {
             is_last_statement(tokens).then_some(tokens.len())
         };
-        if definition.is_temporary || kind == Kind::Trigger {
+        if !is_closed {
+            // The next statement could be in the open bracket.
+            self.skip(statement);
+            return end.unwrap_or(length);
+        }
+        if is_temporary || kind == Kind::Trigger {
             return end.unwrap_or(1);
         }
         let Some(name) = name else {
-            let skipped = match kind {
-                Kind::Table | Kind::Type => length,
-                // A query or a body defines no names.
-                Kind::View | Kind::Function | Kind::Procedure | Kind::Trigger => {
-                    length - after_name.len() + unreadable_name_len(after_name)
-                }
-            };
-            self.skip(&tokens[..skipped]);
+            self.skip(&tokens[..length - rest.len() + unreadable_len(kind, rest)]);
             return end.unwrap_or(length);
         };
-        let position = |tokens| self.lines.position(range(tokens).start);
         let Some(end) = end else {
-            let Position { line, character } = position(statement);
-            let reason = format!(
-                "blockwatch can't tell where the statement at line {line}, column {character} ends. End it with a line `GO` or `/`, put MySQL's `DELIMITER` around it, or move it to its own file"
-            );
-            self.builder.add_unreadable(NodeId::ROOT, name, reason);
+            self.add_without_end(name, statement);
             return 1;
         };
-        // The next statement could be in a bracket that never closes.
-        let Some(members) = is_closed.then(|| members(kind, after_name)).flatten() else {
-            self.skip(statement);
-            return end;
-        };
+        match members(kind, rest) {
+            Some(members) => self.add_symbols(name, &tokens[..end], members),
+            None => self.skip(statement),
+        }
+        end
+    }
+
+    /// Adds the symbol `name`, which `definition` defines, and its `members`. A member that can't be
+    /// read makes the symbol unreadable.
+    ///
+    /// # Panics
+    /// Panics if `definition` is empty.
+    fn add_symbols(&mut self, name: &str, definition: &[SqlToken], members: Vec<Member>) {
         let parent = match members.iter().find(|member| member.name.is_none()) {
             Some(member) => {
-                let reason = syntax_error_reason(position(member.tokens), name);
+                let reason = syntax_error_reason(self.position(member.tokens), name);
                 self.builder.add_unreadable(NodeId::ROOT, name, reason)
             }
             None => {
-                let symbol = Symbol::new(range(trim_end(&tokens[..end])), None);
+                let symbol = Symbol::new(range(trim_end(definition)), None);
                 self.builder.add_symbol(NodeId::ROOT, name, symbol)
             }
         };
@@ -135,7 +137,18 @@ impl Walk<'_> {
                 None => self.skip(member.tokens),
             }
         }
-        end
+    }
+
+    /// Makes `name` unreadable, because nothing shows where its `statement` ends.
+    ///
+    /// # Panics
+    /// Panics if `statement` is empty.
+    fn add_without_end(&mut self, name: &str, statement: &[SqlToken]) {
+        let Position { line, character } = self.position(statement);
+        let reason = format!(
+            "blockwatch can't tell where the statement at line {line}, column {character} ends. End it with a line `GO` or `/`, put MySQL's `DELIMITER` around it, or move it to its own file"
+        );
+        self.builder.add_unreadable(NodeId::ROOT, name, reason);
     }
 
     /// Makes each name in `tokens`, a part of the file that the walk can't read, unreadable.
@@ -143,12 +156,20 @@ impl Walk<'_> {
     /// # Panics
     /// Panics if `tokens` is empty.
     fn skip(&mut self, tokens: &[SqlToken]) {
-        let position = self.lines.position(range(tokens).start);
+        let position = self.position(tokens);
         for name in tokens.iter().filter_map(SqlToken::name) {
             self.skipped
                 .entry(without_schema(name).to_string())
                 .or_insert_with_key(|name| syntax_error_reason(position, name));
         }
+    }
+
+    /// Where `tokens` start in the file.
+    ///
+    /// # Panics
+    /// Panics if `tokens` is empty.
+    fn position(&self, tokens: &[SqlToken]) -> Position {
+        self.lines.position(range(tokens).start)
     }
 }
 
@@ -550,13 +571,15 @@ enum Kind {
     Trigger,
 }
 
-/// The start of a `CREATE` statement.
+/// What a `CREATE` statement defines.
 struct Definition<'a, 's> {
     kind: Kind,
     /// Whether it defines something temporary, such as a `CREATE TEMP TABLE`.
     is_temporary: bool,
-    /// The tokens from its name on.
-    tokens: &'a [SqlToken<'s>],
+    /// Its name without the schema. `None` if it can't be read, such as `{env}.users`.
+    name: Option<&'a str>,
+    /// The tokens after its name, or from its name on if that can't be read.
+    rest: &'a [SqlToken<'s>],
 }
 
 /// A column of a table, a field of a type or a label of an enum.
@@ -607,10 +630,15 @@ fn definition<'a, 's>(tokens: &'a [SqlToken<'s>]) -> Option<Definition<'a, 's>> 
         || tokens
             .first()
             .is_some_and(|name| name.is("#") || name.text.starts_with("[#"));
+    let (name, rest) = match read_qualified_name(tokens) {
+        Some((name, rest)) => (Some(name), rest),
+        None => (None, tokens),
+    };
     Some(Definition {
         kind,
         is_temporary,
-        tokens,
+        name,
+        rest,
     })
 }
 
@@ -729,9 +757,14 @@ fn is_last_statement(tokens: &[SqlToken]) -> bool {
         })
 }
 
-/// The number of tokens in the name that `definition` starts with, which can be a template, such as
-/// `{{ schema('app') }}.active`. Its list, its query or its body comes after it.
-fn unreadable_name_len(definition: &[SqlToken]) -> usize {
+/// The number of tokens of `definition` that can have names to skip. `definition` starts with a name
+/// that can't be read, such as the template `{{ schema('app') }}.active`.
+fn unreadable_len(kind: Kind, definition: &[SqlToken]) -> usize {
+    match kind {
+        Kind::Table | Kind::Type => return definition.len(),
+        // The query or the body after the name defines no names.
+        Kind::View | Kind::Function | Kind::Procedure | Kind::Trigger => {}
+    }
     let mut braces = 0_usize;
     let end = definition.iter().position(|token| {
         if token.is("{") {
@@ -1866,6 +1899,12 @@ GO",
                 &["/f"],
             ),
             (
+                "CREATE PROCEDURE f AS SELECT (1;
+CREATE TABLE t (a int);
+GO",
+                &[],
+            ),
+            (
                 "CREATE PROCEDURE #f AS
 BEGIN
   CREATE TABLE t (a int);
@@ -2030,6 +2069,14 @@ CREATE TABLE b (c int);",
             "CREATE VIEW t AS SELECT 1) (SELECT a FROM c
 CREATE TABLE b (c int);",
             "CREATE TABLE t ) (b int;",
+            "CREATE TEMP TABLE t (a int,
+CREATE TABLE b (c int);",
+            "CREATE TRIGGER t ON a (c
+CREATE TABLE b (c int);",
+            "CREATE PROCEDURE t AS SELECT (1
+CREATE TABLE b (c int);",
+            "CREATE VIEW {t}.a AS SELECT (1
+CREATE TABLE b (c int);",
         ] {
             let source = format!("{statement}\nCREATE TABLE after (z int);");
             let symbols = sql(&source)?;

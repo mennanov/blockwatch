@@ -1650,7 +1650,8 @@ $$ LANGUAGE sql;
     looks like a table `FUNCTION`, and Oracle's `CREATE TYPE BODY t` like a type `BODY`.
 - **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table or type
   and each path with a name from that part. `CREATE TABLE {env}.users (...)` stops each path with a name from that
-  statement, and `CREATE VIEW {env}.active AS ...` each path with a name from before the `AS`.
+  statement, and `CREATE VIEW {env}.active AS ...` each path with a name from before the `AS`. A `(` that never closes
+  stops each path with a name from its statement, and from the statements after it up to the next `;`.
 - **MySQL:** a `\'` is a quote in a string only before a letter or a digit, as in `'it\'s'`, and a `#` starts a comment
   only at the start of a line. When another one leaves a quote open, every path into the file stops with an error. Write
   `''` and `--` there instead. After a line such as `DELIMITER $$`, both are read as in MySQL, and only a `$$` ends a
