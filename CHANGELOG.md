@@ -12,6 +12,8 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ## [Unreleased] - ReleaseDate
 
+## [0.24.3] - 2027-01-02
+
 ### Added
 
 - SQL tables, types, views, functions and procedures are symbols, and so are columns and enum labels: `#/users/email`,
