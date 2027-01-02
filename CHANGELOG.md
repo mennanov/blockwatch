@@ -14,9 +14,10 @@ Releases up to and including v0.3.11 predate this file. Their notes live on the
 
 ### Added
 
-- SQL tables, types and views are symbols, and so are columns and enum labels: `#/users/email`, `#/mood/sad`. So
-  `same-as-symbols` can compare a Postgres enum with its copy in code, and `same-as` can compare a column, such as the
-  length of a `VARCHAR(64)`, with a value in another file, without tags. See [SQL](docs/symbols.md#sql).
+- SQL tables, types, views, functions and procedures are symbols, and so are columns and enum labels: `#/users/email`,
+  `#/mood/sad`. So `same-as-symbols` can compare a Postgres enum with its copy in code, and `same-as` can compare a
+  column, such as the length of a `VARCHAR(64)`, with a value in another file, without tags. See
+  [SQL](docs/symbols.md#sql).
 
 ### Fixed
 

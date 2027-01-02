@@ -1598,6 +1598,9 @@ CREATE TYPE mood AS ENUM ('sad', 'it''s ok');
 CREATE TYPE city AS (name text, zip text);
 CREATE DOMAIN year AS integer CHECK (VALUE >= 1901);
 CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on';
+CREATE FUNCTION touch(id bigint) RETURNS void AS $$
+  UPDATE users SET seen = now() WHERE users.id = touch.id;
+$$ LANGUAGE sql;
 ```
 
 | Path             | Points at                                     |
@@ -1611,21 +1614,25 @@ CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on';
 | `#/city/name`    | `name text`                                   |
 | `#/year`         | the whole statement                           |
 | `#/active_users` | the whole statement                           |
+| `#/touch`        | the whole statement, with the body            |
 
-- **Symbols:** tables and their columns, types and their fields, enums and their labels, domains, and views. A view has
-  no columns, also when it lists them.
+- **Symbols:** tables and their columns, types and their fields, enums and their labels, domains, views, functions and
+  procedures. A view has no columns, also when it lists them.
 - **Values:** the value of a label is its text. Nothing else has a value. To compare a part, such as the `64` in
   `VARCHAR(64)`, use `same-as-pattern`.
 - **Enums:** `same-as-symbols="paths"` on `#/mood` compares the labels with the members of an enum in code. The labels
   that MySQL writes in a column, such as `status ENUM('on', 'off')`, are not symbols.
 - **Names** have no schema and no quotes: `[dbo].[Users]` and `` `my-project.dbo.Users` `` are `#/Users`. Letter case
   counts: `#/Users` doesn't find `users`.
-- **A name defined twice** fails as ambiguous, such as a table `public.users` and a view `api.users`. So does a view that
-  `pg_dump` writes twice, with `CREATE OR REPLACE VIEW` the second time. `#/users/email` still works when only one of
-  them has that column.
+- **A name defined twice** fails as ambiguous, such as a table `public.users` and a view `api.users`, or a function with
+  two lists of arguments. So does a view that `pg_dump` writes twice, with `CREATE OR REPLACE VIEW` the second time.
+  `#/users/email` still works when only one of them has that column.
+- **Functions and procedures:** the body must be a string such as `$$ ... $$`, sit between `BEGIN` and `END`, or be one
+  expression such as `RETURN a + 1`. With any other body, such as `CREATE PROC p AS SET NOCOUNT ON; ...`, blockwatch
+  can't tell where it ends, so the path stops with an error. To fix it, put the body between `BEGIN` and `END`.
 - **Only `CREATE` counts.** `ALTER TABLE users ADD COLUMN age INT` and `ALTER TYPE mood ADD VALUE 'ok'` add nothing. So
   point at a file with the whole schema, such as `db/structure.sql`, and not at a migration.
-- **Not symbols:** constraints, indexes, functions, and temporary tables and views (`CREATE TEMP TABLE`, `#tmp`). Nor is
+- **Not symbols:** constraints, indexes, triggers, packages, and anything temporary (`CREATE TEMP TABLE`, `#tmp`). Nor is
   anything created in a string, in a `DO $$ ... $$` block, or between the `BEGIN` and `END` of a procedure. Nor is a
   `CREATE` in the middle of a line, such as after an `IF`.
 - **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table or type

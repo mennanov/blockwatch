@@ -163,7 +163,7 @@ A symbol points to one value or definition inside a file (`file#/path`, or `#/pa
   - **Markdown / MDX:** heading path (`README.md#/My project/Install`); `same-as` reads the body without the heading.
   - **XML / CSS:** elements and `@attr` (`a.csproj#/Project/@Sdk`); selectors, at-rules, properties (`#/:root/--brand`).
   - **Go modules:** `go.mod#/go`, `#/module`, `#/toolchain`, and versions at `#/require/golang.org~1x~1mod`.
-  - **SQL:** tables, columns (`db.sql#/users/email`), types, enum labels (`#/mood/sad`), views. No schema, no `ALTER`.
+  - **SQL:** tables, columns (`db.sql#/users/email`), types, enum labels (`#/mood/sad`), views, functions. No schema.
   - **Dotenv:** `KEY=VALUE` assignments (`.env#/PORT`); `"..."` decodes escapes, `'...'` and `` `...` `` stay literal.
   - **Programming languages:** top-level names (`consts.go#/MaxPorts`), members (`#/Config/MAX_PORTS`), enum constants
     (`#/Mode/Red`), Ruby class methods (`#/User/self.find`), Go/Python/JS/TS/Ruby keys. No C/C++ methods. Strings decode.

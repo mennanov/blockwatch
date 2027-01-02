@@ -8,7 +8,7 @@ use crate::languages::code_symbols::syntax_error_reason;
 use crate::languages::{
     CommentsParser, LanguageParser, LanguageParserImpl, c_style_comments_parser,
 };
-use crate::position::LineIndex;
+use crate::position::{LineIndex, Position};
 use crate::symbols::{NodeId, ScalarValue, Symbol, Symbols, SymbolsBuilder, SymbolsParser};
 use anyhow::bail;
 use std::collections::HashMap;
@@ -27,13 +27,13 @@ fn comments_parser() -> impl CommentsParser {
     )
 }
 
-/// A [`SymbolsParser`] for SQL. Each table, type, domain and view that a `CREATE` statement defines
-/// is a symbol. So is each column of a table, each field of a type and each label of an enum, such
-/// as `/users/email` and `/mood/sad`. The value of a label is its text. Nothing else has a value.
-/// The schema is not part of the path.
+/// A [`SymbolsParser`] for SQL. Each table, type, domain, view, function and procedure that a
+/// `CREATE` statement defines is a symbol. So is each column of a table, each field of a type and
+/// each label of an enum, such as `/users/email` and `/mood/sad`. The value of a label is its text.
+/// Nothing else has a value. The schema is not part of the path.
 ///
 /// Only the statements of the file itself count, and not those in a string, in the body of a
-/// procedure or in a comment. A temporary table or view gives no symbol.
+/// procedure or in a comment. A temporary one, such as a `CREATE TEMP TABLE`, gives no symbol.
 struct SqlSymbolsParser;
 
 impl SymbolsParser for SqlSymbolsParser {
@@ -90,18 +90,27 @@ impl Walk<'_> {
             let mut parts = statement.split(|token| token.is("AS"));
             self.skip(match kind {
                 Kind::Table | Kind::Type => statement,
-                // The query of a view defines no names.
-                Kind::View => parts.next().expect("a split has a first part"),
+                // A query or a body defines no names.
+                Kind::View | Kind::Function | Kind::Procedure => {
+                    parts.next().expect("a split has a first part")
+                }
             });
             return;
         };
-        let unreadable = members.iter().find(|member| member.name.is_none());
+        let position = |tokens| self.lines.position(range(tokens).start);
+        let unreadable = if has_clear_end(kind, definition) {
+            members
+                .iter()
+                .find(|member| member.name.is_none())
+                .map(|member| syntax_error_reason(position(member.tokens), name))
+        } else {
+            let Position { line, character } = position(statement);
+            Some(format!(
+                "blockwatch can't tell where the function or procedure at line {line}, column {character} ends: its body is neither a string nor between BEGIN and END"
+            ))
+        };
         let parent = match unreadable {
-            Some(member) => {
-                let position = self.lines.position(range(member.tokens).start);
-                let reason = syntax_error_reason(position, name);
-                self.builder.add_unreadable(NodeId::ROOT, name, reason)
-            }
+            Some(reason) => self.builder.add_unreadable(NodeId::ROOT, name, reason),
             None => {
                 self.builder
                     .add_symbol(NodeId::ROOT, name, Symbol::new(range(statement), None))
@@ -167,10 +176,18 @@ impl SqlToken<'_> {
 fn tokens(source: &str) -> anyhow::Result<Vec<SqlToken<'_>>> {
     let mut tokens = Vec::new();
     let mut can_start_statement = true;
+    // After a line `DELIMITER $$`, the client of MySQL ends a statement at each `$$`. Elsewhere, it
+    // is a quote.
+    let mut is_dollar_delimiter = false;
     let mut start = 0;
     while start < source.len() {
         let (before, rest) = source.split_at(start);
-        let Some((length, lexeme)) = lexeme(before, rest, can_start_statement) else {
+        let lexeme = if is_dollar_delimiter && rest.starts_with("$$") {
+            Some((2, Lexeme::Other))
+        } else {
+            lexeme(before, rest, can_start_statement)
+        };
+        let Some((length, lexeme)) = lexeme else {
             let position = LineIndex::new(source).position(start);
             bail!(
                 "file has a syntax error at line {}, column {}: a quote or a comment starts here and never closes",
@@ -194,6 +211,9 @@ fn tokens(source: &str) -> anyhow::Result<Vec<SqlToken<'_>>> {
             name,
             can_start_statement,
         });
+        if can_start_statement && text.eq_ignore_ascii_case("DELIMITER") {
+            is_dollar_delimiter = rest.lines().next().is_some_and(|line| line.trim() == "$$");
+        }
         can_start_statement = text == ";";
         start += length + skipped_len(&tokens, rest);
     }
@@ -255,6 +275,9 @@ fn lexeme(before: &str, rest: &str, can_start_statement: bool) -> Option<(usize,
         _ if is_word(first) && first != '#' => {
             let length = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
             let (word, _) = rest.split_at(length);
+            // Only in MySQL, a `$$` can come right after a word, as in `END$$`.
+            let word = word.split("$$").next().expect("a split has a first part");
+            let length = word.len();
             if first.is_ascii_digit() {
                 (length, Lexeme::Other)
             } else {
@@ -332,23 +355,15 @@ fn dollar_quote(rest: &str) -> Option<&str> {
     is_tag.then(|| rest.split_at(tag.len() + 2).0)
 }
 
-/// The length of the lines at the start of `rest` that hold no statement of the file, because of
-/// the last of `tokens`, which come before them. They are:
-/// - the rows after `COPY ... FROM stdin;`, up to the line `\.`, as `pg_dump` writes them;
-/// - the procedures after a `DELIMITER $$`, up to the next `DELIMITER`. It tells the client of MySQL
-///   that a `$$` ends them and a `;` doesn't.
+/// The length of the rows at the start of `rest` that `pg_dump` writes after a
+/// `COPY ... FROM stdin;`, up to the line `\.`. They are not SQL. It is 0 if the last of `tokens`,
+/// which come before `rest`, doesn't end such a statement.
 ///
 /// # Panics
 /// Panics if `tokens` is empty.
 fn skipped_len(tokens: &[SqlToken], rest: &str) -> usize {
     let (last, before) = tokens.split_last().expect("a token comes before the rest");
     let lines = rest.split_inclusive('\n');
-    if last.is("DELIMITER") && rest.lines().next().is_some_and(|line| line.trim() == "$$") {
-        return lines
-            .take_while(|line| !line.to_ascii_uppercase().starts_with("DELIMITER"))
-            .map(str::len)
-            .sum();
-    }
     if last.is(";")
         && let Some([first, others @ ..]) = before.rsplit(|token| token.is(";")).next()
         && first.is("COPY")
@@ -373,7 +388,7 @@ fn range(tokens: &[SqlToken]) -> Range<usize> {
 }
 
 /// The number of tokens in the `CREATE` statement that `tokens` starts with. It ends before:
-/// - a `;`;
+/// - a `;`, or a `$$` that MySQL reads as one;
 /// - a `GO` or a `/` on its own line, which SQL Server and Oracle read as an end;
 /// - a line that starts another statement, or the `END` of a block around this one.
 ///
@@ -397,14 +412,26 @@ fn create_len(tokens: &[SqlToken]) -> Option<usize> {
         let is_batch_end = token.can_start_statement
             && token.is_any(&["/", "GO"])
             && next_in_line.is_none_or(|next| {
-                token.is("GO") && next.text.starts_with(|c: char| c.is_ascii_digit())
+                token.is("GO")
+                    && next
+                        .text
+                        .starts_with(|c: char| c == ';' || c.is_ascii_digit())
             });
         let starts_another = brackets == 0
             && token.can_start_statement
             && token.is_any(&[
-                "ALTER", "CREATE", "DELETE", "DROP", "END", "EXEC", "GRANT", "INSERT", "UPDATE",
+                "ALTER",
+                "CREATE",
+                "DELETE",
+                "DELIMITER",
+                "DROP",
+                "END",
+                "EXEC",
+                "GRANT",
+                "INSERT",
+                "UPDATE",
             ]);
-        if is_batch_end || (blocks == 0 && (token.is(";") || starts_another)) {
+        if is_batch_end || (blocks == 0 && (token.is_any(&[";", "$$"]) || starts_another)) {
             return Some(index);
         }
         match token.text.to_ascii_uppercase().as_str() {
@@ -436,6 +463,8 @@ enum Kind {
     /// A type or a domain.
     Type,
     View,
+    Function,
+    Procedure,
 }
 
 /// A column of a table, a field of a type or a label of an enum.
@@ -448,7 +477,7 @@ struct Member<'a, 's> {
 }
 
 /// What `statement` defines, and its tokens from the name on. `None` for a statement that defines
-/// no symbol, and for a temporary table or view.
+/// no symbol, and for a temporary one, such as a `CREATE TEMP TABLE`.
 fn definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<(Kind, &'a [SqlToken<'s>])> {
     let (_create, rest) = statement.split_first()?;
     let rest = match rest {
@@ -487,6 +516,15 @@ fn definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<(Kind, &'a [SqlTo
                 ])
             })?
         }
+        // BigQuery's `CREATE TABLE FUNCTION f(...)`. In `CREATE TABLE function (...)`, it is the name.
+        [table, function, name, ..]
+            if table.is("TABLE")
+                && function.is("FUNCTION")
+                && name.name.is_some()
+                && !name.is("AS") =>
+        {
+            1
+        }
         // Many databases have kinds of tables of their own, such as `CREATE UNLOGGED TABLE`.
         [first, table, ..]
             if table.is("TABLE") && !first.is_any(&["TABLE", "TEMP", "TEMPORARY"]) =>
@@ -501,6 +539,8 @@ fn definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<(Kind, &'a [SqlTo
         "TABLE" => Kind::Table,
         "DOMAIN" | "TYPE" => Kind::Type,
         "VIEW" => Kind::View,
+        "FUNCTION" => Kind::Function,
+        "PROC" | "PROCEDURE" => Kind::Procedure,
         _ => return None,
     };
     // In `CREATE TABLE if (...)`, `if` is the name.
@@ -552,9 +592,55 @@ fn name_and_members<'a, 's>(
                 _ => Vec::new(),
             }
         }
-        Kind::View => Vec::new(),
+        Kind::View | Kind::Function | Kind::Procedure => Vec::new(),
     };
     Some((name, members))
+}
+
+/// Whether [`create_len`] finds the end of the statement of `definition`, which starts at the name.
+/// It doesn't for a function or a procedure whose body can have a `;` outside of a string and of a
+/// `BEGIN ... END`.
+fn has_clear_end(kind: Kind, definition: &[SqlToken]) -> bool {
+    let is_function = match kind {
+        Kind::Table | Kind::Type | Kind::View => return true,
+        Kind::Function => true,
+        Kind::Procedure => false,
+    };
+    match body(definition) {
+        [begin, next, ..] if begin.is("BEGIN") => !next.is_any(&["TRAN", "TRANSACTION", "TRY"]),
+        // BigQuery also has strings in double quotes.
+        [string, ..] if string.text.starts_with(['\'', '"', '$']) => true,
+        // One expression or query. In a procedure, more statements can follow a query.
+        [first, ..] => is_function && first.is_any(&["(", "RETURN", "SELECT", "WITH"]),
+        [] => false,
+    }
+}
+
+/// The tokens of `definition`, that of a function or a procedure, from its body on. There are none
+/// if its body doesn't come after an `AS` and doesn't start with a `BEGIN` or a `RETURN`.
+fn body<'a, 's>(definition: &'a [SqlToken<'s>]) -> &'a [SqlToken<'s>] {
+    let mut brackets = 0_usize;
+    let mut has_returns = false;
+    for (index, token) in definition.iter().enumerate() {
+        let (before, rest) = definition.split_at(index);
+        match token.text.to_ascii_uppercase().as_str() {
+            "(" => brackets += 1,
+            ")" => brackets = brackets.saturating_sub(1),
+            _ if brackets > 0 => {}
+            "BEGIN" => return rest,
+            "RETURNS" => has_returns = true,
+            // In Oracle's `FUNCTION total RETURN int IS ...`, the type of the result comes after it.
+            "RETURN" if has_returns => return rest,
+            "AS" => match before {
+                // SQL Server's `@id AS int` and `WITH EXECUTE AS OWNER`.
+                [.., at, _] if at.is("@") => {}
+                [.., execute] if execute.is("EXECUTE") => {}
+                _ => return rest.split_at(1).1,
+            },
+            _ => {}
+        }
+    }
+    &[]
 }
 
 /// The columns in `elements`, the elements in the list of a table or a type.
@@ -820,6 +906,9 @@ CREATE TYPE mood AS ENUM ('sad', 'it''s ok');
 CREATE TYPE city AS (name text, zip text);
 CREATE DOMAIN year AS integer CHECK (VALUE >= 1901);
 CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on';
+CREATE FUNCTION touch(id bigint) RETURNS void AS $$
+  UPDATE users SET seen = now() WHERE users.id = touch.id;
+$$ LANGUAGE sql;
 
 create table logs (message text)
 "#;
@@ -854,6 +943,11 @@ create table logs (message text)
                 symbol(
                     "/active_users",
                     "CREATE VIEW active_users AS SELECT * FROM users WHERE status = 'on'",
+                    None
+                ),
+                symbol(
+                    "/touch",
+                    text_of(source, "CREATE FUNCTION", "LANGUAGE sql")?,
                     None
                 ),
                 symbol("/logs", "create table logs (message text)", None),
@@ -919,14 +1013,21 @@ CREATE TABLE 'units' ('uuid' text, $group_0 String);
     }
 
     #[test]
-    fn table_name_in_two_schemas_resolve_returns_ambiguous() -> anyhow::Result<()> {
-        let source = "CREATE TABLE app.users (id int);
-CREATE TABLE audit.users (id int);";
-
-        assert_eq!(
-            unresolved(&sql(source)?, source, "/users")?,
-            "ambiguous symbol, defined at 1:1, 2:1"
-        );
+    fn name_defined_twice_resolve_returns_ambiguous() -> anyhow::Result<()> {
+        for source in [
+            "CREATE TABLE app.t (id int);
+CREATE TABLE audit.t (id int);",
+            "CREATE TABLE public.t (id int);
+CREATE VIEW api.t AS SELECT 1;",
+            "CREATE FUNCTION t(a int) RETURNS int RETURN 1;
+CREATE FUNCTION t(a text) RETURNS int RETURN 1;",
+        ] {
+            assert_eq!(
+                unresolved(&sql(source)?, source, "/t")?,
+                "ambiguous symbol, defined at 1:1, 2:1",
+                "{source}"
+            );
+        }
         Ok(())
     }
 
@@ -1239,6 +1340,142 @@ FROM c",
     }
 
     #[test]
+    fn function_or_procedure_parse_symbols_returns_it_with_its_whole_body() -> anyhow::Result<()> {
+        for function in [
+            // The body is a string.
+            "CREATE OR REPLACE FUNCTION app.t() RETURNS int LANGUAGE plpgsql AS $body$
+BEGIN
+  RETURN 1;
+END;
+$body$",
+            "CREATE FUNCTION t() RETURNS int AS 'SELECT 1;' LANGUAGE sql",
+            r#"CREATE FUNCTION t() RETURNS INT64 LANGUAGE js AS "return 1;" OPTIONS (a = 1)"#,
+            "CREATE PROCEDURE t() AS $$ SELECT 1; $$ LANGUAGE sql",
+            "CREATE FUNCTION t(a int = CAST(1 AS int), begin int) RETURNS int AS 'SELECT 1;'",
+            // It is between `BEGIN` and `END`.
+            "CREATE FUNCTION t() RETURNS int LANGUAGE sql BEGIN ATOMIC
+  SELECT 1;
+  SELECT 2;
+END",
+            "CREATE OR ALTER PROC [dbo].[t] @a AS [dbo].[b] READONLY, @c int = 1 AS
+BEGIN
+  SELECT 1;
+  SELECT 2;
+END",
+            "CREATE PROCEDURE t WITH EXECUTE AS OWNER AS BEGIN SELECT 1; SELECT 2; END",
+            "CREATE PROCEDURE t IS
+BEGIN
+  a(1);
+  a(2);
+END",
+            "CREATE DEFINER = a PROCEDURE t(type int unsigned) READS SQL DATA
+b: BEGIN
+  SELECT 1;
+  SELECT 2;
+END",
+            // It is one expression or query.
+            "CREATE DEFINER = a FUNCTION t(type int unsigned) RETURNS int RETURN 1",
+            "CREATE FUNCTION [dbo].[t](@a int) RETURNS TABLE AS RETURN SELECT a AS b FROM c",
+            "CREATE FUNCTION t(a INT64) AS (a + 1)",
+            "CREATE TABLE FUNCTION t(a INT64) AS SELECT b AS c FROM d",
+            "CREATE TABLE FUNCTION t(a INT64) AS WITH b AS (SELECT 1) SELECT * FROM b",
+        ] {
+            let source = format!("{function};\nCREATE TABLE after (z int)");
+
+            assert_eq!(
+                symbols(&sql(&source)?, &source),
+                [
+                    symbol("/t", function, None),
+                    symbol("/after", "CREATE TABLE after (z int)", None),
+                    symbol("/after/z", "z int", None),
+                ],
+                "{function}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn function_without_a_clear_end_parse_symbols_stops_only_its_path() -> anyhow::Result<()> {
+        // The first `;` in such a body looks like the end of the statement.
+        for function in [
+            "CREATE PROCEDURE t @a int AS
+SET NOCOUNT ON;
+SELECT b FROM c;",
+            "CREATE PROCEDURE t AS SELECT a AS 'b'; SELECT 1;",
+            "CREATE PROCEDURE t AS
+BEGIN TRANSACTION;
+SELECT b FROM c;
+COMMIT;",
+            "CREATE PROCEDURE t AS BEGIN TRAN; SELECT b FROM c; COMMIT;",
+            "CREATE PROCEDURE t AS IF a = 1 BEGIN SELECT 1; END SELECT b;",
+            "CREATE PROCEDURE t AS
+BEGIN TRY
+  SELECT b FROM c;
+END TRY
+BEGIN CATCH
+  SELECT 1;
+END CATCH;
+SELECT 2;",
+            "CREATE FUNCTION t RETURN int IS
+  b int;
+BEGIN
+  RETURN 1;
+END;",
+            "CREATE PROCEDURE t()
+UPDATE a SET b = 1;",
+        ] {
+            let source = format!("{function}\nCREATE TABLE after (z int);");
+            let symbols = sql(&source)?;
+
+            assert_eq!(
+                unresolved(&symbols, &source, "/t")?,
+                "blockwatch can't tell where the function or procedure at line 1, column 1 ends: its body is neither a string nor between BEGIN and END",
+                "{function}"
+            );
+            assert_eq!(
+                unresolved(&symbols, &source, "/b")?,
+                "symbol not found",
+                "{function}"
+            );
+            assert_eq!(paths(&source)?, ["/after", "/after/z"], "{function}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mysql_file_with_another_delimiter_parse_symbols_returns_each_procedure() -> anyhow::Result<()>
+    {
+        for delimiter in ["$$", "//", ";;"] {
+            let procedure = "CREATE PROCEDURE t() BEGIN
+  SELECT 'it''s';
+  SELECT 2;
+END";
+            let source = format!(
+                "DELIMITER {delimiter}
+DROP PROCEDURE IF EXISTS t{delimiter}
+{procedure}{delimiter}
+CREATE TABLE b (a int) {delimiter}
+DELIMITER ;
+CREATE TABLE after (z int);"
+            );
+
+            assert_eq!(
+                symbols(&sql(&source)?, &source),
+                [
+                    symbol("/t", procedure, None),
+                    symbol("/b", "CREATE TABLE b (a int)", None),
+                    symbol("/b/a", "a int", None),
+                    symbol("/after", "CREATE TABLE after (z int)", None),
+                    symbol("/after/z", "z int", None),
+                ],
+                "{delimiter}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn words_around_the_name_of_a_table_parse_symbols_returns_it_with_its_columns()
     -> anyhow::Result<()> {
         for source in [
@@ -1269,6 +1506,9 @@ FROM c",
             ("CREATE TABLE if ()", "/if"),
             ("CREATE TABLE table ()", "/table"),
             ("CREATE TABLE log ()", "/log"),
+            ("CREATE TABLE function ()", "/function"),
+            ("CREATE TABLE function AS SELECT 1", "/function"),
+            ("CREATE FUNCTION function() AS (1)", "/function"),
             ("CREATE TYPE body AS ()", "/body"),
             ("CREATE TYPE body FROM int", "/body"),
             ("CREATE TYPE type AS ()", "/type"),
@@ -1294,7 +1534,7 @@ FROM c",
     }
 
     #[test]
-    fn temporary_table_or_view_parse_symbols_returns_nothing() -> anyhow::Result<()> {
+    fn temporary_definition_parse_symbols_returns_nothing() -> anyhow::Result<()> {
         for source in [
             "CREATE TEMP TABLE t (a int);",
             "CREATE OR REPLACE TEMP TABLE t (a int);",
@@ -1307,6 +1547,8 @@ FROM c",
             "CREATE GLOBAL TEMPORARY VIEW t AS SELECT 1;",
             "CREATE SECURE TEMP VIEW t AS SELECT 1;",
             "CREATE SECURE TEMPORARY VIEW t AS SELECT 1;",
+            "CREATE TEMP FUNCTION t(a INT64) AS (a + 1);",
+            "CREATE PROCEDURE #t AS BEGIN SELECT 1; END;",
         ] {
             assert_eq!(paths(source)?, [""; 0], "{source}");
         }
@@ -1314,7 +1556,7 @@ FROM c",
     }
 
     #[test]
-    fn statement_that_creates_no_table_type_or_view_parse_symbols_returns_only_the_table_after_it()
+    fn statement_without_a_symbol_parse_symbols_returns_only_the_table_after_it()
     -> anyhow::Result<()> {
         for statement in [
             "ALTER TABLE t ADD COLUMN a int;",
@@ -1327,8 +1569,8 @@ FROM c",
             "CREATE INDEX type ON a (b);",
             "CREATE POLICY view ON a USING (b);",
             "CREATE SCHEMA domain;",
-            "CREATE DEFINER = a PROCEDURE f(type int unsigned) SELECT 1;",
-            "CREATE DEFINER = a FUNCTION f(type int unsigned) RETURNS int RETURN 1;",
+            "CREATE INDEX function ON a (b);",
+            "CREATE AGGREGATE t (int) (SFUNC = a, STYPE = b);",
             "CREATE DEFINER = a TRIGGER type BEFORE INSERT ON b FOR EACH ROW SET c = 1;",
             "CREATE DEFINER = a EVENT type ON SCHEDULE EVERY 1 DAY DO SELECT 1;",
             // Oracle's code of the functions of a type.
@@ -1355,38 +1597,59 @@ END;",
     }
 
     #[test]
-    fn table_in_a_body_or_a_string_parse_symbols_returns_only_the_table_after_it()
-    -> anyhow::Result<()> {
-        for before in [
-            "DO $$ BEGIN
+    fn table_in_a_body_or_a_string_parse_symbols_does_not_return_it() -> anyhow::Result<()> {
+        for (before, functions) in [
+            (
+                "DO $$ BEGIN
   CREATE TABLE t (a int);
 END $$;",
-            "CREATE FUNCTION f() RETURNS void AS $the_body$
+                &[][..],
+            ),
+            (
+                "CREATE FUNCTION f() RETURNS void AS $the_body$
   CREATE TABLE t (a int);
 $the_body$ LANGUAGE sql;",
-            "CREATE FUNCTION f() RETURNS void AS '
+                &["/f"][..],
+            ),
+            (
+                "CREATE FUNCTION f() RETURNS void AS '
   CREATE TABLE t (a int);
 ' LANGUAGE sql;",
-            "/*
+                &["/f"][..],
+            ),
+            (
+                "/*
 CREATE TABLE t (a int);
 */",
+                &[][..],
+            ),
             // The rows that `pg_dump` writes after `COPY` are not SQL.
-            r"COPY t (a) FROM stdin;
+            (
+                r"COPY t (a) FROM stdin;
 it's
 \.
 ",
-            "CREATE TRIGGER f AFTER INSERT ON b BEGIN
+                &[][..],
+            ),
+            (
+                "CREATE TRIGGER f AFTER INSERT ON b BEGIN
   SELECT 1;
   CREATE TABLE t (a int);
 END;",
-            "CREATE PROCEDURE f AS
+                &[][..],
+            ),
+            (
+                "CREATE PROCEDURE f AS
 BEGIN
   BEGIN TRANSACTION;
   CREATE TABLE t (a int);
   COMMIT;
 END
 CREATE INDEX b_a ON b (a);",
-            "CREATE FUNCTION f(begin int) RETURNS int
+                &["/f"][..],
+            ),
+            (
+                "CREATE FUNCTION f(begin int) RETURNS int
 BEGIN
   IF a THEN
     SELECT CASE WHEN b THEN 1 END;
@@ -1398,8 +1661,11 @@ BEGIN
   FOR d AS SELECT 1 DO SELECT d; END FOR;
   CREATE TABLE t (a int);
 END;",
+                &["/f"][..],
+            ),
             // The client of MySQL reads `DELIMITER`, so that a `;` doesn't end the procedure.
-            "DELIMITER $$
+            (
+                "DELIMITER $$
 CREATE PROCEDURE f() BEGIN
   CREATE TABLE t (a int);
 END$$
@@ -1407,12 +1673,18 @@ CREATE PROCEDURE g() BEGIN
   CREATE TABLE t (a int);
 END$$
 DELIMITER ;",
-            "DELIMITER //
+                &["/f", "/g"][..],
+            ),
+            (
+                "DELIMITER //
 CREATE PROCEDURE f() BEGIN
   CREATE TABLE t (a int);
 END//
 DELIMITER ;",
-            "CREATE PROC f AS
+                &["/f"][..],
+            ),
+            (
+                "CREATE PROC f AS
 BEGIN
   BEGIN TRAN;
   BEGIN TRY
@@ -1426,10 +1698,16 @@ BEGIN
     CREATE TABLE t (a int);
   COMMIT;
 END;",
+                &["/f"][..],
+            ),
         ] {
             let source = format!("{before}\nCREATE TABLE after (z int);");
 
-            assert_eq!(paths(&source)?, ["/after", "/after/z"], "{before}");
+            assert_eq!(
+                paths(&source)?,
+                [functions, &["/after", "/after/z"]].concat(),
+                "{before}"
+            );
         }
         Ok(())
     }
@@ -1448,6 +1726,9 @@ GO
 ALTER TABLE t ADD b int",
             "
 go 5
+ALTER TABLE t ADD b int",
+            "
+GO;
 ALTER TABLE t ADD b int",
             "
 /
@@ -1565,6 +1846,7 @@ CREATE TABLE b (c int);",
             "CREATE TYPE {t} AS (b int);",
             "CREATE TYPE {t} AS ENUM ('b');",
             "CREATE VIEW {t}.b AS SELECT 1;",
+            "CREATE FUNCTION {t}.b() RETURNS int RETURN 1;",
             "CREATE VIEW t AS SELECT (a FROM c
 CREATE TABLE b (c int);",
         ] {
@@ -1584,17 +1866,25 @@ CREATE TABLE b (c int);",
     }
 
     #[test]
-    fn view_with_an_unreadable_name_parse_symbols_does_not_stop_the_names_in_its_query()
+    fn view_or_procedure_with_an_unreadable_name_parse_symbols_does_not_stop_the_names_in_its_body()
     -> anyhow::Result<()> {
-        let source = "CREATE TABLE users (id int);
-CREATE VIEW {env}.active AS SELECT id FROM users;";
-        let symbols = sql(source)?;
+        for statement in [
+            "CREATE VIEW {env}.active AS SELECT id FROM users;",
+            "CREATE PROCEDURE {env}.active AS BEGIN SELECT id FROM users; END;",
+        ] {
+            let source = format!("CREATE TABLE users (id int);\n{statement}");
+            let symbols = sql(&source)?;
 
-        assert_eq!(
-            unresolved(&symbols, source, "/active")?,
-            syntax_error(2, 1, "active")
-        );
-        assert!(symbols.resolve(&SymbolPath::parse("/users/id")?).is_ok());
+            assert_eq!(
+                unresolved(&symbols, &source, "/active")?,
+                syntax_error(2, 1, "active"),
+                "{statement}"
+            );
+            assert!(
+                symbols.resolve(&SymbolPath::parse("/users/id")?).is_ok(),
+                "{statement}"
+            );
+        }
         Ok(())
     }
 
