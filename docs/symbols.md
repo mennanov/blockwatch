@@ -1637,9 +1637,13 @@ $$ LANGUAGE sql;
   anything created in a string, in a `DO $$ ... $$` block, or in the body of a procedure that ends with a `GO`, a `/` or
   a `DELIMITER` mark. Nor is a `CREATE` in the middle of a line, such as after an `IF`.
 - **The end of a statement** is its `;`, a line `GO` or `/`, or the next line that starts with `CREATE`. Without a `;`,
-  a table also includes an `INSERT` or an `ALTER TABLE` after it.
-- **Rules of one database:** the columns after ClickHouse's `ON CLUSTER main` are not symbols. Nor are views with words
-  such as Oracle's `FORCE` or Snowflake's `SECURE`. Oracle's `MEMBER FUNCTION` in an object type looks like a field.
+  a table also includes an `INSERT` or an `ALTER TABLE` after it, or the `END` of the block around it.
+- **Rules of one database** are often not known:
+  - Not symbols: the columns after ClickHouse's `ON CLUSTER main`, and a `CREATE` with a word such as Oracle's
+    `EDITIONABLE` or Snowflake's `SECURE`.
+  - Wrong extra names: CockroachDB's `FAMILY f (a)` and SQL Server's `INDEX i UNIQUE (a)` in a table look like the columns
+    `FAMILY` and `INDEX`. Oracle's `MEMBER FUNCTION` in a type looks like a field. BigQuery's `CREATE TABLE FUNCTION f`
+    looks like a table `FUNCTION`, and Oracle's `CREATE TYPE BODY t` like a type `BODY`.
 - **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table or type
   and each path with a name from that part. `CREATE TABLE {env}.users (...)` stops each path with a name from that
   statement, and `CREATE VIEW {env}.active AS ...` each path with a name from before the `AS`.
