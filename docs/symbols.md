@@ -1629,7 +1629,8 @@ $$ LANGUAGE sql;
   `#/users/email` still works when only one of them has that column.
 - **Functions and procedures:** the body must be a string such as `$$ ... $$`, sit between `BEGIN` and `END`, or be one
   expression such as `RETURN a + 1`. With any other body, such as `CREATE PROC p AS SET NOCOUNT ON; ...`, blockwatch
-  can't tell where it ends, so the path stops with an error. To fix it, put the body between `BEGIN` and `END`.
+  can't tell where it ends, so the path stops with an error. To fix it, put the body between `BEGIN` and `END`. The path
+  ends at that `END`, also when SQL Server reads the statements between it and the next `GO` as part of the procedure.
 - **Only `CREATE` counts.** `ALTER TABLE users ADD COLUMN age INT` and `ALTER TYPE mood ADD VALUE 'ok'` add nothing. So
   point at a file with the whole schema, such as `db/structure.sql`, and not at a migration.
 - **Not symbols:** constraints, indexes, triggers, packages, and anything temporary (`CREATE TEMP TABLE`, `#tmp`). Nor is
@@ -1640,7 +1641,8 @@ $$ LANGUAGE sql;
   statement, and `CREATE VIEW {env}.active AS ...` each path with a name from before the `AS`.
 - **MySQL:** a `\'` is a quote in a string only before a letter or a digit, as in `'it\'s'`, and a `#` starts a comment
   only at the start of a line. When another one leaves a quote open, every path into the file stops with an error. Write
-  `''` and `--` there instead.
+  `''` and `--` there instead. After a line such as `DELIMITER $$`, both are read as in MySQL, and only a `$$` ends a
+  statement.
 
 ## Dotenv
 

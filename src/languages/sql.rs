@@ -85,14 +85,12 @@ impl Walk<'_> {
             return;
         }
         let Some((name, members)) = name_and_members(kind, definition) else {
-            let mut parts = statement.split(|token| token.is("AS"));
-            self.skip(match kind {
-                Kind::Table | Kind::Type => statement,
+            let body = match kind {
+                Kind::Table | Kind::Type => &[],
                 // A query or a body defines no names.
-                Kind::View | Kind::Function | Kind::Procedure => {
-                    parts.next().expect("a split has a first part")
-                }
-            });
+                Kind::View | Kind::Function | Kind::Procedure => body(definition),
+            };
+            self.skip(&statement[..statement.len() - body.len()]);
             return;
         };
         let position = |tokens| self.lines.position(range(tokens).start);
@@ -145,8 +143,12 @@ struct SqlToken<'s> {
     /// The name that the token can be, without its quotes: a word, a quoted name or a string, as
     /// SQLite takes a string as a name. `None` for any other token, such as a number or a bracket.
     name: Option<String>,
-    /// Whether it is the first token of the file or of its line, or comes right after a `;`.
+    /// Whether it is the first token of the file or of its line, or comes right after the end of a
+    /// statement.
     can_start_statement: bool,
+    /// What ends a statement here. It is a `;`, or another one after a line for MySQL's client, such
+    /// as `DELIMITER $$`.
+    delimiter: &'s str,
 }
 
 impl SqlToken<'_> {
@@ -174,18 +176,11 @@ impl SqlToken<'_> {
 fn tokens(source: &str) -> anyhow::Result<Vec<SqlToken<'_>>> {
     let mut tokens = Vec::new();
     let mut can_start_statement = true;
-    // After a line `DELIMITER $$`, the client of MySQL ends a statement at each `$$`. Elsewhere, it
-    // is a quote.
-    let mut is_dollar_delimiter = false;
+    let mut delimiter = ";";
     let mut start = 0;
     while start < source.len() {
         let (before, rest) = source.split_at(start);
-        let lexeme = if is_dollar_delimiter && rest.starts_with("$$") {
-            Some((2, Lexeme::Other))
-        } else {
-            lexeme(before, rest, can_start_statement)
-        };
-        let Some((length, lexeme)) = lexeme else {
+        let Some((length, lexeme)) = lexeme(before, rest, delimiter, can_start_statement) else {
             let Position { line, character } = LineIndex::new(source).position(start);
             bail!(
                 "file has a syntax error at line {line}, column {character}: a quote or a comment starts here and never closes"
@@ -201,19 +196,30 @@ fn tokens(source: &str) -> anyhow::Result<Vec<SqlToken<'_>>> {
             Lexeme::Name(name) => Some(name),
             Lexeme::Other => None,
         };
+        if can_start_statement && text.eq_ignore_ascii_case("DELIMITER") {
+            delimiter = new_delimiter(rest).unwrap_or(delimiter);
+        }
         tokens.push(SqlToken {
             text,
             start,
             name,
             can_start_statement,
+            delimiter,
         });
-        if can_start_statement && text.eq_ignore_ascii_case("DELIMITER") {
-            is_dollar_delimiter = rest.split_whitespace().next() == Some("$$");
-        }
-        can_start_statement = text == ";";
+        can_start_statement = text == delimiter;
         start += length + skipped_len(&tokens, rest);
     }
     Ok(tokens)
+}
+
+/// What ends a statement after a `DELIMITER` that MySQL's client reads, such as `$$`. `rest` is the
+/// text after the word. Returns `None` for any other `DELIMITER`, such as the option `DELIMITER ','`
+/// of a `COPY`.
+fn new_delimiter(rest: &str) -> Option<&str> {
+    let line = rest.lines().next()?;
+    let delimiter = line.strip_prefix(char::is_whitespace)?.trim();
+    let is_mark = |c: char| c.is_ascii_punctuation() && c != '\'' && c != '"';
+    (!delimiter.is_empty() && delimiter.chars().all(is_mark)).then_some(delimiter)
 }
 
 /// What a part of an SQL file is.
@@ -227,17 +233,24 @@ enum Lexeme {
 }
 
 /// The length of the white space, comment or token that `rest` starts with, and what it is. `before`
-/// is the text before `rest`, and `can_start_statement` is whether a statement can start at `rest`.
+/// is the text before `rest`, `delimiter` is what ends a statement there, and `can_start_statement`
+/// is whether a statement can start at `rest`.
 ///
 /// Returns `None` if it is a quote or a comment that never closes.
 ///
 /// # Panics
 /// Panics if `rest` is empty.
-fn lexeme(before: &str, rest: &str, can_start_statement: bool) -> Option<(usize, Lexeme)> {
+fn lexeme(
+    before: &str,
+    rest: &str,
+    delimiter: &str,
+    can_start_statement: bool,
+) -> Option<(usize, Lexeme)> {
     let first = rest.chars().next().expect("there is text left");
     // Some editors start a file with a byte order mark.
     let is_blank = |c: char| c.is_whitespace() || c == '\u{feff}';
     Some(match first {
+        _ if rest.starts_with(delimiter) => (delimiter.len(), Lexeme::Other),
         _ if is_blank(first) => {
             let length = rest.len() - rest.trim_start_matches(is_blank).len();
             (length, Lexeme::Blank)
@@ -246,20 +259,29 @@ fn lexeme(before: &str, rest: &str, can_start_statement: bool) -> Option<(usize,
         // can be an operator or the start of a name, but not at the start of a statement.
         _ if rest.starts_with("--")
             || rest.starts_with("//")
-            || (first == '#' && can_start_statement) =>
+            || (first == '#' && (can_start_statement || delimiter != ";")) =>
         {
             (rest.find('\n').unwrap_or(rest.len()), Lexeme::Blank)
         }
         _ if rest.starts_with("/*") => (comment_len(rest)?, Lexeme::Blank),
+        // BigQuery's `"""..."""` can have a `"` in it. Elsewhere, `""""` is the string `"`.
+        '"' if let Some(inside) = rest.strip_prefix("\"\"\"")
+            && !inside.starts_with('"')
+            && let Some((text, _)) = inside.split_once("\"\"\"") =>
+        {
+            (text.len() + 6, Lexeme::Other)
+        }
         '\'' | '"' | '`' => {
-            let (length, name) = quoted(before, rest, first)?;
+            let (length, name) = quoted(before, rest, first, delimiter)?;
             (length, Lexeme::Name(name))
         }
         // SQL Server's `[First Name]`. After a word, as in `int[3]`, it is an array. So are both in
-        // `[[1, 2]]`, where the `]]` would count as a `]` in the name.
+        // `[[1, 2]]`, where the `]]` would count as a `]` in the name. A name ends on its line, or
+        // the `]]` of `[1, [2]]` would join it to the next `]`, however far below.
         '[' if !before.ends_with(|c| is_word(c) || c == '[')
             && !rest.starts_with("[[")
-            && let Some((length, name)) = quoted(before, rest, ']') =>
+            && let Some(line) = rest.lines().next()
+            && let Some((length, name)) = quoted(before, line, ']', delimiter) =>
         {
             (length, Lexeme::Name(name))
         }
@@ -268,11 +290,19 @@ fn lexeme(before: &str, rest: &str, can_start_statement: bool) -> Option<(usize,
             let (_, after) = body.split_once(quote)?;
             (rest.len() - after.len(), Lexeme::Other)
         }
+        // SQL Server's variables, such as `@end`, are not keywords.
+        '@' => {
+            let length = rest.find(|c| c != '@' && !is_word(c));
+            (length.unwrap_or(rest.len()), Lexeme::Other)
+        }
         _ if is_word(first) && first != '#' => {
             let length = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
             let (word, _) = rest.split_at(length);
-            // Only in MySQL, a `$$` can come right after a word, as in `END$$`.
-            let word = word.split("$$").next().expect("a split has a first part");
+            // A delimiter can come right after a word, as in `END$$`.
+            let word = word
+                .split(delimiter)
+                .next()
+                .expect("a split has a first part");
             let length = word.len();
             if first.is_ascii_digit() {
                 (length, Lexeme::Other)
@@ -315,12 +345,13 @@ fn comment_len(rest: &str) -> Option<usize> {
 }
 
 /// The length of the quoted text that `rest` starts with, and the text without its quotes. `close`
-/// ends it, and two of them stand for one in the text. `before` is the text before `rest`.
+/// ends it, and two of them stand for one in the text. `before` is the text before `rest`, and
+/// `delimiter` is what ends a statement there.
 ///
 /// Returns `None` if it never closes.
-fn quoted(before: &str, rest: &str, close: char) -> Option<(usize, String)> {
-    // Postgres reads each `\` in `E'...'` as an escape.
-    let has_escapes = before.ends_with(['E', 'e']);
+fn quoted(before: &str, rest: &str, close: char, delimiter: &str) -> Option<(usize, String)> {
+    // Postgres reads each `\` in `E'...'` as an escape, and MySQL in any string.
+    let has_escapes = before.ends_with(['E', 'e']) || delimiter != ";";
     let mut text = String::new();
     let mut chars = rest.char_indices().skip(1).peekable();
     while let Some((index, c)) = chars.next() {
@@ -383,20 +414,35 @@ fn range(tokens: &[SqlToken]) -> Range<usize> {
     first.start..last.end()
 }
 
-/// The number of tokens in the `CREATE` statement that `tokens` starts with. It ends before:
-/// - a `;`, or a `$$` that MySQL reads as one;
+/// The words that make a `BEGIN` or an `END` before them a statement, and not an edge of a block.
+const NO_BLOCK: &[&str] = &[
+    "CONVERSATION",
+    "DIALOG",
+    "DISTRIBUTED",
+    "TRAN",
+    "TRANSACTION",
+];
+
+/// The number of tokens in the `CREATE` statement that `tokens` starts with. After a line such as
+/// MySQL's `DELIMITER $$`, it ends only before a `$$`. Elsewhere, it ends before:
+/// - a `;`;
 /// - a `GO` or a `/` on its own line, which SQL Server and Oracle read as an end;
 /// - a line that starts another statement, or the `END` of a block around this one.
 ///
 /// The body of a procedure or a trigger, from `BEGIN` to `END`, is part of its statement. Returns
 /// `None` if the body never ends.
 fn create_len(tokens: &[SqlToken]) -> Option<usize> {
+    let delimiter = tokens.first()?.delimiter;
+    if delimiter != ";" {
+        let is_inside = |token: &&SqlToken| token.delimiter == delimiter && !token.is(delimiter);
+        return Some(tokens.iter().take_while(is_inside).count());
+    }
     // Elsewhere, `begin` is a name. Without the `CREATE`, each short statement would read the rest of
     // the file.
     let has_body = tokens
         .iter()
         .skip(1)
-        .take_while(|token| !token.is_any(&["(", ";", "AS", "CREATE"]))
+        .take_while(|token| !token.is_any(&["AS", "CREATE", "INDEX"]))
         .any(|token| token.is_any(&["FUNCTION", "PROCEDURE", "PROC", "TRIGGER"]));
     let mut brackets = 0_usize;
     let mut blocks = 0_usize;
@@ -417,29 +463,22 @@ fn create_len(tokens: &[SqlToken]) -> Option<usize> {
         let starts_another = brackets == 0
             && token.can_start_statement
             && token.is_any(&[
-                "ALTER",
-                "CREATE",
-                "DELETE",
-                "DELIMITER",
-                "DROP",
-                "END",
-                "EXEC",
-                "GRANT",
-                "INSERT",
-                "UPDATE",
+                "ALTER", "CREATE", "DELETE", "DROP", "END", "EXEC", "GRANT", "INSERT", "UPDATE",
             ]);
-        if is_batch_end || (blocks == 0 && (token.is_any(&[";", "$$"]) || starts_another)) {
+        if is_batch_end || (blocks == 0 && (token.is(";") || starts_another)) {
             return Some(index);
         }
         match token.text.to_ascii_uppercase().as_str() {
             "(" => brackets += 1,
             ")" => brackets = brackets.saturating_sub(1),
-            _ if brackets > 0 => {}
+            // In `a.end`, it is a name.
+            _ if brackets > 0 || tokens[index - 1].is(".") => {}
+            "BEGIN" | "END" if next_is(NO_BLOCK) => {}
             // `END IF` closes an `IF`, which doesn't count as a block.
             "END" if next_is(&["FOR", "IF", "LOOP", "REPEAT", "WHILE"]) => {}
             "END" => blocks = blocks.saturating_sub(1),
             "CASE" if !tokens[index - 1].is("END") => blocks += 1,
-            "BEGIN" if has_body && !next_is(&["TRAN", "TRANSACTION"]) => blocks += 1,
+            "BEGIN" if has_body => blocks += 1,
             _ => {}
         }
     }
@@ -517,18 +556,21 @@ fn definition<'a, 's>(statement: &'a [SqlToken<'s>]) -> Option<(Kind, &'a [SqlTo
     };
     let (words, rest) = rest.split_at(kind_index);
     let (kind, rest) = rest.split_first()?;
-    // Whether `next` is the name, so that the word before it is a part of the kind. In
-    // `CREATE TYPE body AS ENUM (...)`, `body` is the name.
-    let is_name = |next: &SqlToken| next.name.is_some() && !next.is_any(&["AS", "FROM"]);
     let (kind, rest) = match (kind.text.to_ascii_uppercase().as_str(), rest) {
-        // BigQuery's `CREATE TABLE FUNCTION total(...)`.
-        ("TABLE", [function, after @ ..])
-            if function.is("FUNCTION") && after.first().is_some_and(is_name) =>
+        // BigQuery's `CREATE TABLE FUNCTION app.total(...)`. In `CREATE TABLE function (...)`, it is
+        // the name.
+        ("TABLE", [function, name, next, ..])
+            if function.is("FUNCTION") && !name.is("AS") && next.is_any(&["(", "."]) =>
         {
-            (Kind::Function, after)
+            (Kind::Function, &rest[1..])
         }
-        // Oracle's `CREATE TYPE BODY invoice AS ...` has the code of the functions of a type.
-        ("TYPE", [body, next, ..]) if body.is("BODY") && is_name(next) => return None,
+        // Oracle's `CREATE TYPE BODY invoice AS ...` has the code of the functions of a type. In
+        // `CREATE TYPE body AS ENUM (...)`, `body` is the name.
+        ("TYPE", [body, next, ..])
+            if body.is("BODY") && next.name.is_some() && !next.is_any(&["AS", "FROM"]) =>
+        {
+            return None;
+        }
         // Oracle's `CREATE MATERIALIZED VIEW LOG ON users` keeps the changes to a table. ClickHouse
         // can have a view called `log` there: `CREATE MATERIALIZED VIEW log ON CLUSTER main`.
         ("VIEW", [log, on, next, ..]) if log.is("LOG") && on.is("ON") && !next.is("CLUSTER") => {
@@ -606,35 +648,40 @@ fn has_clear_end(kind: Kind, definition: &[SqlToken]) -> bool {
         // More statements can follow a query.
         Kind::Procedure => &[],
     };
+    // After MySQL's `DELIMITER $$`, only a `$$` ends a statement.
+    if definition.first().is_some_and(|name| name.delimiter != ";") {
+        return true;
+    }
+    // BigQuery also has strings in double quotes.
+    let is_string = |token: &SqlToken| token.text.starts_with(['\'', '"', '$']);
     match body(definition) {
-        [begin, next, ..] if begin.is("BEGIN") => !next.is_any(&["TRAN", "TRANSACTION", "TRY"]),
-        // BigQuery also has strings in double quotes.
-        [first, ..] => first.text.starts_with(['\'', '"', '$']) || first.is_any(single_statement),
+        [begin, next, ..] if begin.is("BEGIN") => !next.is("TRY") && !next.is_any(NO_BLOCK),
+        // Postgres' `E'...'` and BigQuery's `r"..."`.
+        [prefix, string, ..] if prefix.end() == string.start && is_string(string) => true,
+        [first, ..] => is_string(first) || first.is_any(single_statement),
         [] => false,
     }
 }
 
-/// The tokens of `definition`, that of a function or a procedure, from its body on. There are none
-/// if its body doesn't come after an `AS` and doesn't start with a `BEGIN` or a `RETURN`.
+/// The tokens of the query or the body in `definition`, which starts at the name. There are none if
+/// it doesn't come after an `AS` or an `IS`, and doesn't start with a word such as `BEGIN`.
 fn body<'a, 's>(definition: &'a [SqlToken<'s>]) -> &'a [SqlToken<'s>] {
     let mut brackets = 0_usize;
     let mut has_returns = false;
-    for (index, token) in definition.iter().enumerate() {
-        let (before, rest) = definition.split_at(index);
+    for (index, token) in definition.iter().enumerate().skip(1) {
+        let previous = &definition[index - 1];
         match token.text.to_ascii_uppercase().as_str() {
             "(" => brackets += 1,
             ")" => brackets = brackets.saturating_sub(1),
-            _ if brackets > 0 => {}
-            "BEGIN" => return rest,
+            _ if brackets > 0 || previous.is(".") => {}
+            // In MySQL, no `AS` comes before the body.
+            "BEGIN" | "IF" | "LOOP" | "REPEAT" | "WHILE" => return &definition[index..],
             "RETURNS" => has_returns = true,
             // In Oracle's `FUNCTION total RETURN int IS ...`, the type of the result comes after it.
-            "RETURN" if has_returns => return rest,
-            "AS" => match before {
-                // SQL Server's `@id AS int` and `WITH EXECUTE AS OWNER`.
-                [.., at, _] if at.is("@") => {}
-                [.., execute] if execute.is("EXECUTE") => {}
-                _ => return &rest[1..],
-            },
+            "RETURN" if has_returns => return &definition[index..],
+            // SQL Server's `@id AS int` and `WITH EXECUTE AS OWNER`.
+            "AS" if previous.text.starts_with('@') || previous.is_any(&["EXEC", "EXECUTE"]) => {}
+            "AS" | "IS" => return &definition[index + 1..],
             _ => {}
         }
     }
@@ -752,6 +799,8 @@ fn is_constraint(element: &[SqlToken], names: &[&str]) -> bool {
         || (first.is_any(&[
             "FAMILY", "FULLTEXT", "INDEX", "INVERTED", "KEY", "PROJECTION", "SPATIAL", "UNIQUE",
         ]) && (has_no_type || is_index(rest, names)))
+        // ClickHouse's `INDEX by_name name TYPE minmax`.
+        || (first.is("INDEX") && rest.iter().any(|token| token.is("TYPE")))
 }
 
 /// Whether `tokens`, which come after a word such as `KEY`, are the name of an index and its
@@ -779,8 +828,7 @@ fn is_index(tokens: &[SqlToken], names: &[&str]) -> bool {
         }
         [_, kind, open, ..] if kind.is_any(&["HASH", "UNIQUE"]) && open.is("(") => true,
         [_, kind, ..] if kind.is_any(&["CLUSTERED", "NONCLUSTERED", "USING"]) => true,
-        // ClickHouse's `INDEX by_name name TYPE minmax`.
-        _ => tokens.iter().any(|token| token.is("TYPE")),
+        _ => false,
     }
 }
 
@@ -956,10 +1004,10 @@ create table logs (message text)
     #[test]
     fn name_in_quotes_or_with_a_schema_parse_symbols_returns_only_the_name() -> anyhow::Result<()> {
         // Each database has its own quotes: "" in the standard, `` in MySQL, [] in SQL Server.
-        // SQLite also takes ''. ClickHouse allows a `$` at the start of a name, and Oracle a `#` in
-        // it.
+        // SQLite also takes ''. ClickHouse allows a `$` at the start of a name, and Oracle a `#` and
+        // a `$$` in it.
         let source = r#"
-CREATE TABLE public."Order Items" ("Unit ""Price""" int, "a/b" int, order# int);
+CREATE TABLE public."Order Items" ("Unit ""Price""" int, "a/b" int, order# int, a$$b int);
 CREATE TABLE `shop`.`posts` (`key` int);
 CREATE TABLE [db].[dbo]._Users ([First Name] int, [Order #] int, [User's [x]]] int);
 CREATE TABLE 'units' ('uuid' text, $group_0 String);
@@ -972,6 +1020,7 @@ CREATE TABLE 'units' ('uuid' text, $group_0 String);
                 "/Order Items/Unit %22Price%22",
                 "/Order Items/a~1b",
                 "/Order Items/order%23",
+                "/Order Items/a$$b",
                 "/posts",
                 "/posts/key",
                 "/_Users",
@@ -1082,6 +1131,7 @@ CREATE FUNCTION t(a text) RETURNS int RETURN 1;",
             ("key varchar(max)", "/t/key"),
             ("key Map(String, String)", "/t/key"),
             ("key LowCardinality(String)", "/t/key"),
+            ("key text CHECK (type = 'a')", "/t/key"),
             ("index int CHECK (index > 0)", "/t/index"),
             ("fulltext tsvector", "/t/fulltext"),
             ("projection numeric(10, 2)", "/t/projection"),
@@ -1110,8 +1160,11 @@ CREATE FUNCTION t(a text) RETURNS int RETURN 1;",
             "a numeric(10, 2)",
             "a int[] DEFAULT ARRAY[1, 2]",
             "a text[] DEFAULT ARRAY['x]', 'y, b int']",
+            "a int[][] DEFAULT ARRAY[[1, 2], [3, 4]]",
             "a Array(Array(Int8)) DEFAULT [[1, 2], [3, 4]]",
             "a text DEFAULT 'x, b int'",
+            // Each `""""` is the string `"`.
+            r#"a text DEFAULT concat("""", 'b', """")"#,
             r"a text DEFAULT 'C:\'",
             r"a text DEFAULT E'\', b int, \xE9'",
             "a int /* x, b int */ NOT NULL",
@@ -1134,15 +1187,19 @@ CREATE FUNCTION t(a text) RETURNS int RETURN 1;",
             "a UNIONTYPE<INT, STRING>",
             "a ARRAY<STRUCT<x INT64, b MAP<STRING, INT64>>> NOT NULL",
         ] {
-            let source = format!("CREATE TABLE t ({column}, z int)");
+            let table = format!("CREATE TABLE t ({column}, z int)");
+            let source = format!("{table};\nCREATE TABLE after (b int[])");
 
             assert_eq!(
                 symbols(&sql(&source)?, &source),
                 [
-                    symbol("/t", &source, None),
+                    symbol("/t", &table, None),
                     symbol("/t/a", column, None),
                     symbol("/t/z", "z int", None),
-                ]
+                    symbol("/after", "CREATE TABLE after (b int[])", None),
+                    symbol("/after/b", "b int[]", None),
+                ],
+                "{column}"
             );
         }
         Ok(())
@@ -1315,12 +1372,26 @@ FROM c",
 SELECT 1",
             // Only in a procedure or a trigger, `begin` starts a body.
             "CREATE VIEW t AS SELECT function, begin FROM a",
+            "CREATE VIEW t AS
+SELECT *
+FROM c",
+            // `delimiter` is a column too.
+            "CREATE VIEW t AS SELECT
+  delimiter,
+  b
+FROM c",
+            "CREATE VIEW t AS SELECT
+  delimiter AS b
+FROM c",
+            "CREATE VIEW t AS SELECT\n  delimiter \nFROM c",
+            "CREATE VIEW t AS SELECT * FROM b WHERE delimiter =
+  'c'",
             "CREATE VIEW t AS SELECT
   CASE WHEN a THEN b
   END
 FROM c",
         ] {
-            let source = format!("{view};\nCREATE TABLE after (z int)");
+            let source = format!("{view};\nCREATE TABLE after (z int);");
 
             assert_eq!(
                 symbols(&sql(&source)?, &source),
@@ -1345,7 +1416,10 @@ BEGIN
 END;
 $body$",
             "CREATE FUNCTION t() RETURNS int AS 'SELECT 1;' LANGUAGE sql",
+            "CREATE FUNCTION t() RETURNS int AS E'SELECT 1;' LANGUAGE sql",
             r#"CREATE FUNCTION t() RETURNS INT64 LANGUAGE js AS "return 1;" OPTIONS (a = 1)"#,
+            r#"CREATE FUNCTION t() RETURNS STRING LANGUAGE js AS """ return "a;b"; """"#,
+            r#"CREATE FUNCTION t() RETURNS STRING LANGUAGE js AS r""" return "a;b"; """"#,
             "CREATE PROCEDURE t() AS $$ SELECT 1; $$ LANGUAGE sql",
             "CREATE FUNCTION t(a int = CAST(1 AS int), begin int) RETURNS int AS 'SELECT 1;'",
             // It is between `BEGIN` and `END`.
@@ -1359,11 +1433,23 @@ BEGIN
   SELECT 2;
 END",
             "CREATE PROCEDURE t WITH EXECUTE AS OWNER AS BEGIN SELECT 1; SELECT 2; END",
+            "CREATE PROCEDURE t WITH EXEC AS OWNER AS BEGIN SELECT 1; SELECT 2; END",
+            // `@begin`, `@end` and `b.end` are not the keywords.
+            "CREATE PROCEDURE t @begin int, @end int AS BEGIN SELECT @begin; SELECT b.end FROM b; SELECT @end; END",
+            // These don't start or end a block.
+            "CREATE PROCEDURE t AS
+BEGIN
+  BEGIN DIALOG @a FROM SERVICE b TO SERVICE 'c';
+  END CONVERSATION @a;
+  BEGIN DISTRIBUTED TRAN;
+  COMMIT;
+END",
             "CREATE PROCEDURE t IS
 BEGIN
   a(1);
   a(2);
 END",
+            "CREATE DEFINER = CURRENT_USER() PROCEDURE t() BEGIN SELECT 1; SELECT 2; END",
             "CREATE DEFINER = a PROCEDURE t(type int unsigned) READS SQL DATA
 b: BEGIN
   SELECT 1;
@@ -1373,7 +1459,7 @@ END",
             "CREATE DEFINER = a FUNCTION t(type int unsigned) RETURNS int RETURN 1",
             "CREATE FUNCTION [dbo].[t](@a int) RETURNS TABLE AS RETURN SELECT a AS b FROM c",
             "CREATE FUNCTION t(a INT64) AS (a + 1)",
-            "CREATE TABLE FUNCTION t(a INT64) AS SELECT b AS c FROM d",
+            "CREATE TABLE FUNCTION app.t(a INT64) AS SELECT b AS c FROM d",
             "CREATE TABLE FUNCTION t(a INT64) AS WITH b AS (SELECT 1) SELECT * FROM b",
         ] {
             let source = format!("{function};\nCREATE TABLE after (z int)");
@@ -1398,7 +1484,10 @@ END",
             "CREATE PROCEDURE t @a int AS
 SET NOCOUNT ON;
 SELECT b FROM c;",
+            "CREATE PROCEDURE t @begin int AS SET NOCOUNT ON; SELECT @begin;",
+            "CREATE PROCEDURE t WITH EXEC AS 'b' AS SET NOCOUNT ON; SELECT 1;",
             "CREATE PROCEDURE t AS SELECT a AS 'b'; SELECT 1;",
+            "CREATE PROCEDURE t AS PRINT 'b'; SELECT 1;",
             "CREATE PROCEDURE t AS
 BEGIN TRANSACTION;
 SELECT b FROM c;
@@ -1418,8 +1507,23 @@ SELECT 2;",
 BEGIN
   RETURN 1;
 END;",
+            // Oracle's `CURSOR` and `PROCEDURE` are declarations, and the body comes after them.
+            "CREATE FUNCTION t RETURN int IS
+  CURSOR b IS WITH c AS (SELECT 1 FROM dual) SELECT * FROM c;
+BEGIN
+  RETURN 1;
+END;",
+            "CREATE PROCEDURE t IS
+  PROCEDURE b IS BEGIN SELECT 1; END;
+BEGIN
+  b;
+END;",
             "CREATE PROCEDURE t()
 UPDATE a SET b = 1;",
+            "CREATE PROCEDURE t() IF a THEN SELECT a AS 'b'; SELECT 1; END IF;",
+            "CREATE PROCEDURE t() WHILE a DO BEGIN SELECT 1; END; SELECT 2; END WHILE;",
+            "CREATE PROCEDURE t() REPEAT SELECT a AS 'b'; UNTIL a END REPEAT;",
+            "CREATE PROCEDURE t() b: LOOP SELECT a AS 'b'; LEAVE b; END LOOP;",
         ] {
             let source = format!("{function}\nCREATE TABLE after (z int);");
             let symbols = sql(&source)?;
@@ -1442,15 +1546,15 @@ UPDATE a SET b = 1;",
     #[test]
     fn mysql_file_with_another_delimiter_parse_symbols_returns_each_procedure() -> anyhow::Result<()>
     {
-        for delimiter in ["$$", "//", ";;"] {
+        for delimiter in ["$$", "//", ";;", "|"] {
             let procedure = "CREATE PROCEDURE t() BEGIN
   SELECT 'it''s';
   SELECT 2;
 END";
             let source = format!(
                 "DELIMITER {delimiter}
-DROP PROCEDURE IF EXISTS t{delimiter}
-{procedure}{delimiter}
+DROP PROCEDURE IF EXISTS t{delimiter} {procedure}{delimiter} # It's a comment.
+CALL t(){delimiter}
 CREATE TABLE b (a int) {delimiter}
 DELIMITER ;
 CREATE TABLE after (z int);"
@@ -1472,9 +1576,41 @@ CREATE TABLE after (z int);"
     }
 
     #[test]
+    fn mysql_body_before_another_delimiter_parse_symbols_ends_only_at_the_delimiter()
+    -> anyhow::Result<()> {
+        for body in [
+            // Here, `begin` is a column.
+            "BEGIN SELECT begin FROM a; END",
+            "IF a THEN BEGIN SELECT 1; END; SELECT 2; END IF",
+            // In MySQL, a `#` always starts a comment, and a `\` always escapes a quote.
+            "BEGIN SELECT 1, # It's a comment.
+2; END",
+            r"BEGIN SELECT '\' OR 1'; END",
+        ] {
+            let procedure = format!("CREATE PROCEDURE t() {body}");
+            let source = format!(
+                "DELIMITER $$ \n{procedure}$$
+DELIMITER ;
+CREATE TABLE after (z int);"
+            );
+
+            assert_eq!(
+                symbols(&sql(&source)?, &source),
+                [
+                    symbol("/t", &procedure, None),
+                    symbol("/after", "CREATE TABLE after (z int)", None),
+                    symbol("/after/z", "z int", None),
+                ],
+                "{body}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn words_around_the_name_of_a_table_parse_symbols_returns_it_with_its_columns()
     -> anyhow::Result<()> {
-        for source in [
+        for table in [
             "CREATE OR REPLACE TABLE t (a int)",
             "CREATE OR ALTER TABLE t (a int)",
             "CREATE OR REPLACE TRANSIENT TABLE t (a int)",
@@ -1482,15 +1618,29 @@ CREATE TABLE after (z int);"
             "CREATE CACHED TABLE t (a int)",
             "CREATE FOREIGN TABLE t (a int) SERVER s",
             "CREATE EXTERNAL TABLE t (a int) LOCATION 's3://bucket'",
+            // These are not MySQL's `DELIMITER`.
+            "CREATE EXTERNAL TABLE t (a int) AS COPY FROM 'b'
+DELIMITER ','
+NULL 'c'",
+            r#"CREATE TABLE t (a int) USING csv OPTIONS (
+  delimiter ","
+)"#,
             "CREATE TRANSIENT TABLE t (a int)",
             "CREATE MATERIALIZED TABLE t (a int) AS SELECT 1",
             "CREATE TABLE t ON CLUSTER main (a int)",
             "CREATE TABLE t ON CLUSTER '{cluster}' (a int)",
         ] {
+            let source = format!("{table};\nCREATE TABLE after (z int);");
+
             assert_eq!(
-                symbols(&sql(source)?, source),
-                [symbol("/t", source, None), symbol("/t/a", "a int", None)],
-                "{source}"
+                symbols(&sql(&source)?, &source),
+                [
+                    symbol("/t", table, None),
+                    symbol("/t/a", "a int", None),
+                    symbol("/after", "CREATE TABLE after (z int)", None),
+                    symbol("/after/z", "z int", None),
+                ],
+                "{table}"
             );
         }
         Ok(())
@@ -1504,6 +1654,17 @@ CREATE TABLE after (z int);"
             ("CREATE TABLE log ()", "/log"),
             ("CREATE TABLE function ()", "/function"),
             ("CREATE TABLE function AS SELECT 1", "/function"),
+            ("CREATE TABLE function AS (SELECT 1)", "/function"),
+            ("CREATE TABLE function LIKE other", "/function"),
+            ("CREATE TABLE function ON CLUSTER main ()", "/function"),
+            (
+                "CREATE FUNCTION repeat(a text) RETURNS text AS 'b'",
+                "/repeat",
+            ),
+            (
+                "CREATE FUNCTION app.repeat(a text) RETURNS text AS 'b'",
+                "/repeat",
+            ),
             ("CREATE FUNCTION function() AS (1)", "/function"),
             ("CREATE TYPE body AS ()", "/body"),
             ("CREATE TYPE body FROM int", "/body"),
@@ -1572,6 +1733,11 @@ CREATE TABLE after (z int);"
             "CREATE AGGREGATE t (int) (SFUNC = a, STYPE = b);",
             "CREATE DEFINER = a TRIGGER type BEFORE INSERT ON b FOR EACH ROW SET c = 1;",
             "CREATE DEFINER = a EVENT type ON SCHEDULE EVERY 1 DAY DO SELECT 1;",
+            "DELIMITER $$
+CREATE EVENT b ON SCHEDULE EVERY 1 DAY DO BEGIN
+CREATE TABLE t (a int);
+END$$
+DELIMITER ;",
             // Oracle's code of the functions of a type.
             "CREATE TYPE BODY t AS
   MEMBER FUNCTION a RETURN int IS
@@ -1850,6 +2016,7 @@ CREATE TABLE b (c int);",
         for statement in [
             "CREATE VIEW {env}.active AS SELECT id FROM users;",
             "CREATE PROCEDURE {env}.active AS BEGIN SELECT id FROM users; END;",
+            "CREATE PROCEDURE {env}.active() BEGIN SELECT id FROM users; END;",
         ] {
             let source = format!("CREATE TABLE users (id int);\n{statement}");
             let symbols = sql(&source)?;
