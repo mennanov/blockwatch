@@ -1627,15 +1627,19 @@ $$ LANGUAGE sql;
 - **A name defined twice** fails as ambiguous, such as a table `public.users` and a view `api.users`, or a function with
   two lists of arguments. So does a view that `pg_dump` writes twice, with `CREATE OR REPLACE VIEW` the second time.
   `#/users/email` still works when only one of them has that column.
-- **Functions and procedures:** the body must be a string such as `$$ ... $$`, sit between `BEGIN` and `END`, or be one
-  expression such as `RETURN a + 1`. With any other body, such as `CREATE PROC p AS SET NOCOUNT ON; ...`, blockwatch
-  can't tell where it ends, so the path stops with an error. To fix it, put the body between `BEGIN` and `END`. The path
-  ends at that `END`, also when SQL Server reads the statements between it and the next `GO` as part of the procedure.
+- **Functions and procedures:** a body that is a string, such as `$$ ... $$`, or one expression, such as `RETURN a + 1`,
+  ends at its `;`. Any other body, such as `BEGIN ... END`, ends at the next line `GO` or `/`, at the mark that MySQL's
+  `DELIMITER` sets, or at the end of the file if nothing else is defined after it. Otherwise, the path stops with an
+  error. To fix it, add such a line after the body, or move the procedure to its own file.
 - **Only `CREATE` counts.** `ALTER TABLE users ADD COLUMN age INT` and `ALTER TYPE mood ADD VALUE 'ok'` add nothing. So
   point at a file with the whole schema, such as `db/structure.sql`, and not at a migration.
 - **Not symbols:** constraints, indexes, triggers, packages, and anything temporary (`CREATE TEMP TABLE`, `#tmp`). Nor is
-  anything created in a string, in a `DO $$ ... $$` block, or between the `BEGIN` and `END` of a procedure. Nor is a
-  `CREATE` in the middle of a line, such as after an `IF`.
+  anything created in a string, in a `DO $$ ... $$` block, or in the body of a procedure that ends with a `GO`, a `/` or
+  a `DELIMITER` mark. Nor is a `CREATE` in the middle of a line, such as after an `IF`.
+- **The end of a statement** is its `;`, a line `GO` or `/`, or the next line that starts with `CREATE`. Without a `;`,
+  a table also includes an `INSERT` or an `ALTER TABLE` after it.
+- **Rules of one database:** the columns after ClickHouse's `ON CLUSTER main` are not symbols. Nor are views with words
+  such as Oracle's `FORCE` or Snowflake's `SECURE`. Oracle's `MEMBER FUNCTION` in an object type looks like a field.
 - **Templates and syntax errors:** a part that can't be read, such as `{% if extra %} age INT`, stops its table or type
   and each path with a name from that part. `CREATE TABLE {env}.users (...)` stops each path with a name from that
   statement, and `CREATE VIEW {env}.active AS ...` each path with a name from before the `AS`.
