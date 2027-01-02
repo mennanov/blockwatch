@@ -3,6 +3,7 @@
 //! files, such as one with `@container` or `@media (width <= 700px)`. It also reads `/*` in an
 //! unquoted `url(...)` as the start of a comment, where browsers read it as part of the URL.
 
+use crate::languages::code_symbols::syntax_error_reason;
 use crate::languages::{
     Comment, CommentsParser, LanguageParser, LanguageParserImpl,
     c_style_multiline_comment_processor,
@@ -169,12 +170,9 @@ impl Walk<'_> {
             let position = lines.position(range.start);
             let text = self.source.get(range.clone()).unwrap_or_default();
             for word in words_in(text) {
-                words.entry(word.to_string()).or_insert_with(|| {
-                    format!(
-                        "file has a syntax error at line {}, column {} near {word}, and the path could resolve to the wrong value",
-                        position.line, position.character
-                    )
-                });
+                words
+                    .entry(word.to_string())
+                    .or_insert_with_key(|word| syntax_error_reason(position, word));
             }
         }
         words
