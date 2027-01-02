@@ -1630,14 +1630,18 @@ $$ LANGUAGE sql;
 - **Functions and procedures:** a body that is a string, such as `$$ ... $$`, or one expression, such as `RETURN a + 1`,
   ends at its `;`. Any other body, such as `BEGIN ... END`, ends at the next line `GO` or `/`, at the mark that MySQL's
   `DELIMITER` sets, or at the end of the file if nothing else is defined after it. Otherwise, the path stops with an
-  error. To fix it, add such a line after the body, or move the procedure to its own file.
+  error. To fix it, add such a line after the body, or move the procedure to its own file. Its own file doesn't help a
+  procedure that creates a table, unless the table is temporary.
 - **Only `CREATE` counts.** `ALTER TABLE users ADD COLUMN age INT` and `ALTER TYPE mood ADD VALUE 'ok'` add nothing. So
   point at a file with the whole schema, such as `db/structure.sql`, and not at a migration.
 - **Not symbols:** constraints, indexes, triggers, packages, and anything temporary (`CREATE TEMP TABLE`, `#tmp`). Nor is
-  anything created in a string, in a `DO $$ ... $$` block, or in the body of a procedure that ends with a `GO`, a `/` or
-  a `DELIMITER` mark. Nor is a `CREATE` in the middle of a line, such as after an `IF`.
+  anything created in a string, in a `DO $$ ... $$` block, or in the body of a procedure or a trigger that ends with a
+  `GO`, a `/` or a `DELIMITER` mark. Nor is a `CREATE` in the middle of a line, such as after an `IF`.
 - **The end of a statement** is its `;`, a line `GO` or `/`, or the next line that starts with `CREATE`. Without a `;`,
   a table also includes an `INSERT` or an `ALTER TABLE` after it, or the `END` of the block around it.
+- **The lines `GO`, `/` and `DELIMITER $$`:** a `/` and a `DELIMITER` count only without spaces before them, so an indented
+  division is fine. A line with only `GO` always ends a statement, as in SQL Server's client. So don't put a column called
+  `go` on its own line.
 - **Rules of one database** are often not known:
   - Not symbols: the columns after ClickHouse's `ON CLUSTER main`, and a `CREATE` with a word such as Oracle's
     `EDITIONABLE` or Snowflake's `SECURE`.
